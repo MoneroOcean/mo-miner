@@ -5,8 +5,7 @@ using PearlHashNvrtcApi = mom::NvrtcApi;
 #endif
 using mom::cuda_check;
 
-#if !defined(MOM_EMBEDDED_CUDA_IMAGES)
-#if !defined(MOM_EMBEDDED_NVRTC_HEADERS)
+#if !defined(MOM_EMBEDDED_CUDA_IMAGES) && !defined(MOM_EMBEDDED_NVRTC_HEADERS)
 // Return the first include root (configured override, then candidates) containing `required`;
 // empty when none does.
 static std::filesystem::path pearlhash_cuda_header_root(const char* configured,
@@ -20,7 +19,6 @@ static std::filesystem::path pearlhash_cuda_header_root(const char* configured,
     if (std::filesystem::exists(path / required)) return path;
   return {};
 }
-#endif
 #endif
 #include "cuda-search.inc"
 #else
@@ -36,6 +34,5 @@ struct PearlHashCudaSearch {
   void launch(const Buffers&, uint32_t, int, int, int, bool) {}
   void wait(double) {}
   void release() noexcept {}
-  void fail(const std::string&) noexcept {}
 };
 #endif

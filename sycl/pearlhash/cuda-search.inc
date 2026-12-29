@@ -60,10 +60,9 @@ struct PearlHashCudaSearch {
   // throws when any is missing so callers keep the SYCL route.
   static std::array<std::filesystem::path, 3> compiler_headers() {
     std::vector<std::filesystem::path> cuda_candidates;
-    if (const char* path = std::getenv("CUDA_PATH"); path && *path)
-      cuda_candidates.emplace_back(std::filesystem::path(path) / "include");
-    if (const char* path = std::getenv("CUDA_HOME"); path && *path)
-      cuda_candidates.emplace_back(std::filesystem::path(path) / "include");
+    for (const char* name : {"CUDA_PATH", "CUDA_HOME"})
+      if (const char* path = std::getenv(name); path && *path)
+        cuda_candidates.emplace_back(std::filesystem::path(path) / "include");
 #if defined(_WIN32)
     cuda_candidates.emplace_back("C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.0/include");
     cuda_candidates.emplace_back("C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.6/include");
@@ -85,11 +84,8 @@ struct PearlHashCudaSearch {
         pearlhash_cuda_header_root(std::getenv("MOM_CUTLASS_INCLUDE_DIR"), cutlass_candidates, "cute/tensor.hpp");
 
     std::vector<std::filesystem::path> cccl_candidates;
-    if (!cuda_include.empty()) {
-      cccl_candidates.push_back(cuda_include);
-      cccl_candidates.push_back(cuda_include / "cccl");
-    }
-    const std::filesystem::path cccl_include =
+    if (!cuda_include.empty()) cccl_candidates = {cuda_include, cuda_include / "cccl"};
+    const auto cccl_include =
         pearlhash_cuda_header_root(std::getenv("MOM_CCCL_INCLUDE_DIR"), cccl_candidates, "cuda/std/cstdint");
     if (cuda_include.empty()) throw std::string("CUDA runtime headers are not installed");
     if (cutlass_include.empty()) throw std::string("CUTLASS headers are not installed");
@@ -103,18 +99,16 @@ struct PearlHashCudaSearch {
   // The compact kernel needs 32-lane warps, 256-thread CTAs, 98 KiB opt-in shared memory and the
   // full 255-register budget per thread; throws otherwise.
   static void require_compact_resources(PearlHashCudaDriverApi& driver, CUdevice device) {
-    const auto limit = [&](const CUdevice_attribute attribute, const int required) {
+    const auto limit = [&](CUdevice_attribute attribute,
+                           const char* name = "cuDeviceGetAttribute(PearlHash compact limit)") {
       int value = 0;
-      cuda_check(driver, driver.device_attribute(&value, attribute, device),
-                 "cuDeviceGetAttribute(PearlHash compact limit)");
-      return value >= required;
+      cuda_check(driver, driver.device_attribute(&value, attribute, device), name);
+      return value;
     };
-    int warp_size = 0;
-    cuda_check(driver, driver.device_attribute(&warp_size, CU_DEVICE_ATTRIBUTE_WARP_SIZE, device),
-               "cuDeviceGetAttribute(PearlHash warp size)");
-    if (warp_size != 32 || !limit(CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK, 256) ||
-        !limit(CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN, 100352) ||
-        !limit(CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_BLOCK, 255 * 256))
+    if (limit(CU_DEVICE_ATTRIBUTE_WARP_SIZE, "cuDeviceGetAttribute(PearlHash warp size)") != 32 ||
+        limit(CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK) < 256 ||
+        limit(CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN) < 100352 ||
+        limit(CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_BLOCK) < 255 * 256)
       throw std::string("Insufficient PearlHash compact block resources");
   }
 
@@ -195,18 +189,11 @@ struct PearlHashCudaSearch {
       if (module && api.module_unload) (void)api.module_unload(module);
       if (retained_primary && api.release_primary) (void)api.release_primary(device);
     }
-    selector_kernel = nullptr;
-    compact = false;
-    done = nullptr;
-    started = nullptr;
+    gemm_kernel = hash_kernel = selector_kernel = nullptr;
+    done = started = nullptr;
     module = nullptr;
-    gemm_kernel = nullptr;
-    hash_kernel = nullptr;
     context = nullptr;
-    retained_primary = false;
-    checked = false;
-    enabled = false;
-    packed = false;
+    retained_primary = checked = enabled = packed = compact = false;
   }
 
   // Admit and load the optional native CUDA kernels; unsupported setups retain the SYCL fallback.
@@ -274,10 +261,7 @@ struct PearlHashCudaSearch {
 #if defined(MOM_EMBEDDED_NVRTC_HEADERS)
       const auto& includes = compiler_headers();
 #else
-      const auto includes = compiler_headers();
-      const auto& cuda_include = includes[0];
-      const auto& cutlass_include = includes[1];
-      const auto& cccl_include = includes[2];
+      const auto [cuda_include, cutlass_include, cccl_include] = compiler_headers();
 #endif
 
       int compiler_major = 0, compiler_minor = 0;
@@ -330,6 +314,11 @@ struct PearlHashCudaSearch {
           key_stream << '\0' << mom::jit_cache::hash(std::string_view(bytes.data(), bytes.size()));
         }
 #endif
+      } else {
+        // The packed sm_120 loop selects its schedule by NVRTC version, even with identical source and options.
+        if (rtc.version(&compiler_major, &compiler_minor) != NVRTC_SUCCESS || compiler_major <= 0 || compiler_minor < 0)
+          throw std::string("Cannot determine PearlHash NVRTC version");
+        key_stream << '\0' << "nvrtc" << '\0' << compiler_major << '.' << compiler_minor;
       }
       std::ostringstream filename;
       filename << "pearlhash-cuda-" << (emit_cubin ? "sm" : "compute") << target_arch << "-" << std::hex
@@ -349,15 +338,31 @@ struct PearlHashCudaSearch {
         mom::jit_cache::write(cache_path, code);
       }
 #endif
+      const auto bind = [&](CUfunction& kernel, const char* name, const char* operation) {
+        cuda_check(driver, driver.module_function(&kernel, module, name), operation);
+      };
       if (want_compact) {
-        cuda_check(driver, driver.module_function(&gemm_kernel, module, "compact_gemm"),
-                   "cuModuleGetFunction(PearlHash compact solver)");
-        cuda_check(driver, driver.module_function(&selector_kernel, module, "selector_prepare"),
-                   "cuModuleGetFunction(PearlHash compact selector)");
-        cuda_check(driver, driver.event_create(&started, CU_EVENT_DEFAULT), "compact start event");
-        cuda_check(driver, driver.event_create(&done, CU_EVENT_DEFAULT), "compact done event");
-        compact = true;
-        enabled = true;
+        bind(gemm_kernel, "compact_gemm", "cuModuleGetFunction(PearlHash compact solver)");
+        bind(selector_kernel, "selector_prepare", "cuModuleGetFunction(PearlHash compact selector)");
+      } else {
+        bind(gemm_kernel, "pearlhash_cuda_gemm", "cuModuleGetFunction(PearlHash GEMM)");
+        bind(hash_kernel, "pearlhash_cuda_hash", "cuModuleGetFunction(PearlHash hash)");
+        cuda_check(driver,
+                   driver.function_attribute(gemm_kernel, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                                             packed ? 0 : 98304),
+                   "cuFuncSetAttribute(PearlHash shared memory)");
+        cuda_check(driver,
+                   driver.function_attribute(gemm_kernel, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT,
+                                             packed ? 0 : 100),
+                   "cuFuncSetAttribute(PearlHash carveout)");
+      }
+      cuda_check(driver, driver.event_create(&started, CU_EVENT_DEFAULT),
+                 want_compact ? "compact start event" : "cuEventCreate(PearlHash start)");
+      cuda_check(driver, driver.event_create(&done, CU_EVENT_DEFAULT),
+                 want_compact ? "compact done event" : "cuEventCreate(PearlHash done)");
+      enabled = true;
+      compact = want_compact;
+      if (compact) {
 #if defined(MOM_EMBEDDED_CUDA_IMAGES)
         std::fprintf(stderr, "PEARLHASH_COMPACT admitted=1 m=%d n=%d k=%d rank=%d proof=24x8 native_image=1\n", m, n, k,
                      rank);
@@ -366,23 +371,7 @@ struct PearlHashCudaSearch {
                      "PEARLHASH_COMPACT admitted=1 m=%d n=%d k=%d rank=%d proof=24x8 source_jit=1 nvrtc=%d.%d\n", m, n,
                      k, rank, compiler_major, compiler_minor);
 #endif
-        return true;
       }
-      cuda_check(driver, driver.module_function(&gemm_kernel, module, "pearlhash_cuda_gemm"),
-                 "cuModuleGetFunction(PearlHash GEMM)");
-      cuda_check(driver, driver.module_function(&hash_kernel, module, "pearlhash_cuda_hash"),
-                 "cuModuleGetFunction(PearlHash hash)");
-      const int shared_bytes = packed ? 0 : 98304;
-      cuda_check(driver,
-                 driver.function_attribute(gemm_kernel, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, shared_bytes),
-                 "cuFuncSetAttribute(PearlHash shared memory)");
-      cuda_check(
-          driver,
-          driver.function_attribute(gemm_kernel, CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT, packed ? 0 : 100),
-          "cuFuncSetAttribute(PearlHash carveout)");
-      cuda_check(driver, driver.event_create(&started, CU_EVENT_DEFAULT), "cuEventCreate(PearlHash start)");
-      cuda_check(driver, driver.event_create(&done, CU_EVENT_DEFAULT), "cuEventCreate(PearlHash done)");
-      enabled = true;
     } catch (const std::string& error) {
       release();
       checked = true;
@@ -399,63 +388,44 @@ struct PearlHashCudaSearch {
   void launch(const Buffers& b, uint32_t seed, int m, int n, int k, bool debug) {
     PearlHashCudaDriverApi& api = PearlHashCudaDriverApi::instance();
     cuda_check(api, api.set_current(context), "cuCtxSetCurrent(PearlHash launch)");
-    void* bp = b.Bp;
-    void* transcript = b.transcript;
-    void* key = b.cA;
-    void* target = b.target;
-    void* result = b.result;
-    int debug_int = debug ? 1 : 0;
+    // Each argument is a local value. The driver copies it before returning from launch.
+    const auto submit = [&](CUfunction kernel, unsigned x, unsigned y, unsigned threads, unsigned shared,
+                            const char* operation, auto... args) {
+      void* params[] = {&args...};
+      mom::cuda_check_submitted(api, api.launch(kernel, x, y, 1, threads, 1, 1, shared, nullptr, params, nullptr),
+                                operation);
+    };
+    const auto record = [&](CUevent event, const char* operation) {
+      mom::cuda_check_submitted(api, api.event_record(event, nullptr), operation);
+    };
     if (compact) {
       if (!CompactProfile::supports(m, n, k, 128)) throw std::string("Compact shape changed after admission");
       // The selector kernel rewrites the packed selectors from Ap into Bp; the fused solver reads
       // them there. Its three compatibility slots and transcript output are unused here.
-      void* source = b.Ap;
-      void* packed = b.Bp;
-      unsigned count = static_cast<unsigned>(k);
-      void* prepare_args[] = {&source, &packed, &count};
-      void* eal = b.EAL;
-      void* ebr = b.EBRt;
-      void* unused_a = b.EARp2;
-      void* unused_b = b.EBLq1;
-      void* unused_c = b.EBLq2;
-      void* no_transcript = nullptr;
-      int row_offset = 0;
-      uint32_t b_seed = b.fixed_b_seed;
-      void* args[] = {&eal, &ebr, &packed,        &unused_a, &unused_b, &unused_c, &seed,       &b_seed,   &m,
-                      &n,   &k,   &no_transcript, &key,      &target,   &result,   &row_offset, &debug_int};
-      mom::cuda_check_submitted(api, api.event_record(started, nullptr), "compact start");
-      mom::cuda_check_submitted(
-          api, api.launch(selector_kernel, count / 128, 1, 1, 128, 1, 1, 0, nullptr, prepare_args, nullptr),
-          "compact selector prepare");
-      mom::cuda_check_submitted(api,
-                                api.launch(gemm_kernel, static_cast<unsigned>(m / 192), static_cast<unsigned>(n / 256),
-                                           1, 256, 1, 1, 0, nullptr, args, nullptr),
-                                "compact fused solver");
-      mom::cuda_check_submitted(api, api.event_record(done, nullptr), "compact done");
+      const unsigned count = static_cast<unsigned>(k);
+      record(started, "compact start");
+      submit(selector_kernel, count / 128, 1, 128, 0, "compact selector prepare", b.Ap, b.Bp, count);
+      submit(gemm_kernel, m / 192, n / 256, 256, 0, "compact fused solver", b.EAL, b.EBRt, b.Bp, b.EARp2, b.EBLq1,
+             b.EBLq2, seed, b.fixed_b_seed, m, n, k, static_cast<void*>(nullptr), b.cA, b.target, b.result, 0,
+             int(debug));
+      record(done, "compact done");
       return;
     }
     // Checksum validation also exercises nonzero row offsets on the reduced test matrix.
     const int chunk_rows = debug ? std::min(b.transcript_rows, std::max(128, (m / 2 / 128) * 128)) : b.transcript_rows;
     constexpr unsigned threads = 256;
     const unsigned shared_bytes = packed ? 0U : 98304U;
-    mom::cuda_check_submitted(api, api.event_record(started, nullptr), "cuEventRecord(PearlHash start)");
+    record(started, "cuEventRecord(PearlHash start)");
     for (int row_offset = 0; row_offset < m; row_offset += chunk_rows) {
-      int rows = std::min(chunk_rows, m - row_offset);
-      void* a = b.Ap + static_cast<size_t>(row_offset) * static_cast<size_t>(k);
-      void* gemm_args[] = {&a, &bp, &rows, &n, &k, &transcript};
-      void* hash_args[] = {&transcript, &key, &target, &result, &seed, &rows, &n, &row_offset, &debug_int};
-      mom::cuda_check_submitted(api,
-                                api.launch(gemm_kernel, static_cast<unsigned>(rows / 128),
-                                           static_cast<unsigned>(n / 256), 1, threads, 1, 1, shared_bytes, nullptr,
-                                           gemm_args, nullptr),
-                                "cuLaunchKernel(PearlHash GEMM)");
+      const int rows = std::min(chunk_rows, m - row_offset);
       const uint64_t tiles = static_cast<uint64_t>(rows / 16) * static_cast<uint64_t>(n / 16);
-      mom::cuda_check_submitted(api,
-                                api.launch(hash_kernel, static_cast<unsigned>((tiles + threads - 1) / threads), 1, 1,
-                                           threads, 1, 1, 0, nullptr, hash_args, nullptr),
-                                "cuLaunchKernel(PearlHash hash)");
+      submit(gemm_kernel, rows / 128, n / 256, threads, shared_bytes, "cuLaunchKernel(PearlHash GEMM)",
+             b.Ap + static_cast<size_t>(row_offset) * k, b.Bp, rows, n, k, b.transcript);
+      submit(hash_kernel, static_cast<unsigned>((tiles + threads - 1) / threads), 1, threads, 0,
+             "cuLaunchKernel(PearlHash hash)", b.transcript, b.cA, b.target, b.result, seed, rows, n, row_offset,
+             int(debug));
     }
-    mom::cuda_check_submitted(api, api.event_record(done, nullptr), "cuEventRecord(PearlHash done)");
+    record(done, "cuEventRecord(PearlHash done)");
   }
 
   // Poll native completion with the existing learned-duration cadence instead of a CPU-spinning synchronize.

@@ -63,13 +63,6 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
-#if defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_HAS_CUDA)
-#if defined(_WIN32)
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
-#endif
 #if !defined(__SYCL_DEVICE_ONLY__) && (!defined(MOM_EMBEDDED_CUDA_IMAGES) || defined(MOM_SYCL_HAS_HIP))
 #include "../jit-cache.h"
 #endif
@@ -77,6 +70,7 @@
 #include "claim.h"
 #include "../blake3-device.inc"
 #include "blake3.inc"
+#include "merkle-host.h"
 #include "seed.inc"
 
 namespace mom_pearlhash {
@@ -86,11 +80,13 @@ namespace mom_pearlhash {
 #include "tensor-search.inc"
 #include "sycl-search.inc"
 
-// NVIDIA pearlhash throughput lives entirely in the int8 Tensor Cores, reached here through the
-// mma.sync path below. It is built with the intel/llvm DPC++ CUDA backend (nvptx64) -- the SAME
-// DPC++ as the Intel build -- so every SYCL kernel stays unified across both GPU vendors, and the
-// runtime kernel_compiler JIT that kawpow's per-period specialization relies on is available too.
+// The NVIDIA DPC++ CUDA backend uses mma.sync for the int8 Tensor Core search.
 #include "cuda-sycl-search.inc"
+#if defined(__linux__) && defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_ADAPTIVECPP) && \
+    !defined(MOM_PEARLHASH_ESIMD_TU)
+#define MOM_PEARLHASH_HAS_SYCL_PAIR 1
+#include "pair-search.inc"
+#endif
 
 #include "esimd-search.inc"
 #include "dpasw-search.inc"
@@ -152,24 +148,20 @@ static bool pearlhash_positive_inputs(const sycl::device& device, const bool nat
                                             static_cast<uint64_t>(std::numeric_limits<int32_t>::max());
   return device.is_gpu() && native_int8_route && int32_dot_bound;
 }
-} // namespace
 
-namespace {
 // MOM_PEARLHASH_CHK diagnostics. A benchmark job carries no target, so nothing wins and the checksum lines cannot show
 // winners: MOM_PEARLHASH_CHK_TARGET (64 hexadecimal digits, big-endian) lends such a job a search target. A job that
 // has a target keeps it.
 static bool pearlhash_checksum_target(uint8_t target_le[32]) {
-  static const std::optional<std::array<uint8_t, 32>> lent = []() -> std::optional<std::array<uint8_t, 32>> {
+  static const auto lent = []() -> std::optional<CV> {
     const char* const text = std::getenv("MOM_PEARLHASH_CHK_TARGET");
     if (!text || std::strlen(text) != 64 || !mom_env_flag("MOM_PEARLHASH_CHK").value_or(false)) return std::nullopt;
-    std::array<uint8_t, 32> bytes{};
+    CV bytes{};
     if (!mom::job_boundary::decode_hex(text, bytes.data())) return std::nullopt;
     std::reverse(bytes.begin(), bytes.end());
     return bytes;
   }();
-  if (!lent) return false;
-  for (int i = 0; i < 32; ++i)
-    if (target_le[i]) return false;
+  if (!lent || std::any_of(target_le, target_le + 32, [](uint8_t byte) { return byte != 0; })) return false;
   std::memcpy(target_le, lent->data(), 32);
   return true;
 }
@@ -182,10 +174,16 @@ static void pearlhash_checksum_claims(const int winners) {
   for (int i = 0; i < winners; ++i) (void)pearlhash_claim(static_cast<unsigned>(i), jackpot, &adjustment_factor);
 }
 
-inline std::array<uint8_t, 32> pearlhash_key_array(const uint8_t* const raw) {
-  std::array<uint8_t, 32> key{};
+inline CV pearlhash_key_array(const uint8_t* const raw) {
+  CV key;
   std::copy(raw, raw + 32, key.begin());
   return key;
+}
+
+inline void pearlhash_log_proof_stats(const std::chrono::steady_clock::time_point start) {
+  if (mom_env_flag("MOM_PEARLHASH_STATS").value_or(false))
+    std::fprintf(stderr, "PEARLHASH_SYCL_STATS proof=%.3fms\n",
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 }
 } // namespace
 
@@ -232,8 +230,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     throw std::string("PearlHash V4 unsupported: this worker has no FP8 route");
 #endif
   }
-  const int k = static_cast<int>(requested_k);
-  const int rank = static_cast<int>(requested_rank);
+  const int k = static_cast<int>(requested_k), rank = static_cast<int>(requested_rank);
   if (cert_version != 3) throw std::string("Unsupported PearlHash certificate version");
   if (rank < 128) throw std::string("PearlHash certificate V3 requires rank >= 128");
   // M arrives as the worker's explicit primary tuning value; N can be selected independently. The native
@@ -254,14 +251,23 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   const uint32_t prior_fixed_b_seed = st.fixed_b_seed;
   st.fixed_b_valid = false;
 
-  const bool native_requested = backend == "auto" || backend == "native";
+  // Select the search before allocating JIT scratch or deriving the proof key.
+#if defined(MOM_PEARLHASH_HAS_SYCL_PAIR)
+  const bool sycl_pair = (backend == "auto" || backend == "sycl-native") && st.cuda_tensor &&
+                         sycl_pair_enabled(st.queue.get_device(), m, n, k, rank);
+#else
+  constexpr bool sycl_pair = false;
+#endif
+
+  const bool native_requested = !sycl_pair && (backend == "auto" || backend == "native");
   std::string hip_reason, cuda_reason;
-  const bool hip_device = native_requested && PearlHashHipSearch::supports(st.queue, &hip_reason);
-  const bool cuda_device = native_requested && PearlHashCudaSearch::supports(st.queue, &cuda_reason);
-  const bool hip_jit = hip_device && PearlHashHipSearch::supports_shape(m, n, k, rank);
-  const bool cuda_jit = cuda_device && PearlHashCudaSearch::supports_shape(m, n, k, rank);
-  if (hip_device && !hip_jit) hip_reason = "the selected PearlHash profile requires the shared SYCL path";
-  if (cuda_device && !cuda_jit) cuda_reason = "the selected PearlHash profile requires the shared SYCL path";
+  const auto admitted = [&](const auto& search, std::string& reason) {
+    if (!native_requested || !search.supports(st.queue, &reason)) return false;
+    if (search.supports_shape(m, n, k, rank)) return true;
+    reason = "the selected PearlHash profile requires the shared SYCL path";
+    return false;
+  };
+  const bool hip_jit = admitted(st.hip, hip_reason), cuda_jit = admitted(st.cuda, cuda_reason);
   if (native_requested && !hip_jit && !cuda_jit && !st.native_notice) {
     st.native_notice = true;
     std::fprintf(stderr, "PearlHash native backend unavailable, using SYCL: %s\n",
@@ -272,21 +278,13 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
   Buffers& b = st.b;
   // Preflight only the already-admitted native route. This makes a failed JIT fall back with
   // reference bytes, while the mode remains a scalar in Buffers for every producer/consumer.
-  bool native_int8_route = false, cuda_native_int8_route = false;
-#if defined(MOM_SYCL_HAS_HIP)
+  bool native_int8_route = false;
   if (hip_jit) native_int8_route = st.hip.ensure(q, b, m, n, k, rank);
-#endif
-#if defined(MOM_SYCL_HAS_CUDA)
-  if (!native_int8_route && cuda_jit) cuda_native_int8_route = st.cuda.ensure(q, b, m, n, k, rank);
-#endif
+  const bool cuda_native_int8_route = !native_int8_route && cuda_jit && st.cuda.ensure(q, b, m, n, k, rank);
   native_int8_route = native_int8_route || cuda_native_int8_route;
-  // The pair kernel is the rank-128 native CUDA candidate. A JIT decline leaves this false before roots/noise/key
-  // derivation, so the existing contiguous path remains the complete fallback with its original protocol bytes.
   const bool compact_mode = cuda_native_int8_route && st.cuda.compact;
-  // A declined compiler must leave the portable key, target and proof geometry
-  // intact. Never carry the compact pattern across an unavailable JIT route.
-  const bool pair_dist8 = cuda_native_int8_route && rank == 128 && (k == 8192 || compact_mode);
-  [[maybe_unused]] const bool tuned_sycl = native_requested || backend == "sycl-native";
+  const bool pair_dist8 = sycl_pair || (cuda_native_int8_route && rank == 128 && (k == 8192 || compact_mode));
+  [[maybe_unused]] const bool tuned_sycl = sycl_pair || native_requested || backend == "sycl-native";
 #if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   const bool turing_pair =
       tuned_sycl && st.cuda_matrix && !cuda_jit && !hip_jit && k == 8192 && rank == 128 &&
@@ -383,8 +381,9 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
       compact_roots_ready = q.memcpy(b.cA, st.compact_a.data(), 32);
     }
     search_backend =
-        attempt(q, b, attempt_seed, m, n, k, rank, backend, &st.hip, &st.cuda, hip_jit ? &st.prep_queue : nullptr,
-                is_test, st.cuda_tensor, tensor_search, pair_dist8, reuse_fixed_b && (pair_dist8 || retain_shared_b),
+        attempt(q, b, attempt_seed, m, n, k, rank, sycl_pair ? "sycl-native" : backend, &st.hip, &st.cuda,
+                hip_jit ? &st.prep_queue : nullptr, is_test, st.cuda_tensor, tensor_search, pair_dist8,
+                reuse_fixed_b && (pair_dist8 || retain_shared_b),
                 compact_mode && reuse_fixed_b ? &compact_roots_ready : nullptr, st.cuda_dot_only, tensor_fixed_b);
     // Start after submission: a first call can include synchronous device-image/JIT setup, and feeding
     // that one-off cost into the wait EMA makes later completed GPU attempts sleep needlessly.
@@ -442,7 +441,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     const std::size_t chunks_a = (static_cast<std::size_t>(m) * k + 1023) / 1024;
     const std::size_t chunks_b = (static_cast<std::size_t>(n) * k + 1023) / 1024;
     std::vector<uint8_t> cvs_a(chunks_a * 32), cvs_b(chunks_b * 32);
-    std::array<uint8_t, 32> expected_a{}, expected_b{}, observed_a{}, observed_b{};
+    CV expected_a{}, expected_b{}, observed_a{}, observed_b{};
     Buffers reference{};
     reference.key = st.key;
     reference.CVA = cvs_a.data();
@@ -486,14 +485,14 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     // transcript checksums alone cannot detect a broken jackpot hash or byte ordering.
     std::vector<int8_t> winner_a(static_cast<size_t>(winner_rows.size()) * k),
         winner_b(static_cast<size_t>(winner_cols.size()) * k);
-    std::array<uint8_t, 32> winner_key{};
+    CV winner_key{};
     run_readback("pearlhash test winner readback", [&] {
-      for (size_t i = 0; i < winner_rows.size(); ++i)
-        q.memcpy(winner_a.data() + i * static_cast<size_t>(k), b.Ap + static_cast<size_t>(winner_rows[i]) * k,
-                 static_cast<size_t>(k));
-      for (size_t i = 0; i < winner_cols.size(); ++i)
-        q.memcpy(winner_b.data() + i * static_cast<size_t>(k), b.Bp + static_cast<size_t>(winner_cols[i]) * k,
-                 static_cast<size_t>(k));
+      const auto gather = [&](const std::vector<int>& rows, const int8_t* source, std::vector<int8_t>& dest) {
+        for (size_t i = 0; i < rows.size(); ++i)
+          q.memcpy(dest.data() + i * k, source + size_t(rows[i]) * k, size_t(k));
+      };
+      gather(winner_rows, b.Ap, winner_a);
+      gather(winner_cols, b.Bp, winner_b);
       q.memcpy(winner_key.data(), b.cA, winner_key.size());
     });
     Result expected{};
@@ -568,19 +567,19 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
                    winner.col, hex);
     }
   }
-  std::vector<std::vector<CV>> a, bt;
+  Layers a, bt;
   if ((compact_mode && !reuse_fixed_b) || (b.retain_levels && b.result->found)) {
     // Capture complete GPU levels directly into their final host vectors. Only the bounded odd
     // suffix is rebuilt from the captured top level after the readback completes.
     const size_t a_leaves = checked_chunk_count(checked_elements(m, k, "compact A cache"), "compact A cache");
     const size_t b_leaves = checked_chunk_count(checked_elements(n, k, "compact B cache"), "compact B cache");
     const auto capture_levels = [&](uint8_t* device, const size_t leaves, const size_t prefix_cvs,
-                                    std::vector<std::vector<CV>>& layers) {
+                                    Layers& layers) {
       if (!leaves || leaves > (std::numeric_limits<size_t>::max() - 2) / 2 || prefix_cvs < leaves ||
           prefix_cvs > 2 * leaves + 2)
         throw std::string("Invalid compact PearlHash Merkle capture size");
-      size_t count = leaves, offset = 0, cursor = leaves;
-      while (true) {
+      size_t offset = 0;
+      for (size_t count = leaves;; count /= 2) {
         if (count > std::vector<CV>().max_size() || count > std::numeric_limits<size_t>::max() / sizeof(CV))
           throw std::string("Invalid compact PearlHash Merkle level size");
         // A 16-row aligned K8192 opening covers a full subtree of 128 leaves.
@@ -588,13 +587,10 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
           layers.emplace_back(count);
           q.memcpy(layers.back().data(), device + offset * sizeof(CV), count * sizeof(CV));
         }
+        offset += count;
         if (count <= 2 || count % 2) break;
-        const size_t parents = count / 2;
-        offset = cursor;
-        cursor += parents;
-        count = parents;
       }
-      if (cursor != prefix_cvs) throw std::string("Invalid compact PearlHash Merkle prefix");
+      if (offset != prefix_cvs) throw std::string("Invalid compact PearlHash Merkle prefix");
     };
     CV a_root{}, b_root{};
     run_readback("compact root capture", [&] {
@@ -620,17 +616,27 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
     commit_fixed_b();
     return 1; // test: core only needs "ok", no proof
   }
-  // Each captured tile is a separate share; winners beyond the kept slots are dropped.
+  // Each captured tile is a separate share; winners beyond the kept slots are dropped, at most one line per 30 s.
   const int winners = std::min(b.result->found, kPearlhashWinners);
+  if (b.result->found > winners) {
+    static thread_local std::chrono::steady_clock::time_point last_drop_log{};
+    const auto now = std::chrono::steady_clock::now();
+    if (last_drop_log == std::chrono::steady_clock::time_point{} || now - last_drop_log >= std::chrono::seconds(30)) {
+      last_drop_log = now;
+      std::fprintf(stderr, "PearlHash: %d winners of one attempt dropped over the cap of %d\n",
+                   b.result->found - winners, kPearlhashWinners);
+    }
+  }
   // Serialize compact and retained trees while the state mutex protects the winning attempt.
   // Only immutable proof bytes survive unlock for retries on these paths.
   g_pf.seed = b.result->seed;
-  g_pf.b_seed = reuse_fixed_b ? prior_fixed_b_seed : attempt_seed;
+  g_pf.b_seed = b.fixed_b_seed;
   for (int i = 0; i < winners; ++i) {
     PearlHashClaim& claim = g_pf.claims[i];
-    claim.row = static_cast<int>(b.result->winners[i].row);
-    claim.col = static_cast<int>(b.result->winners[i].col);
-    std::memcpy(claim.jackpot, b.result->winners[i].jackpot, 32);
+    const Winner& winner = b.result->winners[i];
+    claim.row = static_cast<int>(winner.row);
+    claim.col = static_cast<int>(winner.col);
+    std::memcpy(claim.jackpot, winner.jackpot, 32);
     claim.proof.clear();
   }
   g_pf.m = m;
@@ -650,9 +656,7 @@ int pearlhash(const unsigned job_ref, const uint32_t, const uint8_t* const input
           st.compact_roots.proof(key, m, n, k, rank, attempt_seed, claim.row, claim.col, &claim.adjustment_factor);
       if (claim.proof.empty()) throw std::string("Invalid compact PearlHash winning proof");
     }
-    if (mom_env_flag("MOM_PEARLHASH_STATS").value_or(false))
-      std::fprintf(stderr, "PEARLHASH_SYCL_STATS proof=%.3fms\n",
-                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - proof_start).count());
+    pearlhash_log_proof_stats(proof_start);
   } else if (b.retain_levels) {
     for (int i = 0; i < winners; ++i) {
       auto& claim = g_pf.claims[i];
@@ -698,9 +702,7 @@ const char* pearlhash_claim(const unsigned index, uint8_t jackpot[32], uint32_t*
                                     &claim.adjustment_factor, leaves_a, leaves_b, g_pf.proof_rows, g_pf.proof_cols,
                                     g_pf.positive_inputs, &g_pf.b_seed);
     if (claim.proof.empty()) return nullptr;
-    if (mom_env_flag("MOM_PEARLHASH_STATS").value_or(false))
-      std::fprintf(stderr, "PEARLHASH_SYCL_STATS proof=%.3fms\n",
-                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - proof_start).count());
+    pearlhash_log_proof_stats(proof_start);
     if (mom_env_flag("MOM_PEARLHASH_CHK").value_or(false)) {
       // A digest of the whole PlainProof (FNV-1a), whose B openings come from the B seed and the kept leaves.
       uint64_t digest = 0xcbf29ce484222325ull;

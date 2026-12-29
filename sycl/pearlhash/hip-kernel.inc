@@ -33,8 +33,8 @@ typedef int v8i __attribute__((ext_vector_type(4)));
 #define PEARLHASH_SCALAR_A 0
 #endif
 
-// Mirrors the host Result layout in matrix.inc: up to four distinct winning tiles per attempt.
-constexpr int kPearlHashWinners = 4;
+// Mirrors the host Result layout in matrix.inc: up to 64 distinct winning tiles per attempt.
+constexpr int kPearlHashWinners = 64;
 struct PearlHashWinner {
   uint32_t row, col;
   uint8_t jackpot[32];
@@ -116,11 +116,22 @@ DEV void b3_keyed_64(const uint32_t block[16], const uint8_t* key, uint32_t out[
 DEV bool tile_wins(const uint32_t tr[16], const uint8_t* key, const uint8_t* target,
                    uint32_t jackpot[8]) {
   b3_keyed_64(tr, key, jackpot);
+#if defined(PEARLHASH_GFX12_PIPELINE) && __has_builtin(__builtin_amdgcn_make_buffer_rsrc) && \
+    __has_builtin(__builtin_amdgcn_raw_buffer_load_b64)
+  // Most significant word first. Assemble from bytes so no target alignment is required.
+  #pragma unroll
+  for (int i = 7; i >= 0; --i) {
+    const uint32_t word = (uint32_t)target[4 * i] | ((uint32_t)target[4 * i + 1] << 8) |
+                          ((uint32_t)target[4 * i + 2] << 16) | ((uint32_t)target[4 * i + 3] << 24);
+    if (jackpot[i] != word) return jackpot[i] < word;
+  }
+#else
   for (int i = 31; i >= 0; --i) {
     const uint8_t byte = (uint8_t)(jackpot[i >> 2] >> ((i & 3) * 8));
     if (byte < target[i]) return true;
     if (byte > target[i]) return false;
   }
+#endif
   return true;
 }
 
@@ -348,7 +359,33 @@ void pearlhash_wmma_hash_fused(const int8_t* A, const int8_t* B,
 
   static_assert(PEARLHASH_K % 32 == 0 && PEARLHASH_RANK % 32 == 0,
                 "paired WMMA loads require complete 32-byte rank groups");
+#if defined(PEARLHASH_GFX12_PIPELINE) && PEARLHASH_RAW_BUFFER
+  static_assert(PEARLHASH_ER == 13 && PEARLHASH_EC == 4, "gfx12 rolling pipeline requires 13x4 tiles");
+  // Split 13 rows as 4, 5, 4. While one batch multiplies, load the next. The last
+  // batch overlaps the next K pair's B and first four A tiles.
+  constexpr int first = 4, last = 9;
+  v2i a[PEARLHASH_ER], b[PEARLHASH_EC];
+  const auto load_a = [&](int i, int offset) {
+    return __builtin_amdgcn_raw_buffer_load_b64(
+        a_resource, offset, (i < a_tiles ? i : 0) * (PEARLHASH_K * 16), 0);
+  };
+  const auto load_b = [&](int j, int offset) {
+    return __builtin_amdgcn_raw_buffer_load_b64(
+        b_resource, offset, (j < b_tiles ? j : 0) * (PEARLHASH_K * 16), 0);
+  };
+  #pragma unroll
+  for (int j = 0; j < PEARLHASH_EC; ++j) b[j] = load_b(j, lane * 8);
+  #pragma unroll
+  for (int i = 0; i < first; ++i) a[i] = load_a(i, lane * 8);
+  // A two-step loop avoids copying live B operands at each backedge.
+  #pragma unroll 2
+#else
+  #if defined(PEARLHASH_K_UNROLL)
   #pragma unroll PEARLHASH_K_UNROLL
+  #else
+  #pragma unroll 1
+  #endif
+#endif
   for (int kk = 0; kk < PEARLHASH_K; kk += 32) {
 #if PEARLHASH_DOT4
     // A row's 32-byte K group is four 8-byte pieces 128 bytes apart in the packed layout (amd_wmma_offset); piece g
@@ -443,6 +480,39 @@ void pearlhash_wmma_hash_fused(const int8_t* A, const int8_t* B,
           acc[i][j] = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w64(true, a, true, b[j], acc[i][j], false);
       }
 #endif
+    }
+#elif defined(PEARLHASH_GFX12_PIPELINE) && PEARLHASH_RAW_BUFFER
+    v2i current_b[PEARLHASH_EC];
+    #pragma unroll
+    for (int j = 0; j < PEARLHASH_EC; ++j) current_b[j] = b[j];
+    const int offset = (kk / 32) * 512 + lane * 8;
+    #pragma unroll
+    for (int batch = 0; batch < 3; ++batch) {
+      const int begin = batch == 0 ? 0 : batch == 1 ? first : last;
+      const int end = batch == 0 ? first : batch == 1 ? last : PEARLHASH_ER;
+      __builtin_amdgcn_sched_barrier(0);
+      if (batch < 2) {
+        #pragma unroll
+        for (int i = end; i < (batch == 0 ? last : PEARLHASH_ER); ++i) a[i] = load_a(i, offset);
+      } else {
+        // The final unused prefetch wraps to K=0 within the same clamped tiles.
+        const int next = ((kk + 32) % PEARLHASH_K / 32) * 512 + lane * 8;
+        #pragma unroll
+        for (int j = 0; j < PEARLHASH_EC; ++j) b[j] = load_b(j, next);
+        #pragma unroll
+        for (int i = 0; i < first; ++i) a[i] = load_a(i, next);
+      }
+      __builtin_amdgcn_sched_barrier(0);
+      #pragma unroll
+      for (int phase = 0; phase < 2; ++phase) {
+        #pragma unroll
+        for (int i = begin; i < end; ++i) {
+          #pragma unroll
+          for (int j = 0; j < PEARLHASH_EC; ++j)
+            acc[i][j] = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w64_gfx12(
+                true, a[i][phase], true, current_b[j][phase], acc[i][j], false);
+        }
+      }
     }
 #else
     v2i a[PEARLHASH_ER], b[PEARLHASH_EC];

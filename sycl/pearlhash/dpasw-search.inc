@@ -110,6 +110,14 @@ static sycl::event search_esimd_dpasw_impl(sycl::queue& q, const Buffers& bb, ui
         }
       });
       MU<2 * EC>([&](auto i) { bBand[i] = Bp + static_cast<size_t>(2 * colBase + int(i)) * k * 8; });
+      // DG2 synthesizes each 64-bit addition with carry. Advance the six whole-band
+      // addresses in one SIMD vector, keeping the original 256-byte block loads.
+      simd<uintptr_t, 8> bases = 0;
+      if constexpr (WholeBands) {
+        static_assert(ER + 2 * EC <= 8);
+        MU<ER>([&](auto r) { bases[r] = reinterpret_cast<uintptr_t>(aBand0[r]); });
+        MU<2 * EC>([&](auto i) { bases[ER + i] = reinterpret_cast<uintptr_t>(bBand[i]); });
+      }
       simd<int32_t, 64> accTL[ER * EC], accTR[ER * EC];
       simd<int32_t, 64> accBL[ER * EC], accBR[ER * EC];
       MU<ER * EC>([&](auto t) {
@@ -125,10 +133,13 @@ static sycl::event search_esimd_dpasw_impl(sycl::queue& q, const Buffers& bb, ui
 #pragma unroll 4
       for (int p = 0; p < k; p += 32) {
         const unsigned innerOffset = static_cast<unsigned>(p) * 8;
+        simd<uintptr_t, 8> addresses;
+        if constexpr (WholeBands) addresses = bases + uintptr_t(innerOffset);
         simd<int8_t, AN> a0[ER], a1[ER];
         MU<ER>([&](auto r) {
           if constexpr (WholeBands) {
-            simd<int8_t, 2 * AN> band = esimd_ns::block_load<int8_t, 2 * AN>(aBand0[r] + innerOffset);
+            const auto* src = reinterpret_cast<const int8_t*>(uintptr_t(addresses[r]));
+            simd<int8_t, 2 * AN> band = esimd_ns::block_load<int8_t, 2 * AN>(src);
             a0[r] = band.template select<AN, 1>(0).read();
             a1[r] = band.template select<AN, 1>(AN).read();
           } else {
@@ -138,8 +149,12 @@ static sycl::event search_esimd_dpasw_impl(sycl::queue& q, const Buffers& bb, ui
         });
         MU<EC>([&](auto c) {
           simd<int8_t, 256> earlyB[2];
-          MU<2>(
-              [&](auto half) { earlyB[half] = esimd_ns::block_load<int8_t, 256>(bBand[2 * c + half] + innerOffset); });
+          MU<2>([&](auto half) {
+            if constexpr (WholeBands) {
+              const auto* src = reinterpret_cast<const int8_t*>(uintptr_t(addresses[ER + 2 * c + half]));
+              earlyB[half] = esimd_ns::block_load<int8_t, 256>(src);
+            } else earlyB[half] = esimd_ns::block_load<int8_t, 256>(bBand[2 * c + half] + innerOffset);
+          });
           MU<2>([&](auto half) {
             simd<int8_t, 256> bf = earlyB[half];
             MU<ER>([&](auto r) {
@@ -164,7 +179,7 @@ static sycl::event search_esimd_dpasw_impl(sycl::queue& q, const Buffers& bb, ui
           });
           if constexpr (FixedK > 0 && FixedRank > 0 && FixedK <= 16 * FixedRank)
             // Every slot is written once, so its previous value is zero and needs no rotation.
-            tr[rc] = folded;
+            tr[p / FixedRank] = folded;
           else tr[rc % 16] = ((tr[rc % 16] << 13) | (tr[rc % 16] >> 19)) ^ folded;
           rc++;
         }

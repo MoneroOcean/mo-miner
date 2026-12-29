@@ -81,8 +81,9 @@ static inline void dev_randHash(int index, const uint8_t* seed32, const uint8_t*
 }
 
 // Winning tiles kept per attempt. Each distinct tile is a separate pool share, so a search keeps counting after the
-// first win; `found` may exceed the slots, and later winners are dropped. The JIT kernels mirror this layout exactly.
-constexpr int kPearlhashWinners = 4;
+// first win; `found` may exceed the slots, and later winners are dropped (and logged). 64 slots keep every share up to
+// targets far easier than any pool sends. The JIT kernels mirror this layout exactly.
+constexpr int kPearlhashWinners = 64;
 struct Winner {
   uint32_t row, col;
   uint8_t jackpot[32];
@@ -426,35 +427,27 @@ static void prepare_roots_cpu(const Buffers& B, uint32_t seed, int m, int n, int
                               const uint32_t* b_seed_override = nullptr) {
   const size_t lenA = checked_elements(m, k, "M*K roots"), lenB = checked_elements(n, k, "N*K roots");
   const size_t ncA = checked_chunk_count(lenA, "A root"), ncB = checked_chunk_count(lenB, "B root");
-  const uint32_t tot = static_cast<uint32_t>(lenA);
-  const uint32_t b_seed = b_seed_override ? *b_seed_override : seed;
-  uint8_t chunk[1024];
-  for (size_t ci = 0; ci < ncA; ++ci) {
-    const size_t off = ci * 1024;
-    const size_t len = std::min(size_t{1024}, lenA - off);
-    for (size_t t = 0; t < len; ++t)
-      chunk[t] =
-          static_cast<uint8_t>(gv(seed, static_cast<uint32_t>(off + t), B.positive_inputs, B.seed_prefix_inputs));
-    pearlhash_b3::chunk_cv(chunk, static_cast<uint32_t>(len), static_cast<uint64_t>(ci), B.key, B.CVA + ci * 32);
-  }
-  for (size_t ci = 0; ci < ncB; ++ci) {
-    const size_t off = ci * 1024;
-    const size_t len = std::min(size_t{1024}, lenB - off);
-    size_t j = off / static_cast<size_t>(k), r = off % static_cast<size_t>(k);
-    for (size_t t = 0; t < len; ++t) {
-      const size_t source_offset = r * static_cast<size_t>(n) + j;
-      chunk[t] = static_cast<uint8_t>(
-          gv(b_seed, tot + static_cast<uint32_t>(source_offset), B.positive_inputs, B.seed_prefix_inputs));
-      if (++r == static_cast<size_t>(k)) {
-        r = 0;
-        ++j;
+  // Keep this scalar oracle independent of the compact proof generator's constant-fill shortcut.
+  const auto root = [&](bool transpose, uint32_t stream_seed, size_t bytes, size_t count, uint8_t* cvs, uint8_t* out) {
+    uint8_t chunk[1024];
+    for (size_t ci = 0; ci < count; ++ci) {
+      const size_t off = ci * 1024, len = std::min(size_t{1024}, bytes - off);
+      size_t j = off / k, r = off % k;
+      for (size_t t = 0; t < len; ++t) {
+        const uint32_t index = static_cast<uint32_t>(transpose ? lenA + r * n + j : off + t);
+        chunk[t] = static_cast<uint8_t>(gv(stream_seed, index, B.positive_inputs, B.seed_prefix_inputs));
+        if (transpose && ++r == static_cast<size_t>(k)) {
+          r = 0;
+          ++j;
+        }
       }
+      pearlhash_b3::chunk_cv(chunk, static_cast<uint32_t>(len), ci, B.key, cvs + ci * 32);
     }
-    pearlhash_b3::chunk_cv(chunk, static_cast<uint32_t>(len), static_cast<uint64_t>(ci), B.key, B.CVB + ci * 32);
-  }
+    pearlhash_b3::merge_root(cvs, static_cast<uint32_t>(count), B.key, out);
+  };
   uint8_t rootA[32], rootB[32];
-  pearlhash_b3::merge_root(B.CVA, static_cast<uint32_t>(ncA), B.key, rootA);
-  pearlhash_b3::merge_root(B.CVB, static_cast<uint32_t>(ncB), B.key, rootB);
+  root(false, seed, lenA, ncA, B.CVA, rootA);
+  root(true, b_seed_override ? *b_seed_override : seed, lenB, ncB, B.CVB, rootB);
   pearlhash_commitment_seeds(B.key, rootA, rootB, static_cast<uint32_t>(m), static_cast<uint32_t>(n), B.cB, B.cA);
 }
 
@@ -462,72 +455,32 @@ static void prepare_roots_cpu(const Buffers& B, uint32_t seed, int m, int n, int
 // Intel's Windows CPU OpenCL runtime can access-violate in commitment/noise kernels on older CPUs.
 // Its shared-USM fallback uses host preparation; GPU mining keeps the device kernels unchanged.
 static void prepare_noise_cpu(const Buffers& B, int m, int n, int k, int rank) {
-  const int dAL = (m * rank + 31) / 32, dBR = (n * rank + 31) / 32;
-  for (int i = 0; i < dAL; ++i) {
+  const auto noise = [&](char side, int rows, const uint8_t* key, int8_t* values, int32_t* first, int32_t* second) {
     uint8_t seed[32], hash[32];
-    mk_seed(seed, 'A');
-    dev_randHash(i, seed, B.cA, 0, hash);
-    for (int j = 0; j < 32; ++j) {
-      const int out = i * 32 + j;
-      if (out < m * rank) B.EAL[out] = static_cast<int8_t>((hash[j] & 63) - 32);
+    mk_seed(seed, side);
+    const int total = rows * rank;
+    for (int i = 0; i < (total + 31) / 32; ++i) {
+      dev_randHash(i, seed, key, 0, hash);
+      for (int j = 0; j < 32 && i * 32 + j < total; ++j) {
+        const int out = i * 32 + j;
+        const size_t index = side == 'A' ? size_t(out) : size_t(out % rank) * rows + out / rank;
+        values[index] = static_cast<int8_t>((hash[j] & 63) - 32);
+      }
     }
-  }
-  for (int i = 0; i < dBR; ++i) {
-    uint8_t seed[32], hash[32];
-    mk_seed(seed, 'B');
-    dev_randHash(i, seed, B.cB, 0, hash);
-    for (int j = 0; j < 32; ++j) {
-      const int out = i * 32 + j;
-      if (out < n * rank)
-        B.EBR[static_cast<size_t>(out % rank) * n + out / rank] = static_cast<int8_t>((hash[j] & 63) - 32);
+    for (int i = 0; i < (k + 7) / 8; ++i) {
+      dev_randHash(i, seed, key, 1, hash);
+      for (int lane = 0; lane < 8 && i * 8 + lane < k; ++lane) {
+        const int index = i * 8 + lane;
+        perm_pair(load32_le_dev(hash + lane * 4), rank, first[index], second[index]);
+      }
     }
-  }
-  const int blocks = (k + 7) / 8;
-  for (int i = 0; i < blocks; ++i) {
-    uint8_t seedA[32], seedB[32], hashA[32], hashB[32];
-    mk_seed(seedA, 'A');
-    mk_seed(seedB, 'B');
-    dev_randHash(i, seedA, B.cA, 1, hashA);
-    dev_randHash(i, seedB, B.cB, 1, hashB);
-    for (int lane = 0; lane < 8; ++lane) {
-      const int index = i * 8 + lane;
-      if (index >= k) break;
-      perm_pair(load32_le_dev(hashA + lane * 4), rank, B.EARp1[index], B.EARp2[index]);
-      perm_pair(load32_le_dev(hashB + lane * 4), rank, B.EBLq1[index], B.EBLq2[index]);
-    }
-  }
+  };
+  noise('A', m, B.cA, B.EAL, B.EARp1, B.EARp2);
+  noise('B', n, B.cB, B.EBR, B.EBLq1, B.EBLq2);
 }
 #endif
 
-// Inverse of the CUTE SM80 K32 fragment map used by the unified rank-128 CUDA payload. Every logical 64x32 tile remains
-// 2048 bytes and every destination expression is size_t so the full B operand may end exactly at 2^32 bytes.
-template <bool IsA> static inline size_t nvidia_vector128_offset(size_t row, size_t depth, int k) {
-  const size_t lane = 4U * (row & 7U) + ((depth >> 2U) & 3U);
-  const size_t word = IsA ? ((row & 63U) >> 4U) * 4U + ((depth >> 4U) & 1U) * 2U + ((row >> 3U) & 1U)
-                          : (((row & 63U) >> 3U) * 2U) + ((depth >> 4U) & 1U);
-  return ((row / 64U) * static_cast<size_t>(k / 32) + depth / 32U) * 2048U + (word / 4U) * 512U + lane * 16U +
-         (word % 4U) * 4U + (depth & 3U);
-}
-
-// The layout of the register-direct SM 7.0 search (tensor-search.inc). Every 64-row slab of A' (64-column slab
-// of B') stores K16 blocks of 64 rows x 16 depth bytes, so a lane's FP16 WMMA fragment (one row, 16 depths) is one
-// 16-byte word and a warp's fragment load reads 256 contiguous bytes. The search converts each byte to an exact FP16
-// value with two byte permutes and a packed subtract per pair, which needs the byte biased (stored as x ^ 0x80); up to
-// rank 128 it multiplies that biased byte as an FP16 subnormal instead.
-// Requires rows % 64 == 0 and K % 16 == 0; every offset is size_t so B may end exactly at 2^32 bytes.
-static inline size_t volta_k16_offset(size_t row, size_t depth, int k) {
-  return ((row / 64U) * static_cast<size_t>(k / 16) + depth / 16U) * 1024U + (row % 64U) * 16U + depth % 16U;
-}
-constexpr int kVoltaK16Bias = 0x80;
-// Each Volta K8 panel holds 64 rows of eight scaled FP16 operands. A row fills one 16-byte load, and a warp covers
-// whole 32-byte sectors.
-static inline size_t volta_k8_offset(size_t row, size_t depth, int k) {
-  return ((row / 64U) * static_cast<size_t>(k / 8) + depth / 8U) * 512U + (row % 64U) * 8U + depth % 8U;
-}
-inline uint16_t volta_half_bits(const int8_t value) {
-  // Signed FP16 subnormal encoding of value * 2^-24, exact even at -128.
-  return static_cast<uint16_t>(value < 0 ? 0x8000 | -static_cast<int>(value) : value);
-}
+#include "layout-offsets.h"
 
 // B' is generated row-major so adjacent j values read adjacent EBR bytes. A direct column-major
 // store writes k bytes apart and reduced gfx12 throughput to ~1.5 GB/s. Transpose in a padded
@@ -774,15 +727,6 @@ template <bool Dpasw = false, bool PackedCuda = false, bool PackedVolta = false,
 }
 
 #if defined(MOM_SYCL_HAS_HIP)
-// Paired K16 fragments give each wave64 lane two scalar WMMA operands in one 64-bit load.
-// Row/depth are canonical matrix coordinates; both producers must use this same byte layout.
-static inline size_t amd_wmma_offset(size_t row, size_t depth, int k, bool packed_k16 = false) {
-  const size_t fragment = (row / 16 * static_cast<size_t>(k / 32) + depth / 32) * 512U;
-  if (packed_k16) return fragment + (depth & 16) * 16U + (row & 15) * 16U + (depth & 15);
-  const size_t lane = (row & 15) + (depth & 12) * 4U;
-  return fragment + lane * 8U + (depth & 3) + ((depth & 16) >> 2);
-}
-
 // Select the packed layout only after native admission, reusing the ordinary A/B allocations.
 // The caller joins both producer queues before search; portable fallback regenerates its layout.
 template <bool PackedK16>

@@ -33,30 +33,21 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
     std::fprintf(stderr, "PEARLHASH_SYCL_STATS %s=%.3fms\n", stage, ms);
     stats_last = now;
   };
-  sycl::event roots_ready;
-#if defined(_WIN32)
-  const bool windows_cpu = device.is_cpu();
-  if (windows_cpu) {
-    q.wait_and_throw();
-    prepare_roots_cpu(b, seed, m, n, k);
-  } else {
-#endif
-    roots_ready = roots_override ? *roots_override : k_roots(q, b, seed, m, n, k);
-#if defined(_WIN32)
-  }
-#endif
-  mark("roots");
+  sycl::queue& prep = hip_prep_queue ? *hip_prep_queue : q;
   PearlHashEventPair noise_ready;
 #if defined(_WIN32)
-  if (windows_cpu) prepare_noise_cpu(b, m, n, k, rank);
-  else {
+  if (device.is_cpu()) {
+    q.wait_and_throw();
+    prepare_roots_cpu(b, seed, m, n, k);
+    mark("roots");
+    prepare_noise_cpu(b, m, n, k, rank);
+  } else
 #endif
-    sycl::queue& noise_b_queue = hip_prep_queue ? *hip_prep_queue : q;
-    noise_ready = k_noise(q, noise_b_queue, b, m, n, k, rank,
-                          roots_ready); // sparse low-rank A/B noise
-#if defined(_WIN32)
+  {
+    const auto roots_ready = roots_override ? *roots_override : k_roots(q, b, seed, m, n, k);
+    mark("roots");
+    noise_ready = k_noise(q, prep, b, m, n, k, rank, roots_ready);
   }
-#endif
   mark("noise");
 
   // Pick the kernel before compute_ab lays out A'/B'. CUDA tensor and Intel ESIMD use
@@ -103,7 +94,6 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
   // escape: retrying another kernel on the same potentially invalid queue is not recovery.
 #if defined(MOM_SYCL_HAS_HIP)
   if (try_jit && hip && hip->ensure(q, b, m, n, k, rank)) {
-    sycl::queue& prep = hip_prep_queue ? *hip_prep_queue : q;
     const auto pack = hip->packed_k16 ? compute_ab_amd_wmma<true> : compute_ab_amd_wmma<false>;
     PearlHashEventPair ready = pack(q, prep, b, seed, m, n, k, rank, noise_ready.a, noise_ready.b);
     // Reuse the shared low-CPU wait, including its query-fault retirement and OpenCL policy.
@@ -115,6 +105,15 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
   }
 #endif
 #if defined(MOM_SYCL_HAS_CUDA)
+#if defined(MOM_PEARLHASH_HAS_SYCL_PAIR)
+  if (pair_dist8 && backend == "sycl-native") {
+    compute_ab<false, true>(q, b, seed, m, n, k, rank, /*portable=*/true, /*keep_b=*/b.fixed_b_reuse);
+    mark("ab");
+    search_sycl_pair<16384>(q, b, seed, m, n, dbg);
+    mark("search_sycl_pair");
+    return PearlHashSearchBackend::sycl;
+  }
+#endif
   if (try_jit && is_cuda && cuda && cuda->ensure(q, b, m, n, k, rank)) {
     // Rank-128 native CUTE consumes the producer-packed A/B representation. Rank-256
     // deliberately retains the ordinary row/column layout used by the staged payload.
@@ -141,7 +140,7 @@ static PearlHashSearchBackend attempt(sycl::queue& q, Buffers& b, uint32_t seed,
   // the shared path reads the noise tables. Successful native dispatches already returned above.
   if (hip_prep_queue) {
     sycl_wait_and_throw(noise_ready.a, device);
-    sycl_wait_and_throw(noise_ready.b, hip_prep_queue->get_device());
+    sycl_wait_and_throw(noise_ready.b, prep.get_device());
   }
 #if defined(PEARLHASH_ESIMD)
   // Paired DG2 proofs/rates are qualified on oneAPI Level Zero; combined AOT/OpenCL stay ordinary.

@@ -27,27 +27,19 @@ struct PearlHashHipSearch {
 
   // Require HIP and gfx12 int8 WMMA or packed int8 dot products before enabling the optional runtime-compiled route.
   static bool supports(sycl::queue& q, std::string* const reason = nullptr) {
-    const auto unavailable = [&](const std::string& message) {
-      if (reason) *reason = message;
-      return false;
-    };
-    if (!mom_is_hip(q.get_device())) return unavailable("the selected SYCL device is not HIP");
-    return mom::hip_int8_kernel_supported(q, reason);
+    if (mom_is_hip(q.get_device())) return mom::hip_int8_kernel_supported(q, reason);
+    if (reason) *reason = "the selected SYCL device is not HIP";
+    return false;
   }
 
   // Admit complete proof rectangles; the WMMA kernel masks partial wave tiles at matrix edges.
   static bool supports_shape(const int m, const int n, const int k, const int rank) {
-    constexpr int rows_per_wave = 16 * 12;
-    constexpr int columns_per_wave = 16 * 4;
-    const uint64_t waves = m > 0 && n > 0
-                               ? static_cast<uint64_t>(m / rows_per_wave + (m % rows_per_wave != 0)) *
-                                     static_cast<uint64_t>(n / columns_per_wave + (n % columns_per_wave != 0))
-                               : 0;
+    if (m < 128 || n < 128 || k <= 0 || rank <= 0 || m % 64 || n % 64 || k % 32 || rank % 32) return false;
+    constexpr uint64_t rows_per_wave = 16 * 12;
+    const uint64_t waves = ((m + rows_per_wave - 1) / rows_per_wave) * (n / 64);
     // A bounded row slice keeps local transcript offsets within uint32_t even for large profiles.
     // Complete rank groups beyond the first 16 fold into the same canonical rolling transcript.
-    return m >= 128 && n >= 128 && k > 0 && rank > 0 && m % 64 == 0 && n % 64 == 0 && k % 32 == 0 && rank % 32 == 0 &&
-           k % rank == 0 && k / rank >= 16 && k / rank <= 64 && waves > 0 &&
-           waves <= std::numeric_limits<uint32_t>::max() / 2; // dot4 launches two units per wave group
+    return k % rank == 0 && k / rank >= 16 && k / rank <= 64 && waves <= std::numeric_limits<uint32_t>::max() / 2;
   }
 
   // Best-effort release on the owning HIP device; reset handles so partial setup remains retryable.
@@ -56,17 +48,13 @@ struct PearlHashHipSearch {
     if (done) (void)hipEventDestroy(done);
     if (started) (void)hipEventDestroy(started);
     if (module) (void)hipModuleUnload(module);
-    done = nullptr;
-    started = nullptr;
+    done = started = nullptr;
     native_stream = nullptr;
     native_device = -1;
     module = nullptr;
     kernel = nullptr;
-    compiled_k = 0;
-    compiled_rank = 0;
-    enabled = false;
-    packed_k16 = false;
-    checked = false;
+    compiled_k = compiled_rank = 0;
+    enabled = packed_k16 = checked = false;
   }
 
   void activate() const { hip_check(hipSetDevice(native_device), "hipSetDevice(PearlHash)"); }
@@ -100,123 +88,108 @@ struct PearlHashHipSearch {
     if (kind == -1) return false;
     // This source-JIT path implements the fixed rolling transcript for ratios 16..64. Profiles
     // outside that bounded range use the shared SYCL path before choosing a matrix layout.
-    if (!supports_shape(m, n, k, rank)) { return false; }
-    if (checked && (compiled_k != k || compiled_rank != rank)) { return false; }
-    if (!checked) {
-      // An unlisted architecture tries the packed-dot variants until HIPRTC accepts one, quietly; the cache keeps the
-      // accepted kind (mom::hip_int8_kernel_candidates).
-      const bool probe = kind == mom::hip_int8_kernel_probe;
-      for (const int variant : mom::hip_int8_kernel_candidates(kind, queue_properties.gcnArchName)) {
-        native_device = queue_device; // a failed attempt's release() cleared the device binding
-        native_stream = queue_stream;
-        try {
-          activate();
-          checked = true;
-          std::string arch = queue_properties.gcnArchName;
-          if (const size_t colon = arch.find(':'); colon != std::string::npos) arch.resize(colon);
-          const std::string source(
+    if (!supports_shape(m, n, k, rank)) return false;
+    if (checked) return compiled_k == k && compiled_rank == rank && enabled;
+    // An unlisted architecture tries the packed-dot variants until HIPRTC accepts one, quietly; the cache keeps the
+    // accepted kind (mom::hip_int8_kernel_candidates).
+    const bool probe = kind == mom::hip_int8_kernel_probe;
+    for (const int variant : mom::hip_int8_kernel_candidates(kind, queue_properties.gcnArchName)) {
+      native_device = queue_device; // a failed attempt's release() cleared the device binding
+      native_stream = queue_stream;
+      try {
+        activate();
+        checked = true;
+        std::string arch = queue_properties.gcnArchName;
+        if (const size_t colon = arch.find(':'); colon != std::string::npos) arch.resize(colon);
+        const std::string source(
 #include "hip-kernel.inc"
-          );
-          const std::string arch_option = "--offload-arch=" + arch;
-          const std::string er_option = "-DPEARLHASH_ER=" + std::to_string(tile_er);
-          const std::string ec_option = "-DPEARLHASH_EC=" + std::to_string(tile_ec);
-          const std::string k_option = "-DPEARLHASH_K=" + std::to_string(k);
-          const std::string rank_option = "-DPEARLHASH_RANK=" + std::to_string(rank);
-          cache_rows = std::max(16, std::min(64, 131072 / k));
-          const std::string rows_option = "-DPEARLHASH_CACHE_ROWS=" + std::to_string(cache_rows);
-          // gfx11 WMMA: buffer-resource operand loads, and one unit per 13x4 group where the 1,536-entry VGPR file holds
-          // its 250 VGPRs at 3 waves per SIMD (RX 7900 XT: +18 % over the split kernel, +11.5 % for buffer loads alone);
-          // smaller gfx11 register files keep the split kernel with plain loads.
-          const bool use_k16 = mom::amd::pearlhash_packed_k16(arch, queue_properties.multiProcessorCount, k, rank);
-          const int gfx11_buffer = variant != 3 ? 0 : use_k16 ? 3 : mom::amd::has_gfx11_large_vgpr_file(arch) ? 2 : 0;
-          const std::string buffer_option = "-DPEARLHASH_GFX11_BUFFER=" + std::to_string(gfx11_buffer);
-          // The unit-per-group gfx11 kernel loads A tiles ahead of their WMMAs where that is measured to pay.
-          const int gfx11_prefetch = gfx11_buffer == 3   ? 3
-                                     : gfx11_buffer != 2 ? 0
-                                                         : mom::amd::pearlhash_gfx11_prefetch(arch);
-          const std::string prefetch_option = "-DPEARLHASH_GFX11_PREFETCH=" + std::to_string(gfx11_prefetch);
-          // The dot4 body works per lane in 64-thread units, so it keeps the architecture's native wave size.
-          const std::string variant_option =
-              variant == 1 || variant == 2 ? "-DPEARLHASH_DOT4=" + std::to_string(variant) : "-mwavefrontsize64";
-          // v_dot4_i32_i8 GPUs with 32-lane waves take the scalar-operand kernel, whose wave mapping needs that size.
-          const bool scalar_a = variant == 1 && queue_properties.warpSize == 32;
-          const std::string scalar_a_option = "-DPEARLHASH_SCALAR_A=" + std::to_string(scalar_a);
-          const char* options[] = {"-O3",
-                                   "--std=c++17",
-                                   variant_option.c_str(),
-                                   scalar_a_option.c_str(),
-                                   arch_option.c_str(),
-                                   er_option.c_str(),
-                                   ec_option.c_str(),
-                                   k_option.c_str(),
-                                   rank_option.c_str(),
-                                   "-DPEARLHASH_K_UNROLL=1",
-                                   rows_option.c_str(),
-                                   buffer_option.c_str(),
-                                   prefetch_option.c_str()};
-          // Only gfx11 WMMA takes the buffer option and only a prefetching kernel the last one; other kernels keep
-          // their earlier option lists.
-          const size_t option_count = std::size(options) - (variant != 3 ? 2 : gfx11_prefetch ? 0 : 1);
-          std::ostringstream key_stream;
-          key_stream << source << '\0' << arch;
-          for (size_t i = 0; i < option_count; ++i) key_stream << '\0' << options[i];
-          key_stream << '\0' << "pearlhash-hip-cache-v1";
-          std::ostringstream filename;
-          filename << "pearlhash-" << arch << '-' << std::hex << std::setw(16) << std::setfill('0')
-                   << mom::jit_cache::hash(key_stream.str()) << ".hsaco";
-          const auto cache_path = mom::jit_cache::file(filename.str());
-          if (!mom::jit_cache::load(
-                  cache_path, [&](const char* image) { return hipModuleLoadData(&module, image) == hipSuccess; })) {
-            mom::HiprtcApi& rtc = mom::HiprtcApi::instance();
-            if (!rtc.available()) throw rtc.error;
-            const auto code = mom::compile_rtc_binary<mom::HiprtcApi, hiprtcProgram>(
-                rtc, HIPRTC_SUCCESS, source.c_str(), "pearlhash-wmma.hip", 0, nullptr, nullptr,
-                static_cast<int>(option_count), options, rtc.get_code_size, rtc.get_code, 64 * 1024 * 1024,
-                "hiprtcCreateProgram", "hiprtcCompileProgram", "hiprtcGetCodeSize", "hiprtcGetCode", nullptr,
-                [&](const char* const operation, const hiprtcResult status, const hiprtcProgram program) {
-              if (!operation) throw std::string("PearlHash HIPRTC output size is outside its cache bound");
-              throw mom::rtc_error(rtc, status, program, std::string(operation) + "(PearlHash)");
-            });
-            hip_check(hipModuleLoadData(&module, code.data()), "hipModuleLoadData(PearlHash)");
-            mom::jit_cache::write(cache_path, code);
-          }
-          hip_check(hipModuleGetFunction(&kernel, module, "pearlhash_wmma_hash_fused"),
-                    "hipModuleGetFunction(PearlHash fused)");
-          hip_check(hipEventCreate(&started), "hipEventCreate(PearlHash start)");
-          hip_check(hipEventCreate(&done), "hipEventCreate(PearlHash done)");
-          compiled_k = k;
-          compiled_rank = rank;
-          wmma_threads = scalar_a ? tile_er * 32 : 256;
-          units_per_block = scalar_a ? 1 : 4;
-          units_per_group = variant && !gfx11_buffer ? 2 : 1;
-          packed_k16 = gfx11_buffer == 3;
-          group_columns = scalar_a ? 2 : 1;
-          enabled = true;
-          if (probe) mom::hip_int8_probe_store(queue_properties.gcnArchName, variant);
-        } catch (const std::string& error) {
-          if (handle_ensure_failure(error.c_str(), probe)) continue;
-          return false;
-        } catch (const std::exception& error) {
-          if (handle_ensure_failure(error.what(), probe)) continue;
-          return false;
+        );
+        cache_rows = std::clamp(131072 / k, 16, 64);
+        // gfx11 WMMA: buffer-resource operand loads, and one unit per 13x4 group where the 1,536-entry VGPR file holds
+        // its 250 VGPRs at 3 waves per SIMD (RX 7900 XT: +18 % over the split kernel, +11.5 % for buffer loads alone);
+        // smaller gfx11 register files keep the split kernel with plain loads.
+        const bool use_k16 = mom::amd::pearlhash_packed_k16(arch, queue_properties.multiProcessorCount, k, rank);
+        const int gfx11_buffer = variant != 3 ? 0 : use_k16 ? 3 : mom::amd::has_gfx11_large_vgpr_file(arch) ? 2 : 0;
+        // The unit-per-group gfx11 kernel loads A tiles ahead of their WMMAs where that is measured to pay.
+        const int gfx11_prefetch = gfx11_buffer == 3   ? 3
+                                   : gfx11_buffer != 2 ? 0
+                                                       : mom::amd::pearlhash_gfx11_prefetch(arch);
+        // Keep option order and the optional gfx11 suffix identical in the compiler and cache key.
+        const bool scalar_a = variant == 1 && queue_properties.warpSize == 32;
+        const char* loop_option = "-DPEARLHASH_K_UNROLL=1";
+#if defined(__linux__)
+        if (variant == 0 && tile_er == 13 && tile_ec == 4 && k == 2048 && rank == 128)
+          loop_option = "-DPEARLHASH_GFX12_PIPELINE=1";
+#endif
+        const std::string flags[] = {
+            "-O3", "--std=c++17",
+            variant == 1 || variant == 2 ? "-DPEARLHASH_DOT4=" + std::to_string(variant) : "-mwavefrontsize64",
+            "-DPEARLHASH_SCALAR_A=" + std::to_string(scalar_a), "--offload-arch=" + arch,
+            "-DPEARLHASH_ER=" + std::to_string(tile_er), "-DPEARLHASH_EC=" + std::to_string(tile_ec),
+            "-DPEARLHASH_K=" + std::to_string(k), "-DPEARLHASH_RANK=" + std::to_string(rank),
+            loop_option, "-DPEARLHASH_CACHE_ROWS=" + std::to_string(cache_rows),
+            "-DPEARLHASH_GFX11_BUFFER=" + std::to_string(gfx11_buffer),
+            "-DPEARLHASH_GFX11_PREFETCH=" + std::to_string(gfx11_prefetch)};
+        const size_t option_count = std::size(flags) - (variant != 3 ? 2 : gfx11_prefetch ? 0 : 1);
+        const char* options[std::size(flags)];
+        std::ostringstream key_stream;
+        key_stream << source << '\0' << arch;
+        for (size_t i = 0; i < option_count; ++i) {
+          options[i] = flags[i].c_str();
+          key_stream << '\0' << options[i];
         }
-        if (enabled) break;
+        key_stream << '\0' << "pearlhash-hip-cache-v1";
+        std::ostringstream filename;
+        filename << "pearlhash-" << arch << '-' << std::hex << std::setw(16) << std::setfill('0')
+                 << mom::jit_cache::hash(key_stream.str()) << ".hsaco";
+        const auto cache_path = mom::jit_cache::file(filename.str());
+        if (!mom::jit_cache::load(
+                cache_path, [&](const char* image) { return hipModuleLoadData(&module, image) == hipSuccess; })) {
+          mom::HiprtcApi& rtc = mom::HiprtcApi::instance();
+          if (!rtc.available()) throw rtc.error;
+          const auto code = mom::compile_rtc_binary<mom::HiprtcApi, hiprtcProgram>(
+              rtc, HIPRTC_SUCCESS, source.c_str(), "pearlhash-wmma.hip", 0, nullptr, nullptr,
+              static_cast<int>(option_count), options, rtc.get_code_size, rtc.get_code, 64 * 1024 * 1024,
+              "hiprtcCreateProgram", "hiprtcCompileProgram", "hiprtcGetCodeSize", "hiprtcGetCode", nullptr,
+              [&](const char* const operation, const hiprtcResult status, const hiprtcProgram program) {
+            if (!operation) throw std::string("PearlHash HIPRTC output size is outside its cache bound");
+            throw mom::rtc_error(rtc, status, program, std::string(operation) + "(PearlHash)");
+          });
+          hip_check(hipModuleLoadData(&module, code.data()), "hipModuleLoadData(PearlHash)");
+          mom::jit_cache::write(cache_path, code);
+        }
+        hip_check(hipModuleGetFunction(&kernel, module, "pearlhash_wmma_hash_fused"),
+                  "hipModuleGetFunction(PearlHash fused)");
+        hip_check(hipEventCreate(&started), "hipEventCreate(PearlHash start)");
+        hip_check(hipEventCreate(&done), "hipEventCreate(PearlHash done)");
+        compiled_k = k;
+        compiled_rank = rank;
+        wmma_threads = scalar_a ? tile_er * 32 : 256;
+        units_per_block = scalar_a ? 1 : 4;
+        units_per_group = variant && !gfx11_buffer ? 2 : 1;
+        packed_k16 = gfx11_buffer == 3;
+        group_columns = scalar_a ? 2 : 1;
+        enabled = true;
+        if (probe) mom::hip_int8_probe_store(queue_properties.gcnArchName, variant);
+        return true;
+      } catch (const std::string& error) {
+        if (handle_ensure_failure(error.c_str(), probe)) continue;
+        return false;
+      } catch (const std::exception& error) {
+        if (handle_ensure_failure(error.what(), probe)) continue;
+        return false;
       }
-      if (probe && !enabled)
-        std::fprintf(stderr, "PearlHash HIP kernel: %s compiles no packed-dot variant, using portable dp4a\n",
-                     queue_properties.gcnArchName);
     }
-    return enabled;
+    if (probe)
+      std::fprintf(stderr, "PearlHash HIP kernel: %s compiles no packed-dot variant, using portable dp4a\n",
+                   queue_properties.gcnArchName);
+    return false;
   }
 
   // Enqueue the fused WMMA/transcript/hash kernel in native-stream order, then record completion.
   void launch(const Buffers& b, uint32_t seed, int m, int n, int k, int rank, bool debug) {
     activate();
-    const unsigned threads = wmma_threads;
-    void* B = b.Bp;
-    void* key = b.cA;
-    void* target = b.target;
-    void* result = b.result;
+    void *B = b.Bp, *key = b.cA, *target = b.target, *result = b.result;
     int debug_int = debug ? 1 : 0;
     // Match wave_groups' bounded A band (the compiled PEARLHASH_CACHE_ROWS). The fused kernel uses LDS, so its launch
     // slices need not fit the unused global transcript; small jobs and tails remain masked.
@@ -235,8 +208,9 @@ struct PearlHashHipSearch {
                                ((column_groups + group_columns - 1) / group_columns) * units_per_group;
         const unsigned blocks = static_cast<unsigned>((units + units_per_block - 1) / units_per_block);
         void* fused_args[] = {&A, &B, &key, &target, &result, &seed, &rows, &n, &row_offset, &debug_int};
-        hip_check(hipModuleLaunchKernel(kernel, blocks, 1, 1, threads, 1, 1, 0, native_stream, fused_args, nullptr),
-                  "hipModuleLaunchKernel(PearlHash fused)");
+        hip_check(
+            hipModuleLaunchKernel(kernel, blocks, 1, 1, wmma_threads, 1, 1, 0, native_stream, fused_args, nullptr),
+            "hipModuleLaunchKernel(PearlHash fused)");
       }
       hip_check(hipEventRecord(done, native_stream), "hipEventRecord(PearlHash)");
     } catch (...) {
@@ -288,17 +262,13 @@ struct PearlHashHipSearch {
 
   ~PearlHashHipSearch() { release(); }
 #else
-  // Require HIP and gfx12 int8 WMMA before enabling the optional runtime-compiled route.
   static bool supports(sycl::queue&, std::string* const reason = nullptr) {
     if (reason) *reason = "HIP source-JIT support is not part of this worker";
     return false;
   }
-  // Require complete WMMA wave tiles and the kernel's fixed K/rank noise profile.
   static bool supports_shape(int, int, int, int) { return false; }
-  // Compile/cache the selected HIP WMMA specialization using the shared bounded transcript owner.
   bool ensure(sycl::queue&, const Buffers&, int, int, int, int) { return false; }
   void wait(double) {}
-  // Best-effort release on the owning HIP device; reset handles so partial setup remains retryable.
   void release() noexcept {}
 #endif
 };

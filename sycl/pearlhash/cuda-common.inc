@@ -17,8 +17,8 @@ __device__ __forceinline__ bool swizzle_full_grid(int& block_m, int& block_n,
   return true;
 }
 
-// Mirrors the host Result layout in matrix.inc: up to four distinct winning tiles per attempt.
-constexpr int kPearlHashWinners = 4;
+// Mirrors the host Result layout in matrix.inc: up to 64 distinct winning tiles per attempt.
+constexpr int kPearlHashWinners = 64;
 struct PearlHashWinner {
   uint32_t row, col;
   unsigned char jackpot[32];

@@ -16,20 +16,9 @@ struct CompactProfile {
            (uint64_t(m) + uint64_t(n)) * uint64_t(k) <= uint64_t(UINT32_MAX) + 1;
   }
 
-  static bool row_valid(int row, int m) {
-    // Eight even origins per 192-row CTA open twelve adjacent pairs, 16 rows apart.
-    return row >= 0 && m >= 178 && row <= m - 178 && row % 192 < 16 && row % 2 == 0;
-  }
-
-  // Expand a winning compact origin into its proof's 24 A rows (adjacent pairs 16 apart) and 8 B columns (pairs 8
-  // apart, 64 between pairs). Returns false, with both lists empty, for an origin the compact kernel can never report.
+  // The compact CTA origins are precisely the canonical origins of these two axes.
   static bool lists(int row, int col, int m, int n, std::vector<int>& a, std::vector<int>& b) {
-    a.clear();
-    b.clear();
-    if (!row_valid(row, m) || !(col >= 0 && n >= 201 && col <= n - 201 && col % 256 < 56 && col % 16 < 8)) return false;
-    for (int i = 0; i < rows; ++i) a.push_back(row + 16 * (i / 2) + i % 2);
-    for (int i = 0; i < cols; ++i) b.push_back(col + 64 * (i / 2) + 8 * (i % 2));
-    return true;
+    return proof_lists(row_axis, col_axis, row, col, m, n, a, b);
   }
 
   // Job key: BLAKE3 of the 76-byte header followed by the compact profile's config bytes.
@@ -46,16 +35,16 @@ struct CompactProfile {
 // updates and winner serialization. A new key/shape must capture fresh trees after the complete producer has finished.
 // Callers serialize under the state mutex, never retain mutable tree pointers.
 class CompactRootPath {
-  std::array<uint8_t, 32> key_{};
-  std::vector<std::vector<CV>> a_, b_;
+  CV key_{};
+  Layers a_, b_;
   int m_ = 0, n_ = 0;
   uint32_t seed_ = 0, b_seed_ = 0;
   bool valid_ = false;
 
-  // Chaining value of A's first 1024-byte leaf, the only leaf that depends on the seed.
-  static CV leaf(uint32_t seed, int m, int n, const uint8_t* key) {
+  // Only the first leaf of A changes with the seed.
+  static CV leaf(char which, uint32_t seed, int m, int n, const uint8_t* key) {
     uint8_t bytes[1024];
-    const size_t size = gen_leaf('A', seed, 0, m, n, CompactProfile::k, bytes, true, true);
+    const size_t size = gen_leaf(which, seed, 0, m, n, CompactProfile::k, bytes, true, true);
     CV result{};
     pearlhash_b3::chunk_cv(bytes, uint32_t(size), 0, key, result.data());
     return result;
@@ -63,9 +52,7 @@ class CompactRootPath {
 
   // Finish only the residual top that did not fit in the preserved even levels. Compact shape
   // admission bounds this suffix well below the full tree; larger parents remain GPU-produced.
-  static CV finish_tree(std::vector<std::vector<CV>>& layers, const size_t leaf_count, const char which,
-                        const uint32_t seed, const int m, const int n, const int k, const uint8_t* key,
-                        const CV& gpu_root) {
+  static CV finish_tree(Layers& layers, const size_t leaf_count, const uint8_t* key, const CV& gpu_root) {
     size_t count = leaf_count, index = 0;
     while (true) {
       if (index >= layers.size() || layers[index].size() != count)
@@ -77,14 +64,13 @@ class CompactRootPath {
     if (index != layers.size() || count > static_cast<size_t>(std::numeric_limits<int>::max()))
       throw std::string("Invalid compact PearlHash retained prefix");
     if (count > 2) {
-      auto top = build_layers(which, seed, static_cast<int>(count), m, n, k, key, &layers.back(), true, true);
+      auto top = pearlhash_merkle::build_parent_layers(layers.back(), key);
       if (top.empty() || top.front() != layers.back())
         throw std::string("Invalid compact PearlHash top reconstruction");
       for (size_t level = 1; level < top.size(); ++level) layers.push_back(std::move(top[level]));
     }
     if (layers.back().size() != 2) throw std::string("Invalid compact PearlHash root level");
-    CV top[2] = {layers.back()[0], layers.back()[1]}, root{};
-    pearlhash_b3::merge_root(reinterpret_cast<uint8_t*>(top), 2, key, root.data());
+    const CV root = pearlhash_merkle::root(layers, key);
     if (root != gpu_root) throw std::string("Invalid compact PearlHash GPU Merkle root");
     return root;
   }
@@ -92,71 +78,52 @@ class CompactRootPath {
 public:
   CV first_leaf{}, root{}; // State-owned upload sources survive asynchronous queue submission.
 
-  void reset() noexcept {
-    valid_ = false;
-    m_ = n_ = 0;
-    seed_ = b_seed_ = 0;
-    key_.fill(0);
-    a_.clear();
-    b_.clear();
-    first_leaf.fill(0);
-    root.fill(0);
-  }
+  void reset() noexcept { *this = CompactRootPath{}; }
   bool valid() const noexcept { return valid_; }
 
   // Retain the GPU-produced complete levels for a new key/shape and finish only the small top.
   // The first leaves and final roots are checked before the path becomes visible.
-  void capture(const std::array<uint8_t, 32>& key, int m, int n, int k, int rank, uint32_t seed,
-               std::vector<std::vector<CV>> a, std::vector<std::vector<CV>> b, const CV& gpu_root_a,
-               const CV& gpu_root_b) {
+  void capture(const CV& key, int m, int n, int k, int rank, uint32_t seed, Layers a, Layers b,
+               const CV& gpu_root_a, const CV& gpu_root_b) {
     reset(); // A failed new-job capture must not expose the previous job's path.
     if (!CompactProfile::supports(m, n, k, rank)) throw std::string("Invalid compact root capture");
     const size_t a_leaves = checked_chunk_count(checked_elements(m, k, "compact A"), "compact A");
     const size_t b_leaves = checked_chunk_count(checked_elements(n, k, "compact B"), "compact B");
-    const CV a_root = finish_tree(a, a_leaves, 'A', seed, m, n, k, key.data(), gpu_root_a);
-    static_cast<void>(finish_tree(b, b_leaves, 'B', seed, m, n, k, key.data(), gpu_root_b));
-    if (a.empty() || a.front().empty() || a.front().front() != leaf(seed, m, n, key.data()))
+    const CV a_root = finish_tree(a, a_leaves, key.data(), gpu_root_a);
+    (void)finish_tree(b, b_leaves, key.data(), gpu_root_b);
+    if (a.empty() || a.front().empty() || a.front().front() != leaf('A', seed, m, n, key.data()))
       throw std::string("Invalid compact A capture");
-    uint8_t bytes[1024];
-    CV first_b{};
-    const size_t len = gen_leaf('B', seed, 0, m, n, k, bytes, true, true);
-    pearlhash_b3::chunk_cv(bytes, uint32_t(len), 0, key.data(), first_b.data());
-    if (b.empty() || b.front().empty() || b.front().front() != first_b) throw std::string("Invalid compact B capture");
+    if (b.empty() || b.front().empty() || b.front().front() != leaf('B', seed, m, n, key.data()))
+      throw std::string("Invalid compact B capture");
     key_ = key;
     m_ = m;
     n_ = n;
-    b_seed_ = seed;
+    seed_ = b_seed_ = seed;
     a_ = std::move(a);
     b_ = std::move(b);
     first_leaf = a_.front().front();
     root = a_root;
-    seed_ = seed;
     valid_ = true;
   }
 
   // Recompute A's root for a new seed by replacing its first leaf and rehashing only the leftmost
   // path. A key/shape that differs from the captured trees resets the path and throws.
-  void update(const std::array<uint8_t, 32>& key, int m, int n, int k, int rank, uint32_t seed) {
+  void update(const CV& key, int m, int n, int k, int rank, uint32_t seed) {
     if (!valid_ || key != key_ || m != m_ || n != n_ || !CompactProfile::supports(m, n, k, rank)) {
       reset();
       throw std::string("Stale compact root path");
     }
-    first_leaf = leaf(seed, m, n, key.data());
-    a_.front().front() = first_leaf;
+    first_leaf = a_.front().front() = leaf('A', seed, m, n, key.data());
     for (size_t i = 1; i < a_.size(); ++i) {
       pearlhash_b3::parent_cv(a_[i - 1][0].data(), a_[i - 1][1].data(), key.data(), false, a_[i][0].data());
     }
-    // Legal compact trees always end in two nodes. Keep the ROOT merge on
-    // the stack, both to preserve non-root CVs and to avoid allocation in update.
-    CV top[2] = {a_.back()[0], a_.back()[1]};
-    pearlhash_b3::merge_root(reinterpret_cast<uint8_t*>(top), 2, key.data(), root.data());
+    root = pearlhash_merkle::root(a_, key.data());
     seed_ = seed;
   }
 
   // Serialize the PlainProof for a winning origin from the retained trees; empty when the origin
   // is not a legal compact proof. The trees must match this exact key, shape and seed.
-  std::string proof(const std::array<uint8_t, 32>& key, int m, int n, int k, int rank, uint32_t seed, int row, int col,
-                    uint32_t* factor) {
+  std::string proof(const CV& key, int m, int n, int k, int rank, uint32_t seed, int row, int col, uint32_t* factor) {
     if (!valid_ || key != key_ || m != m_ || n != n_ || seed != seed_ || !CompactProfile::supports(m, n, k, rank)) {
       reset();
       throw std::string("Stale compact proof tree");

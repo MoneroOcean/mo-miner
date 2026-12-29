@@ -362,9 +362,17 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
   const uint64_t a_bytes = a_base * packed_tile_bytes;
   const uint64_t b_bytes = b_base * packed_tile_bytes;
   const uint64_t packet_end = k32_count * packed_tile_bytes;
+  // Unroll the two K64 pairs where the shorter loop stays spill-free. Older
+  // Blackwell assemblers pad this schedule heavily, so keep their rolled loop.
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890 || \
+    (__CUDA_ARCH__ == 1200 && defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13))
+  constexpr bool unroll_pairs = true;
+#else
+  constexpr bool unroll_pairs = false;
+#endif
   uint64_t odd_bytes = packed_tile_bytes;
   for (int tile = 0; tile < tiles_left; ++tile) {
-#pragma unroll 1
+#pragma unroll (unroll_pairs ? 2 : 1)
     for (int pair = 0; pair < 2; ++pair) {
       {
         auto ga = make_tensor(make_gmem_ptr(ap + a_bytes + odd_bytes), PackedALayout{});
@@ -374,7 +382,8 @@ void pearlhash_cuda_gemm(const int8_t* __restrict__ ap, const int8_t* __restrict
       }
       gemm(mma, fragment_a, fragment_b, accumulator);
       const uint64_t even_bytes = odd_bytes + packed_tile_bytes;
-      if (even_bytes < packet_end) {
+      // On full K128 tiles, only the last pair has no successor.
+      if (unroll_pairs ? tile * 2 + pair + 1 < tiles_left * 2 : even_bytes < packet_end) {
         auto ga = make_tensor(make_gmem_ptr(ap + a_bytes + even_bytes), PackedALayout{});
         auto gb = make_tensor(make_gmem_ptr(bp + b_bytes + even_bytes), PackedBLayout{});
         load_packed128(ga.data().get(), lane, fragment_a);

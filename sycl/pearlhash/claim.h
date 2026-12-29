@@ -4,10 +4,26 @@
 
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 #include "proof-axis.h"
 
 namespace mom_pearlhash {
+
+// Expand a winning origin into its opened A rows and Bt rows; false for an origin the verifier
+// would reject or one whose opening leaves the matrix.
+inline bool proof_lists(const ProofAxis& rows, const ProofAxis& cols, int row, int col, int m, int n,
+                        std::vector<int>& a_rows, std::vector<int>& bt_rows) {
+  a_rows.clear();
+  bt_rows.clear();
+  // pearl_verify's sanity_check: even sides opening 32..256 cells.
+  const uint64_t cells = uint64_t(rows.count()) * cols.count();
+  if (rows.count() % 2 || cols.count() % 2 || cells < 32 || cells > 256 || !rows.valid(row, m) || !cols.valid(col, n))
+    return false;
+  for (uint32_t i = 0; i < rows.count(); ++i) a_rows.push_back(row + static_cast<int>(rows.component(i)));
+  for (uint32_t i = 0; i < cols.count(); ++i) bt_rows.push_back(col + static_cast<int>(cols.component(i)));
+  return true;
+}
 
 // Compute the rank-128-equivalent work factor for opened rows/columns, rejecting zero or uint32 overflow.
 inline bool pearlhash_adjustment_factor(const uint64_t selected_rows, const uint64_t selected_columns, const uint64_t k,

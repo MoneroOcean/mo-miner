@@ -16,7 +16,7 @@ namespace pearlhash_v4 {
 
 constexpr uint32_t kInputBytes = kHeaderBytes + kParentBytes; // header76 || parent108
 constexpr uint32_t kTestRowsA = 256, kTestRowsB = 384;          // the known-answer shape: whole panels and blocks
-constexpr size_t kMaxQueuedWinners = 256;                      // winners waiting for the replay; more are dropped
+constexpr size_t kMaxQueuedWinners = 256;                      // winners queued, in replay or replayed but not reported
 constexpr auto kDropLogInterval = std::chrono::seconds(30);
 // Windowed anchored operands (v4.h): holds columns 0..5887 at a fixed base sign at k 6144 and signs the final 256
 // columns in 8-column blocks from row_key, cutting locked 2392 MHz power by 7.5 W vs anchored row-wide signs.
@@ -29,13 +29,14 @@ struct Slot {
   uint8_t* bound = nullptr;  // the attempt's little-endian bound, read by the device
   SearchResult* result = nullptr;
   uint32_t* bad = nullptr;
-  std::optional<sycl::event> done; // resetting a slot must not construct a new event during release
-  bool pending = false;
+  std::optional<sycl::event> done; // engaged while the slot has an uncollected attempt
   uint32_t seed = 0;
 };
 
 // What a parent and B seed fix: B's value and scale layers and the F noise lines of A and B.
 struct BSide {
+  uint32_t seed = 0;
+  Hash root{}, seed_key{};
   CVLayers values, scales;
   std::array<std::vector<uint8_t>, 2> lines;
 };
@@ -49,10 +50,7 @@ inline bool reuse_a_prefix(const uint32_t k) {
 // Everything the host replay of one job's attempts reads. Immutable once published, so replay threads share it.
 struct Context {
   Job job;
-  uint32_t seed_b = 0;
-  Hash root_b{};
   std::shared_ptr<const BSide> b;
-  CVLayers scales_a;
   std::vector<Hash> a_template; // seed-zero leaves under this header's key; per-row tails are replaced on a win
   uint64_t generation = 0; // bumped by every job change; claims of older generations are stale
 };
@@ -80,38 +78,35 @@ inline bool leaves_match(const Job& job, const uint32_t seed, const uint32_t sid
   const auto plane = values_plane(job, seed, side);
   const Hash& key = side ? job.key_b : job.key_a;
   const size_t first = size_t(first_row) * job.k / 1024, last = size_t(first_row + rows) * job.k / 1024;
-  uint8_t chunk[1024];
-  Hash cv;
-  for (size_t leaf = first; leaf < last; leaf++) {
-    plane.chunk(leaf, chunk);
-    pearlhash_b3::chunk_cv(chunk, 1024, leaf, key.data(), cv.data(), layers[0].size() == 1);
-    if (cv != layers[0][leaf]) return false;
-  }
+  for (size_t leaf = first; leaf < last; leaf++)
+    if (plane.leaf_cv(leaf, key, layers.front().size() == 1) != layers.front()[leaf]) return false;
   return true;
 }
 
 // The host replay of one collected attempt: A's root from its leaves, then per winner the jackpot from the host model
 // and the leaves its opening uses, then its proof. Throws when the device and the host model disagree.
-inline std::vector<ReadyClaim> replay(const Collected& c) {
+inline std::vector<ReadyClaim> replay(Collected& c) {
   const Context& x = *c.ctx;
   const Job& job = x.job;
-  const CVLayers layers_a = leaf_layers(c.leaves, job.key_a);
+  const CVLayers layers_a = pearlhash_merkle::build_parent_layers(std::move(c.leaves), job.key_a.data());
   if (layers_root(layers_a, job.key_a) != c.root_a)
     throw std::string("PearlHash V4 device A leaves do not match the attempt's root");
-  const Seeds seeds = derive_seeds(job, c.root_a, x.root_b);
+  const Seeds seeds = derive_seeds(job, c.root_a, x.b->root);
   std::vector<ReadyClaim> out;
   for (size_t i = 0; i < c.tiles.size(); i++) {
     const uint32_t row = c.tiles[i][0], col = c.tiles[i][1];
-    if (tile_jackpot(job, seeds, c.seed, x.seed_b, row, col, nullptr, &x.b->lines) != c.jackpots[i] ||
+    // Validate device coordinates before indexing the captured leaf vectors.
+    if (row >= job.m / job.h || col >= job.n / job.w ||
+        tile_jackpot(job, seeds, c.seed, x.b->seed, row, col, nullptr, &x.b->lines) != c.jackpots[i] ||
         !leaves_match(job, c.seed, 0, layers_a, row * job.h, job.h) ||
-        !leaves_match(job, x.seed_b, 1, x.b->values, col * job.w, job.w))
+        !leaves_match(job, x.b->seed, 1, x.b->values, col * job.w, job.w))
       throw std::string("PearlHash V4 device winner does not match the host replay");
     ReadyClaim ready{x.generation, c.seed, {}};
     ready.claim.row = int(row), ready.claim.col = int(col);
     std::memcpy(ready.claim.jackpot, c.jackpots[i].data(), 32);
     ready.claim.adjustment_factor = job.h * job.w * job.k;
     ready.claim.proof =
-        base64(plain_proof(job, c.seed, x.seed_b, row, col, {&layers_a, &x.b->values, &x.scales_a, &x.b->scales}));
+        base64(plain_proof(job, c.seed, x.b->seed, row, col, {&layers_a, &x.b->values, &x.b->scales}));
     out.push_back(std::move(ready));
   }
   return out;
@@ -120,14 +115,10 @@ inline std::vector<ReadyClaim> replay(const Collected& c) {
 struct DeviceState {
   sycl::queue q; // in order: reduce_tree's levels and every attempt step depend on it
   std::mutex mutex;
-  int known_answer = 0; // 0 not run, 1 passed, -1 failed
+  bool tested = false;
   std::string reason;
   uint32_t sms = 0; // work-groups of the persistent search
   // The loaded job: B for (parent, n, k, seed_b), A for the header and m.
-  std::array<uint8_t, kInputBytes> input{};
-  std::shared_ptr<const BSide> b_side;
-  uint32_t seed_b = 0;
-  Hash root_b{}, scales_root_b{};
   std::shared_ptr<const Context> ctx; // null when no job is loaded
   uint64_t generation = 0;
   uint32_t rows_a = 0, rows_b = 0, depth = 0; // allocated shape
@@ -167,25 +158,21 @@ struct DeviceState {
 
   void release() noexcept {
     sycl_cleanup_noexcept("pearlhash v4 queue", [&] { q.wait_and_throw(); });
-    void* const base[] = {magnitudes, keys, constants, cvs, e, f, a, b, result, bad};
-    std::array<void*, 5> buffers[std::extent_v<decltype(slots)>];
-    for (size_t i = 0; i < std::size(slots); ++i) {
-      Slot& slot = slots[i];
-      buffers[i] = {slot.leaves, slot.root, slot.bound, slot.result, slot.bad};
+    for (Slot& slot : slots) slot.done.reset();
+    const auto free_buffers = [&](std::initializer_list<void*> buffers) {
+      for (void* p : buffers)
+        if (p) sycl_cleanup_noexcept("pearlhash v4 free", [&] { sycl::free(p, q); });
+    };
+    free_buffers({magnitudes, keys, constants, cvs, e, f, a, b, result, bad});
+    for (Slot& slot : slots) {
+      free_buffers({slot.leaves, slot.root, slot.bound, slot.result, slot.bad});
       slot = Slot{};
     }
-    const auto release_buffer = [&](void* p) {
-      if (p) sycl_cleanup_noexcept("pearlhash v4 free", [&] { sycl::free(p, q); });
-    };
-    for (void* p : base) release_buffer(p);
-    for (const auto& slot : buffers)
-      for (void* p : slot) release_buffer(p);
     magnitudes = keys = constants = cvs = e = f = a = b = nullptr;
     result = nullptr;
     bad = nullptr;
     rows_a = rows_b = depth = 0;
     ctx.reset();
-    b_side.reset();
   }
 
   template <typename T> T* checked(T* const p) {
@@ -222,7 +209,7 @@ struct DeviceState {
   // Drop the in-flight attempts' outputs (a job change or a failure); their winners are never reported.
   void drain() {
     q.wait_and_throw();
-    for (Slot& slot : slots) slot.pending = false;
+    for (Slot& slot : slots) slot.done.reset();
   }
 
   // The Merkle layers over `leaves` leaf CVs at cvs: reduce_tree keeps the complete power-of-two levels on the device
@@ -239,10 +226,15 @@ struct DeviceState {
       q.memcpy(root.data(), cvs + at * 32, 32).wait_and_throw();
     }
     CVLayers layers;
-    for (size_t start = 0, count = leaves; start < kept; start += count, count /= 2)
-      layers.emplace_back(all.begin() + start, all.begin() + start + count);
-    CVLayers top = leaf_layers(layers.back(), key);
-    layers.insert(layers.end(), std::make_move_iterator(top.begin() + 1), std::make_move_iterator(top.end()));
+    if (kept == leaves) {
+      layers.push_back(std::move(all));
+    } else {
+      for (size_t start = 0, count = leaves; start < kept; start += count, count /= 2) {
+        if (!count || count > kept - start) throw std::string("Invalid PearlHash V4 Merkle prefix");
+        layers.emplace_back(all.begin() + start, all.begin() + start + count);
+      }
+    }
+    pearlhash_merkle::append_parents(layers, key.data());
     if (layers_root(layers, key) != root) throw std::string("PearlHash V4 device Merkle levels do not match their root");
     return layers;
   }
@@ -252,77 +244,70 @@ struct DeviceState {
               const uint32_t b_seed) {
     drain();
     ctx.reset();
-    b_side.reset();
     ensure(m, n, k);
     const uint8_t* const parent = input_bytes + kHeaderBytes;
     const Hash key_b = hash_labelled({parent, parent + kParentBytes}, "pearl/v4/FP8/key-B");
-    std::vector<uint8_t> mags(k);
-    for (uint32_t j = 0; j < k; j++) mags[j] = base_magnitude(k, j, kOperandPattern);
-    q.memcpy(magnitudes, mags.data(), k);
+    auto side = std::make_shared<BSide>();
+    side->seed = b_seed;
+    // All local upload and readback storage must outlive a drain on exceptional exit.
+    Job job;
+    Seeds seeds;
+    uint32_t b_bad = 0;
+    MomSyclHostTransferGuard transfer(q, "pearlhash v4 B setup");
     q.memcpy(keys + 32, key_b.data(), 32);
     q.memset(bad, 0, sizeof(uint32_t));
-    auto side = std::make_shared<BSide>();
     const size_t scale_chunks = size_t(n) * (k / kBlock) * 2 / 1024;
     scale_leaf_cvs(q, scale_chunks, keys + 32, cvs);
     side->scales = device_layers(scale_chunks, keys + 32, key_b);
-    scales_root_b = layers_root(side->scales, key_b);
-    const Job job = make_job(input_bytes, parent, m, n, k, kSearchTile, kSearchTile, &scales_root_b, kOperandPattern);
+    const Hash scales_root_b = layers_root(side->scales, key_b);
+    job = make_job(input_bytes, parent, m, n, k, kSearchTile, kSearchTile, &scales_root_b, kOperandPattern);
+    q.memcpy(magnitudes, job.magnitudes.data(), k);
     leaf_cvs(q, magnitudes, k, b_seed, 1, n, keys + 32, cvs, kOperandPattern);
     side->values = device_layers(size_t(n) * (k / 1024), keys + 32, key_b);
-    seed_b = b_seed;
-    root_b = layers_root(side->values, key_b);
-    // Seed B and its noise-line key depend on B alone; A's root here is a placeholder.
-    const Seeds seeds = derive_seeds(job, root_b, root_b);
+    side->root = layers_root(side->values, key_b);
+    // Both B keys survive header changes. A's root is only a placeholder here.
+    seeds = derive_seeds(job, side->root, side->root);
+    side->seed_key = seeds.seed_b;
     q.memcpy(keys + 64, seeds.line_key_b.data(), 32);
     noise_lines(q, keys + 64, 1, 0, n, e, bad);
     noise_lines(q, keys + 64, 1, 1, k, f + size_t(k) * kRank, bad);
-    quantize(q, magnitudes, k, seed_b, 1, n, job.row, e, f + size_t(k) * kRank, b, bad, kOperandPattern, kPanelRowsB);
+    quantize(q, magnitudes, k, b_seed, 1, n, job.row, e, f + size_t(k) * kRank, b, bad, kOperandPattern, kPanelRowsB);
     noise_lines(q, keys + 64, 0, 1, k, f, bad);
     for (uint32_t s = 0; s < 2; s++) {
       side->lines[s].resize(size_t(k) * kRank);
       q.memcpy(side->lines[s].data(), f + s * size_t(k) * kRank, side->lines[s].size());
     }
-    uint32_t b_bad = 0;
     q.memcpy(&b_bad, bad, sizeof(b_bad)).wait_and_throw();
     if (b_bad) throw std::string("PearlHash V4 job B operand is not finite");
-    b_side = std::move(side);
-    load_a(input_bytes, job);
+    load_a(std::move(job), std::move(side));
   }
 
-  // Load A's part of a job whose B is resident: key, scale tree and the attempt constants.
-  void load_a(const uint8_t* const input_bytes, const Job& job) {
+  // Publish the new header only after its constants and optional prefix are complete.
+  void load_a(Job job, std::shared_ptr<const BSide> side) {
     drain();
-    const Seeds seeds = derive_seeds(job, root_b, root_b);
     std::array<uint8_t, kConstBytes> c{};
-    const auto put = [&](const uint32_t at_byte, const uint8_t* data, const size_t len) {
-      std::memcpy(c.data() + at_byte, data, len);
-    };
-    const Hash seed_a_label = subkey("pearl/v4/FP8/seed-A", nullptr);
-    put(kConstScalesRootA, job.scales_root_a.data(), 32);
-    put(kConstKeyA, job.key_a.data(), 32);
-    put(kConstSeedB, seeds.seed_b.data(), 32);
-    put(kConstSeedALabelKey, seed_a_label.data(), 32);
     if (job.p_a.size() != kParamsBytes) throw std::string("PearlHash V4 A parameters have an unexpected size");
-    put(kConstParamsA, job.p_a.data(), kParamsBytes);
-    put(kConstLineLabel, reinterpret_cast<const uint8_t*>("pearl/v4/FP8/noise-line"), kLineLabelBytes);
-    put(kConstJackpotLabel, reinterpret_cast<const uint8_t*>("pearl/v4/FP8/jackpot"), kJackpotLabelBytes);
+    std::memcpy(c.data() + kConstScalesRootA, job.scales_root_a.data(), 32);
+    std::memcpy(c.data() + kConstKeyA, job.key_a.data(), 32);
+    std::memcpy(c.data() + kConstSeedB, side->seed_key.data(), 32);
+    std::memcpy(c.data() + kConstSeedALabelKey, subkey("pearl/v4/FP8/seed-A", nullptr).data(), 32);
+    std::memcpy(c.data() + kConstParamsA, job.p_a.data(), kParamsBytes);
+    std::memcpy(c.data() + kConstLineLabel, "pearl/v4/FP8/noise-line", kLineLabelBytes);
+    std::memcpy(c.data() + kConstJackpotLabel, "pearl/v4/FP8/jackpot", kJackpotLabelBytes);
+    auto next = std::make_shared<Context>();
+    MomSyclHostTransferGuard transfer(q, "pearlhash v4 A setup");
     q.memcpy(constants, c.data(), kConstBytes);
     q.memcpy(keys, job.key_a.data(), 32).wait_and_throw();
-    auto next = std::make_shared<Context>();
-    next->job = job;
-    next->seed_b = seed_b;
-    next->root_b = root_b;
-    next->b = b_side;
     if (reuse_a_prefix(job.k)) {
       // B has finished with cvs. reduce_tree writes above the leaves, so these prefixes survive every attempt.
       next->a_template.resize(size_t(job.m) * (job.k / 1024));
       leaf_cvs(q, magnitudes, job.k, 0, 0, job.m, keys, cvs, kOperandPattern);
       q.memcpy(next->a_template.data(), cvs, next->a_template.size() * 32).wait_and_throw();
     }
-    next->scales_a = plane_layers(scale_plane(job.m, job.k), job.key_a);
+    next->job = std::move(job);
+    next->b = std::move(side);
     next->generation = ++generation;
     ctx = std::move(next);
-    std::memcpy(input.data(), input_bytes, kInputBytes);
   }
 
   // Enqueue one attempt with A from `seed` into the next slot; the host may read the slot after slot.done.
@@ -330,7 +315,7 @@ struct DeviceState {
     const Job& job = ctx->job;
     Slot& slot = slots[next_slot];
     next_slot ^= 1;
-    if (slot.pending) slot.done->wait_and_throw(); // never reached: the caller collects every attempt first
+    if (slot.done) slot.done->wait_and_throw(); // never reached: the caller collects every attempt first
     slot.seed = seed;
     std::memcpy(slot.bound, bound_le, 32);
     const size_t leaves = size_t(job.m) * (job.k / 1024);
@@ -349,18 +334,52 @@ struct DeviceState {
     search_panels(q, a, b, job.m, job.n, job.k, keys + 96, slot.bound, result, sms);
     q.memcpy(slot.result, result, sizeof(SearchResult));
     slot.done = q.memcpy(slot.bad, bad, sizeof(uint32_t));
-    slot.pending = true;
     return slot;
   }
 
-  // Queue a collected attempt's winners for the replay threads (started on first use).
-  void submit(Collected collected) {
+  // A ready claim of a replaced job, or one that the target in `bound` no longer admits (replay_mutex held).
+  bool claim_stale(const ReadyClaim& ready_claim, const uint8_t bound[32]) const {
+    Hash jackpot;
+    std::memcpy(jackpot.data(), ready_claim.claim.jackpot, 32);
+    return !ctx || ready_claim.generation != ctx->generation || !jackpot_wins(jackpot, bound, 1, 1, 1);
+  }
+
+  // Drop an attempt's winners that the target in `bound` no longer admits; returns how many went.
+  static size_t drop_missed(Collected& c, const uint8_t bound[32]) {
+    size_t kept = 0;
+    for (size_t i = 0; i < c.tiles.size(); i++) {
+      if (!jackpot_wins(c.jackpots[i], bound, 1, 1, 1)) continue;
+      c.tiles[kept] = c.tiles[i];
+      c.jackpots[kept++] = c.jackpots[i];
+    }
+    const size_t dropped = c.tiles.size() - kept;
+    c.tiles.resize(kept);
+    c.jackpots.resize(kept);
+    return dropped;
+  }
+
+  // Queue a collected attempt's winners for the replay threads (started on first use). Stale ready claims, the queued
+  // attempts of replaced jobs and winners the current target misses go first: take_claims would drop them unreported,
+  // and until then they held the room of live winners.
+  void submit(Collected collected, const uint8_t bound[32]) {
     std::lock_guard<std::mutex> lock(replay_mutex);
     if (workers.empty()) {
       const unsigned threads = std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u);
       for (unsigned i = 0; i < threads; i++) workers.emplace_back([this] { replay_loop(); });
     }
-    const size_t room = kMaxQueuedWinners - std::min(kMaxQueuedWinners, queued_winners);
+    const size_t ready_before = ready.size();
+    ready.erase(std::remove_if(ready.begin(), ready.end(), [&](const ReadyClaim& c) { return claim_stale(c, bound); }),
+                ready.end());
+    dropped_stale += ready_before - ready.size();
+    for (auto attempt = queued.begin(); attempt != queued.end();) {
+      const bool live = ctx && attempt->ctx && attempt->ctx->generation == ctx->generation;
+      const size_t dropped = live ? drop_missed(*attempt, bound) : attempt->tiles.size();
+      queued_winners -= dropped;
+      dropped_stale += dropped;
+      attempt = live && !attempt->tiles.empty() ? std::next(attempt) : queued.erase(attempt);
+    }
+    dropped_stale += drop_missed(collected, bound);
+    const size_t room = kMaxQueuedWinners - std::min(kMaxQueuedWinners, queued_winners + ready.size());
     if (collected.tiles.size() > room) {
       dropped_backlog += collected.tiles.size() - room;
       collected.tiles.resize(room);
@@ -394,20 +413,16 @@ struct DeviceState {
     }
   }
 
-  // Up to `max` finished claims of the current job that still win under `bound`; older ones are dropped as stale.
+  // Up to `max` finished claims of one attempt of the current job that still win under `bound`; older ones are
+  // dropped as stale. A call reports a single attempt because its results share one seed.
   int take_claims(const uint8_t bound[32], PearlHashClaim* const out, const int max, uint32_t* const seed) {
     std::lock_guard<std::mutex> lock(replay_mutex);
-    if (!failure.empty()) {
-      std::string error;
-      std::swap(error, failure);
-      throw error;
-    }
+    if (!failure.empty()) throw std::exchange(failure, std::string{});
     int taken = 0;
     while (taken < max && !ready.empty()) {
       ReadyClaim& front = ready.front();
-      Hash jackpot;
-      std::memcpy(jackpot.data(), front.claim.jackpot, 32);
-      if (!ctx || front.generation != ctx->generation || !jackpot_wins(jackpot, bound, 1, 1, 1)) {
+      if (taken && front.seed != *seed) break;
+      if (claim_stale(front, bound)) {
         dropped_stale++; // a replaced job, or a target that moved since the attempt
       } else {
         if (!taken) *seed = front.seed;
@@ -461,14 +476,14 @@ inline bool known_answer_depth(DeviceState& st, const uint32_t k) {
   std::memset(bound, 0xff, 32);
   Slot& slot = st.enqueue(seed_a, bound);
   slot.done->wait_and_throw();
-  slot.pending = false;
+  slot.done.reset();
   const Context& x = *st.ctx;
   Hash root_a;
   std::memcpy(root_a.data(), slot.root, 32);
   const uint32_t tiles = (kTestRowsA / kSearchTile) * (kTestRowsB / kSearchTile);
-  const Seeds seeds = derive_seeds(x.job, root_a, x.root_b);
+  const Seeds seeds = derive_seeds(x.job, root_a, x.b->root);
   // Every code of both quantized operands (in the search's layout), then the first eight winners' jackpots.
-  bool ok = x.root_b == values_root(x.job, b_seed, 1) && root_a == values_root(x.job, seed_a, 0) &&
+  bool ok = x.b->root == values_root(x.job, b_seed, 1) && root_a == values_root(x.job, seed_a, 0) &&
             x.job.scales_root_b == layers_root(plane_layers(scale_plane(kTestRowsB, k), x.job.key_b), x.job.key_b) &&
             !*slot.bad && slot.result->count == tiles;
   for (uint32_t side = 0; ok && side < 2; side++) {
@@ -489,7 +504,6 @@ inline bool known_answer_depth(DeviceState& st, const uint32_t k) {
     ok = !std::memcmp(slot.result->jackpots[i], expected.data(), 32);
   }
   st.ctx.reset(); // never mine on the test job
-  st.b_side.reset();
   return ok;
 }
 
@@ -498,8 +512,8 @@ inline bool known_answer(DeviceState& st) {
 }
 
 // Certificate V4 counterpart of pearlhash(): enqueue the attempt for seed = *pseed, collect the previous attempt for
-// the replay threads, and report up to kPearlhashWinners replayed claims (each with its own jackpot and proof; *pseed
-// becomes the first one's attempt seed). input = header76 || parent108.
+// the replay threads, and report up to kPearlhashWinners replayed claims of one attempt (each with its own jackpot and
+// proof; *pseed becomes that attempt's seed). input = header76 || parent108.
 inline int mine(const uint8_t* const input, const unsigned input_size, uint64_t* const pseed,
                 const uint8_t* const target, const uint8_t* const base_target, const unsigned m, const unsigned n,
                 const unsigned k, const unsigned rank, const std::string& dev_str) {
@@ -511,30 +525,27 @@ inline int mine(const uint8_t* const input, const unsigned input_size, uint64_t*
   if (k < kAnchoredMinK || k > kAnchoredMaxK) throw std::string("PearlHash V4 depth is outside the anchored range");
   DeviceState& st = persistentDeviceState<DeviceState>(dev_str);
   std::lock_guard<std::mutex> lock(st.mutex);
-  if (!st.known_answer) {
-    std::string reason;
-    if (!device_supported(st.q.get_device(), &reason)) {
-      st.reason = reason;
-    } else {
+  if (!st.tested) {
+    if (device_supported(st.q.get_device(), &st.reason)) {
       try {
         if (!known_answer(st)) st.reason = "the FP8 known-answer run did not match";
       } catch (const std::string& error) { st.reason = "the FP8 known-answer run failed: " + error; }
     }
-    st.known_answer = st.reason.empty() ? 1 : -1;
+    st.tested = true;
   }
-  if (st.known_answer < 0) throw std::string("PearlHash V4 unsupported: ") + st.reason;
+  if (!st.reason.empty()) throw std::string("PearlHash V4 unsupported: ") + st.reason;
 
   const uint32_t seed = static_cast<uint32_t>(*pseed);
   // A new parent or shape reloads B (seeded by this attempt); a new header reloads A only. Either drops the in-flight
   // attempt and makes unreported claims stale: their winners belong to the old job.
   const bool same_b = st.ctx && st.rows_a == m && st.rows_b == n && st.depth == k &&
-                      !std::memcmp(st.input.data() + kHeaderBytes, input + kHeaderBytes, kParentBytes);
+                      !std::memcmp(st.ctx->job.parent.data(), input + kHeaderBytes, kParentBytes);
   try {
     if (!same_b)
       st.load_b(input, m, n, k, seed);
-    else if (std::memcmp(st.input.data(), input, kHeaderBytes))
-      st.load_a(input, make_job(input, input + kHeaderBytes, m, n, k, kSearchTile, kSearchTile, &st.scales_root_b,
-                                kOperandPattern));
+    else if (std::memcmp(st.ctx->job.header.data(), input, kHeaderBytes))
+      st.load_a(make_job(input, input + kHeaderBytes, m, n, k, kSearchTile, kSearchTile,
+                         &st.ctx->job.scales_root_b, kOperandPattern), st.ctx->b);
   } catch (...) {
     st.ctx.reset();
     throw;
@@ -557,9 +568,9 @@ inline int mine(const uint8_t* const input, const unsigned input_size, uint64_t*
     sycl_cleanup_noexcept("pearlhash v4 drain", [&] { st.drain(); });
     throw;
   }
-  if (previous.pending) {
+  if (previous.done) {
     previous.done->wait_and_throw();
-    previous.pending = false;
+    previous.done.reset();
     const uint32_t count = previous.result->count, stored = std::min(count, kMaxWinners);
     if (!*previous.bad && stored) { // a bad flag: the protocol rejects that attempt's A operand
       Collected c;
@@ -574,24 +585,24 @@ inline int mine(const uint8_t* const input, const unsigned input_size, uint64_t*
         for (size_t row = 0; row < m; row++)
           std::memcpy(c.leaves[(row + 1) * (k / 1024) - 1].data(), previous.leaves + row * 32, 32);
       }
+      c.tiles.resize(stored);
+      c.jackpots.resize(stored);
       for (uint32_t i = 0; i < stored; i++) {
-        c.tiles.push_back({previous.result->tiles[i][0], previous.result->tiles[i][1]});
-        Hash jackpot;
-        std::memcpy(jackpot.data(), previous.result->jackpots[i], 32);
-        c.jackpots.push_back(jackpot);
+        std::copy_n(previous.result->tiles[i], 2, c.tiles[i].begin());
+        std::memcpy(c.jackpots[i].data(), previous.result->jackpots[i], 32);
       }
       {
         std::lock_guard<std::mutex> drops(st.replay_mutex);
         st.dropped_cap += count - stored;
       }
-      st.submit(std::move(c));
+      st.submit(std::move(c), bound);
     }
   }
   uint32_t claim_seed = seed;
   const int winners = st.take_claims(bound, g_pf.claims, kPearlhashWinners, &claim_seed);
   st.log_drops();
   *pseed = claim_seed;
-  g_pf.seed = claim_seed, g_pf.b_seed = st.seed_b;
+  g_pf.seed = claim_seed, g_pf.b_seed = st.ctx->b->seed;
   g_pf.count = winners;
   return winners;
 }

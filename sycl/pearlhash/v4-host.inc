@@ -11,10 +11,13 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "merkle-host.h"
 
 namespace pearlhash_v4 {
 
-using Hash = std::array<uint8_t, 32>;
+using Hash = pearlhash_merkle::Hash32;
+using CVLayers = pearlhash_merkle::Layers;
+using pearlhash_merkle::append_le;
 
 constexpr uint8_t kDeviceB200 = 1, kHashIdChunk1024 = 3, kQuantFp8Prequant = 0;
 constexpr uint32_t kParentBytes = 108, kHeaderBytes = 76;
@@ -36,12 +39,8 @@ inline Hash hash_labelled(const std::vector<uint8_t>& message, const char* label
   return b3_hash(message.data(), message.size(), key.data());
 }
 
-inline void append(std::vector<uint8_t>& out, const uint8_t* data, const size_t len) {
-  out.insert(out.end(), data, data + len);
-}
-inline void append(std::vector<uint8_t>& out, const Hash& hash) { append(out, hash.data(), hash.size()); }
-inline void append_le(std::vector<uint8_t>& out, const uint64_t value, const int bytes) {
-  for (int i = 0; i < bytes; i++) out.push_back(uint8_t(value >> (8 * i)));
+template <typename Bytes> inline void append(std::vector<uint8_t>& out, const Bytes& bytes) {
+  pearlhash_merkle::append_bytes(out, bytes.data(), bytes.size());
 }
 
 // ---- Exact prequant norms (`prequant::exact_norms`, `rne_sqrt_hat`) ----
@@ -178,49 +177,25 @@ template <typename ByteAt> struct Plane {
   void chunk(const size_t leaf, uint8_t out[1024]) const {
     for (size_t t = 0; t < 1024; t++) out[t] = leaf * 1024 + t < bytes ? byte(leaf * 1024 + t) : 0;
   }
-};
-
-using CVLayers = std::vector<std::vector<Hash>>;
-
-// Pairwise parent layers over leaf CVs up to the (one or two node) top, as MerkleTree::with_chunk_len builds them.
-inline CVLayers leaf_layers(std::vector<Hash> leaves, const Hash& key) {
-  if (leaves.empty()) throw std::string("PearlHash V4 plane is empty");
-  CVLayers layers(1, std::move(leaves));
-  while (layers.back().size() > 2) {
-    const auto& prev = layers.back();
-    std::vector<Hash> next;
-    for (size_t i = 0; i < prev.size(); i += 2) {
-      if (i + 1 == prev.size()) {
-        next.push_back(prev[i]);
-      } else {
-        Hash parent;
-        pearlhash_b3::parent_cv(prev[i].data(), prev[i + 1].data(), key.data(), false, parent.data());
-        next.push_back(parent);
-      }
-    }
-    layers.push_back(std::move(next));
+  Hash leaf_cv(size_t leaf, const Hash& key, bool single) const {
+    uint8_t block[1024];
+    chunk(leaf, block);
+    Hash cv;
+    pearlhash_b3::chunk_cv(block, 1024, leaf, key.data(), cv.data(), single);
+    return cv;
   }
-  return layers;
-}
+};
 
 // Leaf CVs of a plane, then its layers.
 template <typename P> inline CVLayers plane_layers(const P& plane, const Hash& key) {
   if (!plane.bytes) throw std::string("PearlHash V4 plane is empty");
   std::vector<Hash> leaves((plane.bytes + 1023) / 1024);
-  uint8_t chunk[1024];
-  for (size_t i = 0; i < leaves.size(); i++) {
-    plane.chunk(i, chunk);
-    pearlhash_b3::chunk_cv(chunk, 1024, i, key.data(), leaves[i].data(), leaves.size() == 1);
-  }
-  return leaf_layers(std::move(leaves), key);
+  for (size_t i = 0; i < leaves.size(); i++) leaves[i] = plane.leaf_cv(i, key, leaves.size() == 1);
+  return pearlhash_merkle::build_parent_layers(std::move(leaves), key.data());
 }
 
 inline Hash layers_root(const CVLayers& layers, const Hash& key) {
-  const auto& top = layers.back();
-  if (top.size() == 1) return top[0]; // one leaf: already the ROOT-finalized hash
-  Hash root;
-  pearlhash_b3::parent_cv(top[0].data(), top[1].data(), key.data(), true, root.data());
-  return root;
+  return pearlhash_merkle::root(layers, key.data());
 }
 
 // MatrixMerkleProof for rows [first_row, first_row + rows) of a plane `row_bytes` wide, in the V4 bincode layout
@@ -231,30 +206,20 @@ inline void append_opening(std::vector<uint8_t>& out, const P& plane, const CVLa
   const size_t total = layers[0].size();
   const size_t first = size_t(first_row) * row_bytes / 1024, last = (size_t(first_row + rows) * row_bytes - 1) / 1024;
   if (last >= total) throw std::string("PearlHash V4 opening is outside the plane");
-  append_le(out, last - first + 1, 8);
-  uint8_t chunk[1024];
-  for (size_t leaf = first; leaf <= last; leaf++) {
-    plane.chunk(leaf, chunk);
-    append_le(out, 1024, 8);
-    append(out, chunk, 1024);
-  }
-  append_le(out, last - first + 1, 8);
-  for (size_t leaf = first; leaf <= last; leaf++) append_le(out, leaf, 8);
-  append_le(out, total, 8);
-  append(out, layers_root(layers, key));
   // The opened leaves are one contiguous run, so each level needs at most the two nodes flanking it.
   std::vector<Hash> siblings;
-  size_t lo = first, hi = last, level_len = total;
-  for (size_t level = 0; level_len > 1; level++) {
-    const auto& nodes = layers[level];
+  size_t lo = first, hi = last;
+  for (const auto& nodes : layers) {
+    if (nodes.size() <= 1) break;
     if (lo % 2 == 1) siblings.push_back(nodes[lo - 1]);
-    if (hi % 2 == 0 && hi + 1 < level_len) siblings.push_back(nodes[hi + 1]);
-    lo /= 2, hi /= 2, level_len = (level_len + 1) / 2;
+    if (hi % 2 == 0 && hi + 1 < nodes.size()) siblings.push_back(nodes[hi + 1]);
+    lo /= 2, hi /= 2;
   }
-  append_le(out, siblings.size(), 8);
-  for (const auto& sibling : siblings) append(out, sibling);
-  append_le(out, rows, 8);
-  for (uint32_t r = 0; r < rows; r++) append_le(out, first_row + r, 8);
+  const Hash root = layers_root(layers, key);
+  pearlhash_merkle::append_matrix_proof(
+      out, last - first + 1, [&](const size_t i) { return first + i; }, total, root.data(), siblings, rows,
+      [&](const size_t i) { return first_row + i; },
+      [&](const size_t leaf, uint8_t chunk[1024]) { plane.chunk(leaf, chunk); });
 }
 
 // ---- The dense B200 job MoM mines ----
@@ -269,6 +234,7 @@ struct Job {
   std::array<uint8_t, kParentBytes> parent{};
   uint32_t m = 0, n = 0, k = 0, h = 0, w = 0; // A rows, B rows, depth, lottery tile rows (A) and columns (B)
   Hash key_a{}, key_b{}, scales_root_a{}, scales_root_b{};
+  CVLayers scales_a; // Keep the layers used for the root so replay can open them directly.
   std::vector<uint8_t> magnitudes; // the fixed row, k entries
   uint32_t pattern = kFullEntropy;  // the operand pattern (v4.h)
   RowParams row{};
@@ -308,18 +274,17 @@ inline Job make_job(const uint8_t header[kHeaderBytes], const uint8_t parent[kPa
   // Signs and the row permutation never change a row's norms, so the fixed row's constants hold for every row.
   const std::vector<uint16_t> scales(k / kBlock, kUnitScale);
   job.row = derive_row_params(exact_row_norms(row.data(), scales.data(), k));
-  job.scales_root_a = layers_root(plane_layers(scale_plane(m, k), job.key_a), job.key_a);
+  job.scales_a = plane_layers(scale_plane(m, k), job.key_a);
+  job.scales_root_a = layers_root(job.scales_a, job.key_a);
   // B's plane can be large: a caller that hashed it elsewhere (the device) passes its root.
   job.scales_root_b =
       scales_root_b ? *scales_root_b : layers_root(plane_layers(scale_plane(n, k), job.key_b), job.key_b);
   job.p_a = operand_params(m, h);
-  job.p_b.clear();
   append_le(job.p_b, k, 4);
   append_le(job.p_b, kRank, 2);
   job.p_b.push_back(kQuantFp8Prequant);
   job.p_b.push_back(kDeviceB200);
-  const auto b_params = operand_params(n, w);
-  append(job.p_b, b_params.data(), b_params.size());
+  append(job.p_b, operand_params(n, w));
   append_le(job.p_b, 0, 2); // experts: dense
   return job;
 }
@@ -342,13 +307,13 @@ inline Seeds derive_seeds(const Job& job, const Hash& values_root_a, const Hash&
   std::vector<uint8_t> message;
   append(message, s.hash_b);
   append(message, job.key_b);
-  append(message, job.p_b.data(), job.p_b.size());
+  append(message, job.p_b);
   s.seed_b = hash_labelled(message, "pearl/v4/FP8/seed-B");
   message.clear();
   append(message, s.hash_a);
   append(message, s.seed_b);
   append(message, job.key_a);
-  append(message, job.p_a.data(), job.p_a.size());
+  append(message, job.p_a);
   s.seed_a = hash_labelled(message, "pearl/v4/FP8/seed-A");
   s.line_key_a = subkey("pearl/v4/FP8/noise-line", &s.seed_a);
   s.line_key_b = subkey("pearl/v4/FP8/noise-line", &s.seed_b);
@@ -427,8 +392,7 @@ inline Hash tile_jackpot(const Job& job, const Seeds& seeds, const uint32_t seed
     lanes[cell / per_lane] = fold_word(lanes[cell / per_lane], d);
   }
   std::array<uint8_t, 64> message;
-  for (int i = 0; i < kLanes; i++)
-    for (int j = 0; j < 4; j++) message[i * 4 + j] = uint8_t(lanes[i] >> (8 * j));
+  for (int i = 0; i < kLanes; i++) store32_le_dev(message.data() + i * 4, lanes[i]);
   if (message_out) *message_out = message;
   return b3_hash(message.data(), 64, seeds.jackpot_key.data());
 }
@@ -437,27 +401,21 @@ inline Hash tile_jackpot(const Job& job, const Seeds& seeds, const uint32_t seed
 inline bool jackpot_wins(const Hash& jackpot, const uint8_t target_le[32], const uint32_t h, const uint32_t w,
                          const uint32_t k) {
   const uint64_t factor = uint64_t(h) * w * k;
-  uint32_t bound[9] = {};
   uint64_t carry = 0;
-  for (int i = 0; i < 8; i++) {
-    uint32_t limb = 0;
-    for (int j = 0; j < 4; j++) limb |= uint32_t(target_le[i * 4 + j]) << (8 * j);
-    const uint64_t product = uint64_t(limb) * factor + carry;
-    bound[i] = uint32_t(product);
+  bool wins = true;
+  for (int i = 0; i < 32; i += 4) {
+    const uint64_t product = uint64_t(load32_le_dev(target_le + i)) * factor + carry;
     carry = product >> 32;
+    // More significant differing limbs supersede the comparison so far.
+    const uint32_t word = load32_le_dev(jackpot.data() + i);
+    if (word != uint32_t(product)) wins = word < uint32_t(product);
   }
-  if (carry || bound[8]) return true; // the bound saturates at U256::MAX
-  for (int i = 7; i >= 0; i--) {
-    uint32_t limb = 0;
-    for (int j = 0; j < 4; j++) limb |= uint32_t(jackpot[i * 4 + j]) << (8 * j);
-    if (limb != bound[i]) return limb < bound[i];
-  }
-  return true;
+  return carry || wins; // an overflowing bound saturates at U256::MAX
 }
 
-// Merkle layers a proof opens; any left null is built from its plane.
+// The A scale tree belongs to the job. Missing value trees and B scales are built from their planes.
 struct ProofLayers {
-  const CVLayers *values_a = nullptr, *values_b = nullptr, *scales_a = nullptr, *scales_b = nullptr;
+  const CVLayers *values_a = nullptr, *values_b = nullptr, *scales_b = nullptr;
 };
 
 // The serialized PlainProofV4 (strict fixint bincode) opening lottery tile (tile_row, tile_col) of an attempt whose
@@ -467,27 +425,23 @@ inline std::vector<uint8_t> plain_proof(const Job& job, const uint32_t seed_a, c
                                         const uint32_t tile_row, const uint32_t tile_col,
                                         const ProofLayers& given = {}) {
   if (tile_row >= job.m / job.h || tile_col >= job.n / job.w) throw std::string("PearlHash V4 tile is out of range");
-  const size_t scale_row = size_t(job.k / kBlock) * 2;
-  const auto scales_a = scale_plane(job.m, job.k), scales_b = scale_plane(job.n, job.k);
-  const auto plane_a = values_plane(job, seed_a, 0), plane_b = values_plane(job, seed_b, 1);
-  CVLayers local[4];
-  const auto layers = [&](const CVLayers* const have, const int i, const auto& plane, const Hash& key) {
-    return have ? have : &(local[i] = plane_layers(plane, key));
-  };
-  const CVLayers* const values_a = layers(given.values_a, 0, plane_a, job.key_a);
-  const CVLayers* const values_b = layers(given.values_b, 1, plane_b, job.key_b);
-  const CVLayers* const scale_a = layers(given.scales_a, 2, scales_a, job.key_a);
-  const CVLayers* const scale_b = layers(given.scales_b, 3, scales_b, job.key_b);
   std::vector<uint8_t> out;
-  append_le(out, kParentBytes + job.p_b.size() + job.p_a.size(), 8);
-  append(out, job.parent.data(), kParentBytes);
-  append(out, job.p_b.data(), job.p_b.size());
-  append(out, job.p_a.data(), job.p_a.size());
-  append_le(out, 0, 8); // ancestor chain: the parent is the B-side ancestor
-  append_opening(out, plane_a, *values_a, job.key_a, job.k, tile_row * job.h, job.h);
-  append_opening(out, plane_b, *values_b, job.key_b, job.k, tile_col * job.w, job.w);
-  append_opening(out, scales_a, *scale_a, job.key_a, scale_row, tile_row * job.h, job.h);
-  append_opening(out, scales_b, *scale_b, job.key_b, scale_row, tile_col * job.w, job.w);
+  append_le(out, kParentBytes + job.p_b.size() + job.p_a.size());
+  append(out, job.parent);
+  append(out, job.p_b);
+  append(out, job.p_a);
+  append_le(out, 0); // ancestor chain: the parent is the B-side ancestor
+  const auto open = [&](const auto& plane, const CVLayers* layers, bool side, size_t row_bytes) {
+    const Hash& key = side ? job.key_b : job.key_a;
+    const uint32_t first = side ? tile_col * job.w : tile_row * job.h;
+    const CVLayers local = layers ? CVLayers{} : plane_layers(plane, key);
+    append_opening(out, plane, layers ? *layers : local, key, row_bytes, first, side ? job.w : job.h);
+  };
+  const size_t scale_row = size_t(job.k / kBlock) * 2;
+  open(values_plane(job, seed_a, 0), given.values_a, false, job.k);
+  open(values_plane(job, seed_b, 1), given.values_b, true, job.k);
+  open(scale_plane(job.m, job.k), &job.scales_a, false, scale_row);
+  open(scale_plane(job.n, job.k), given.scales_b, true, scale_row);
   out.push_back(0); // moe_witness: None
   return out;
 }

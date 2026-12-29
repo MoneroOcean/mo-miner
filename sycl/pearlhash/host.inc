@@ -3,12 +3,8 @@
 static void config_bytes_pattern(uint8_t cfg[52], int k, int rank, const std::array<uint8_t, 6>& rows,
                                  const std::array<uint8_t, 6>& cols) {
   memset(cfg, 0, 52);
-  cfg[0] = k & 0xff;
-  cfg[1] = (k >> 8) & 0xff;
-  cfg[2] = (k >> 16) & 0xff;
-  cfg[3] = (k >> 24) & 0xff;
-  cfg[4] = rank & 0xff;
-  cfg[5] = (rank >> 8) & 0xff;
+  for (unsigned i = 0; i < 4; ++i) cfg[i] = static_cast<uint8_t>(uint32_t(k) >> (8 * i));
+  for (unsigned i = 0; i < 2; ++i) cfg[i + 4] = static_cast<uint8_t>(uint32_t(rank) >> (8 * i));
   std::copy(rows.begin(), rows.end(), cfg + 8);
   std::copy(cols.begin(), cols.end(), cfg + 14);
 }
@@ -19,32 +15,12 @@ static void config_bytes(uint8_t cfg[52], int k, int rank, const ProofAxis& rows
 }
 
 // Per-job key = unkeyed BLAKE3 of the 76-byte header concatenated with the 52-byte config block.
-static void key_from_config(const uint8_t* header76, const uint8_t cfg[52], uint8_t key32[32]) {
-  uint8_t kb[128];
-  memcpy(kb, header76, 76);
-  memcpy(kb + 76, cfg, 52);
-  pearlhash_b3::b3(kb, 128, nullptr, key32);
-}
 static void derive_key(const uint8_t* header76, int k, int rank, uint8_t key32[32], const ProofAxis& rows = kSquareAxis,
                        const ProofAxis& cols = kSquareAxis) {
-  uint8_t cfg[52];
-  config_bytes(cfg, k, rank, rows, cols);
-  key_from_config(header76, cfg, key32);
-}
-
-// Expand a winning origin into its opened A rows and Bt rows; false for an origin the verifier
-// would reject or one whose opening leaves the matrix.
-static bool proof_lists(const ProofAxis& rows, const ProofAxis& cols, int row, int col, int m, int n,
-                        std::vector<int>& a_rows, std::vector<int>& bt_rows) {
-  a_rows.clear();
-  bt_rows.clear();
-  // pearl_verify's sanity_check: even sides opening 32..256 cells.
-  const uint64_t cells = uint64_t(rows.count()) * cols.count();
-  if (rows.count() % 2 || cols.count() % 2 || cells < 32 || cells > 256 || !rows.valid(row, m) || !cols.valid(col, n))
-    return false;
-  for (uint32_t i = 0; i < rows.count(); ++i) a_rows.push_back(row + static_cast<int>(rows.component(i)));
-  for (uint32_t i = 0; i < cols.count(); ++i) bt_rows.push_back(col + static_cast<int>(cols.component(i)));
-  return true;
+  uint8_t block[128];
+  std::memcpy(block, header76, 76);
+  config_bytes(block + 76, k, rank, rows, cols);
+  pearlhash_b3::b3(block, sizeof(block), nullptr, key32);
 }
 
 // ---- PlainProof construction on the host (the pool submission for a winning tile) ---- On a winning tile the server
@@ -54,7 +30,9 @@ static bool proof_lists(const ProofAxis& rows, const ProofAxis& cols, int row, i
 // the noise-seed commitment chain, not these serialized roots. Runs once per found share. CHUNK=1024; leaves use
 // non-root chunk_cv, while the root combines the retained top layer with ROOT set. Odd carries preserve the canonical
 // left-power-of-two tree.
-using CV = std::array<uint8_t, 32>;
+using CV = pearlhash_merkle::Hash32;
+using pearlhash_merkle::Layers;
+
 // Regenerate leaf `leaf` (1024 bytes, zero-padded) of A ('A') or Bt ('B') from the seed RNG.
 static size_t gen_leaf(char which, uint32_t seed, size_t leaf, int m, int n, int k, uint8_t out[1024],
                        bool positive_inputs = false, bool seed_prefix_inputs = false) {
@@ -72,74 +50,48 @@ static size_t gen_leaf(char which, uint32_t seed, size_t leaf, int m, int n, int
     if (which == 'A' && offset < 32)
       for (size_t t = 0; t < std::min(len, size_t{32} - offset); ++t)
         out[t] = static_cast<uint8_t>(63u + ((seed >> (offset + t)) & 1u));
-    std::memset(out + len, 0, 1024 - len);
-    return len;
-  }
-  for (size_t t = 0; t < len; t++) {
-    const size_t byte = offset + t;
-    if (which == 'A') {
-      out[t] = static_cast<uint8_t>(gv(seed, static_cast<uint32_t>(byte), positive_inputs, seed_prefix_inputs));
-    } else {
-      const size_t source_offset = (byte % static_cast<size_t>(k)) * static_cast<size_t>(n) + byte / k;
-      out[t] = static_cast<uint8_t>(
-          gv(seed, tot + static_cast<uint32_t>(source_offset), positive_inputs, seed_prefix_inputs));
+  } else {
+    for (size_t t = 0; t < len; ++t) {
+      const size_t byte = offset + t;
+      const uint32_t index = which == 'A' ? static_cast<uint32_t>(byte)
+                                          : tot + static_cast<uint32_t>((byte % k) * size_t(n) + byte / k);
+      out[t] = static_cast<uint8_t>(gv(seed, index, positive_inputs, seed_prefix_inputs));
     }
   }
-  for (size_t t = len; t < 1024; t++) out[t] = 0;
+  std::memset(out + len, 0, 1024 - len);
   return len;
 }
 
 // Build non-root Merkle layers, carrying an unmatched node unchanged for proof openings.
 // `leaves`, when present, contains the exact raw non-root CVs for this seed/key; parent layers
 // and the root remain rebuilt here so cached and regenerated proof paths share serialization.
-static std::vector<std::vector<CV>> build_layers(char which, uint32_t seed, int numLeaves, int m, int n, int k,
-                                                 const uint8_t* key, const std::vector<CV>* leaves = nullptr,
-                                                 bool positive_inputs = false, bool seed_prefix_inputs = false) {
-  if (leaves && leaves->size() != static_cast<size_t>(numLeaves))
-    throw std::string("Invalid PearlHash PlainProof cached leaf count");
-  std::vector<CV> l0;
+static Layers build_layers(char which, uint32_t seed, int numLeaves, int m, int n, int k, const uint8_t* key,
+                           const std::vector<CV>* leaves = nullptr, bool positive_inputs = false,
+                           bool seed_prefix_inputs = false) {
   if (leaves) {
-    l0 = *leaves;
-  } else {
-    l0.resize(numLeaves);
-    uint8_t chunk[1024];
-    for (int i = 0; i < numLeaves; i++) {
-      int len = gen_leaf(which, seed, i, m, n, k, chunk, positive_inputs, seed_prefix_inputs);
-      pearlhash_b3::chunk_cv(chunk, (uint32_t)len, (uint64_t)i, key, l0[i].data());
-    }
+    if (leaves->size() != static_cast<size_t>(numLeaves))
+      throw std::string("Invalid PearlHash PlainProof cached leaf count");
+    return pearlhash_merkle::build_parent_layers(*leaves, key);
   }
-  std::vector<std::vector<CV>> layers;
-  layers.push_back(std::move(l0));
-  while (layers.back().size() > 2) {
-    auto& prev = layers.back();
-    std::vector<CV> next;
-    next.reserve(prev.size() / 2 + prev.size() % 2);
-    for (size_t i = 0; i < prev.size(); i += 2) {
-      if (i + 1 < prev.size()) {
-        CV p;
-        pearlhash_b3::parent_cv(prev[i].data(), prev[i + 1].data(), key, false, p.data());
-        next.push_back(p);
-      } else next.push_back(prev[i]);
-    }
-    layers.push_back(std::move(next));
+  std::vector<CV> generated(numLeaves);
+  uint8_t chunk[1024];
+  for (int i = 0; i < numLeaves; ++i) {
+    const size_t len = gen_leaf(which, seed, i, m, n, k, chunk, positive_inputs, seed_prefix_inputs);
+    pearlhash_b3::chunk_cv(chunk, static_cast<uint32_t>(len), i, key, generated[i].data());
   }
-  return layers;
+  return pearlhash_merkle::build_parent_layers(std::move(generated), key);
 }
-static void put_u64le(std::vector<uint8_t>& v, uint64_t n) {
-  for (int i = 0; i < 8; i++) v.push_back((uint8_t)(n >> (8 * i)));
-}
-static void put_bytes(std::vector<uint8_t>& v, const uint8_t* p, size_t n) { v.insert(v.end(), p, p + n); }
 
 // Append a MatrixMerkleProof for the selected rows of matrix `which` (cols wide).
 static void ser_matrix_proof(std::vector<uint8_t>& out, char which, uint32_t seed, int m, int n, int k,
                              const uint8_t* key, int cols, const std::vector<int>& rows,
                              const std::vector<CV>* cached_leaves = nullptr, bool positive_inputs = false,
-                             const std::vector<std::vector<CV>>* cached_layers = nullptr,
-                             bool seed_prefix_inputs = false, unsigned skip = 0) {
+                             const Layers* cached_layers = nullptr, bool seed_prefix_inputs = false,
+                             unsigned skip = 0) {
   const size_t total_bytes = checked_elements(which == 'A' ? m : n, k, "PlainProof matrix");
   const size_t num_leaves_size = checked_chunk_count(total_bytes, "PlainProof matrix");
   const int numLeaves = static_cast<int>(num_leaves_size);
-  std::vector<std::vector<CV>> regenerated;
+  Layers regenerated;
   if (!cached_layers)
     regenerated =
         build_layers(which, seed, numLeaves, m, n, k, key, cached_leaves, positive_inputs, seed_prefix_inputs);
@@ -157,59 +109,38 @@ static void ser_matrix_proof(std::vector<uint8_t>& out, char which, uint32_t see
     expected = expected / 2 + expected % 2;
   } while (true);
   if (level_count != layers.size()) throw std::string("Invalid PearlHash PlainProof cached tree depth");
-  uint8_t root[32];
-  // The validated top layer has one or two nodes. Only its final root remains to hash.
-  const auto& top = layers.back();
-  pearlhash_b3::merge_root(reinterpret_cast<const uint8_t*>(top.data()), static_cast<uint32_t>(top.size()), key, root);
+  const CV root = pearlhash_merkle::root(layers, key);
   std::set<int> leafset;
   for (int row : rows) {
-    const size_t row_start = static_cast<size_t>(row) * static_cast<size_t>(cols);
-    const size_t row_end = (static_cast<size_t>(row) + 1) * static_cast<size_t>(cols);
-    const size_t first = row_start / 1024;
-    const size_t last = (row_end - 1) / 1024;
+    const size_t first = size_t(row) * cols / 1024, last = ((size_t(row) + 1) * cols - 1) / 1024;
     if (last >= num_leaves_size || last > static_cast<size_t>(std::numeric_limits<int>::max()))
       throw std::string("Invalid PearlHash PlainProof row leaf range");
     for (size_t i = first; i <= last; i++) leafset.insert(static_cast<int>(i));
   }
   std::vector<int> leaves(leafset.begin(), leafset.end());
-  // MerkleProof: leaf_data (Vec<[u8;1024]>), leaf_indices, total_leaves, root, siblings
-  put_u64le(out, leaves.size());
-  uint8_t chunk[1024];
-  for (int li : leaves) {
-    gen_leaf(which, seed, static_cast<size_t>(li), m, n, k, chunk, positive_inputs, seed_prefix_inputs);
-    put_u64le(out, 1024);
-    put_bytes(out, chunk, 1024);
-  }
-  put_u64le(out, leaves.size());
-  for (int li : leaves) put_u64le(out, (uint64_t)li);
-  put_u64le(out, (uint64_t)numLeaves);
-  put_bytes(out, root, 32);
   // siblings: walk up, emit each node whose sibling is not itself in the active set
   std::set<int> cur;
   for (int leaf : leaves) cur.insert(leaf >> skip);
   // Skipping levels is safe only if every opened subtree is complete.
   if (cur.size() != (leaves.size() >> skip) || (cur.size() << skip) != leaves.size())
     throw std::string("Incomplete PearlHash opening subtree");
-  size_t levelLen = num_leaves_size >> skip, level = 0;
   std::vector<CV> sib;
-  while (levelLen > 1 && !cur.empty()) {
-    auto& nodes = layers[level];
+  for (const auto& nodes : layers) {
+    if (nodes.size() <= 1 || cur.empty()) break;
+    std::set<int> parents;
     for (int i : cur) {
-      if (i % 2 == 1) {
-        if (!cur.count(i - 1)) sib.push_back(nodes[i - 1]);
-      } else if (!cur.count(i + 1) && static_cast<size_t>(i + 1) < levelLen) sib.push_back(nodes[i + 1]);
+      const int sibling = i ^ 1;
+      if (size_t(sibling) < nodes.size() && !cur.count(sibling)) sib.push_back(nodes[sibling]);
+      parents.insert(i >> 1);
     }
-    std::set<int> nx;
-    for (int i : cur) nx.insert(i >> 1);
-    cur.swap(nx);
-    levelLen = levelLen / 2 + levelLen % 2;
-    level++;
+    cur.swap(parents);
   }
-  put_u64le(out, sib.size());
-  for (auto& s : sib) put_bytes(out, s.data(), 32);
-  // MatrixMerkleProof tail: row_indices
-  put_u64le(out, rows.size());
-  for (int r : rows) put_u64le(out, (uint64_t)r);
+  pearlhash_merkle::append_matrix_proof(
+      out, leaves.size(), [&](const size_t i) { return leaves[i]; }, num_leaves_size, root.data(), sib, rows.size(),
+      [&](const size_t i) { return rows[i]; },
+      [&](const size_t li, uint8_t chunk[1024]) {
+        gen_leaf(which, seed, li, m, n, k, chunk, positive_inputs, seed_prefix_inputs);
+      });
 }
 
 // Encode the serialized PlainProof with standard base64 padding for pool submission.
@@ -235,10 +166,9 @@ static std::string build_plain_proof_lists(uint32_t seed, int m, int n, int k, i
                                            const std::vector<int>& aRows, const std::vector<int>& btRows,
                                            uint32_t* adjustment_factor, const std::vector<CV>* cached_a = nullptr,
                                            const std::vector<CV>* cached_b = nullptr, bool positive_inputs = false,
-                                           const uint32_t* b_seed = nullptr,
-                                           const std::vector<std::vector<CV>>* a_layers = nullptr,
-                                           const std::vector<std::vector<CV>>* b_layers = nullptr,
-                                           bool seed_prefix_inputs = false, unsigned skip = 0) {
+                                           const uint32_t* b_seed = nullptr, const Layers* a_layers = nullptr,
+                                           const Layers* b_layers = nullptr, bool seed_prefix_inputs = false,
+                                           unsigned skip = 0) {
   auto valid_rows = [](const std::vector<int>& rows, int dimension) {
     return !rows.empty() && std::is_sorted(rows.begin(), rows.end()) &&
            std::adjacent_find(rows.begin(), rows.end()) == rows.end() && rows.front() >= 0 && rows.back() < dimension;
@@ -246,10 +176,7 @@ static std::string build_plain_proof_lists(uint32_t seed, int m, int n, int k, i
   if (!valid_rows(aRows, m) || !valid_rows(btRows, n)) return {};
   if (!pearlhash_adjustment_factor(aRows.size(), btRows.size(), k, rank, adjustment_factor)) return {};
   std::vector<uint8_t> buf;
-  put_u64le(buf, (uint64_t)m);
-  put_u64le(buf, (uint64_t)n);
-  put_u64le(buf, (uint64_t)k);
-  put_u64le(buf, (uint64_t)rank);
+  for (int dimension : {m, n, k, rank}) pearlhash_merkle::append_le(buf, static_cast<uint64_t>(dimension));
   ser_matrix_proof(buf, 'A', seed, m, n, k, key, k, aRows, cached_a, positive_inputs, a_layers, seed_prefix_inputs, skip);
   ser_matrix_proof(buf, 'B', b_seed ? *b_seed : seed, m, n, k, key, k, btRows, cached_b, positive_inputs, b_layers,
                    seed_prefix_inputs, skip);

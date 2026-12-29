@@ -25,12 +25,9 @@ template <typename T> static T* alloc_required(sycl::queue& q, const size_t coun
 
 // Best-effort release of all partial/full buffer allocations; cleanup must not replace the original error.
 static void free_allocations(sycl::queue& q, Buffers& b) noexcept {
-  for (void* pointer :
-       {static_cast<void*>(b.EAL), static_cast<void*>(b.EBR), static_cast<void*>(b.EBRt), static_cast<void*>(b.Ap),
-        static_cast<void*>(b.Bp), static_cast<void*>(b.EARp1), static_cast<void*>(b.EARp2), static_cast<void*>(b.EBLq1),
-        static_cast<void*>(b.EBLq2), static_cast<void*>(b.cA), static_cast<void*>(b.cB), static_cast<void*>(b.key),
-        static_cast<void*>(b.target), static_cast<void*>(b.CVA), static_cast<void*>(b.CVB),
-        static_cast<void*>(b.transcript), static_cast<void*>(b.result)}) {
+  void* const buffers[] = {b.EAL, b.EBR, b.EBRt, b.Ap, b.Bp, b.EARp1, b.EARp2, b.EBLq1, b.EBLq2,
+                           b.cA, b.cB, b.key, b.target, b.CVA, b.CVB, b.transcript, b.result};
+  for (void* pointer : buffers) {
     if (pointer) try {
         sycl::free(pointer, q);
       } catch (...) {}
@@ -43,12 +40,8 @@ static void free_allocations(sycl::queue& q, Buffers& b) noexcept {
 static bool pearlhash_required_layout_admitted(const PowDeviceProfile& capacity,
                                                const PearlHashAllocationCounts& counts) {
   if (capacity.max_alloc && counts.max_alloc > capacity.max_alloc) return false;
-  if (capacity.global_mem) {
-    if (capacity.global_mem < pearlhash_runtime_reserve_bytes ||
-        counts.total_bytes > capacity.global_mem - pearlhash_runtime_reserve_bytes)
-      return false;
-  }
-  return true;
+  return !capacity.global_mem || (capacity.global_mem >= pearlhash_runtime_reserve_bytes &&
+                                  counts.total_bytes <= capacity.global_mem - pearlhash_runtime_reserve_bytes);
 }
 
 // Allocate the selected backend layout with checked dimensions and unwind partial failures.
@@ -189,34 +182,28 @@ struct State {
     cuda.release();
     free_allocations(queue, b);
     m = n = k = rank = 0;
-    hip_jit_buffers = false;
-    cuda_jit_buffers = false;
+    hip_jit_buffers = cuda_jit_buffers = false;
     // The queue drain above must precede resetting async upload sources.
     compact_roots.reset();
     compact_a.fill(0);
     compact_b.fill(0);
     wait_ema_us = 0.0;
-    fixed_b_valid = false;
-    have_header = false;
-    header_pair_dist8 = false;
+    fixed_b_valid = have_header = header_pair_dist8 = false;
   }
 
-  // Reallocate only when dimensions or native buffer layouts change; invalidate the cached job key afterward.
+  // A shape or layout change invalidates the key and fixed B in release(), even if reallocation fails.
   void ensure(int m_, int n_, int k_, int rank_, bool hip_jit_, bool cuda_jit_) {
     if (b.Ap && m == m_ && n == n_ && k == k_ && rank == rank_ && hip_jit_buffers == hip_jit_ &&
         cuda_jit_buffers == cuda_jit_)
       return;
     release();
-    Buffers next = alloc_buffers(queue, m_, n_, k_, rank_, hip_jit_, cuda_jit_);
-    b = next;
+    b = alloc_buffers(queue, m_, n_, k_, rank_, hip_jit_, cuda_jit_);
     m = m_;
     n = n_;
     k = k_;
     rank = rank_;
     hip_jit_buffers = hip_jit_;
     cuda_jit_buffers = cuda_jit_;
-    have_header = false;
-    fixed_b_valid = false;
   }
   ~State() { release(); }
 };
