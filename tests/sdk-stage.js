@@ -81,7 +81,7 @@ esac
 
 const stageTest = fixtureTests({}, fixture);
 
-describe("SDK stages", () => {
+describe("SDK stages", { skip: process.platform !== "linux" && "Linux GNU tar and /bin/sh stub fixture" }, () => {
   stageTest("a packed stage restores the same files and outputs, and the key binds receipts and the job", async f => {
     const lock = await f.stored("llvm-sources"), entry = lock.stages["llvm-sources"];
     assert.equal(entry.release, "sdk-llvm-sources-" + entry.key.slice(0, 16));

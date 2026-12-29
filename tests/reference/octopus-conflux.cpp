@@ -38,7 +38,7 @@ static Bytes big_endian(std::uint64_t value) {
 
 // RLP strings and lists use the same short and long length encodings with different tags.
 static Bytes rlp(const Bytes& body, bool list = false) {
-  if (!list && body.size() == 1 && body.front() < 0x80) return body;
+  if (!list && body.size() == 1 && body.front() < 0x80) return Bytes{ body.front() };
   const auto base = list ? 0xc0 : 0x80;
   Bytes out;
   if (body.size() <= 55) {

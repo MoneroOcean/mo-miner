@@ -9,6 +9,8 @@ const COFF_OBJECT_LIMIT = 128, COFF_OBJECT_BYTES = 256 << 20, COFF_TOTAL_BYTES =
 const COFF_TOOL_BYTES = 256 << 20, COFF_LOG_BYTES = 64 << 20, COFF_TIMEOUT = 120000;
 const COFF_TOTAL_SECTIONS = 100000, COFF_TOTAL_RELOCATIONS = 1000000, COFF_TOTAL_SYMBOLS = 200000;
 const COFF_TOTAL_LOG_BYTES = 512 << 20, COFF_RECEIPT_BYTES = 16 << 20;
+// Clang MS-ABI MD5-hashes mangled names > 4096 bytes; isolation prepends a <= 65-byte prefix.
+const COFF_SYMBOL_BYTES = 4096 + 65;
 /** @typedef {{logBytes: number, sections: number, relocations: number, symbols: number}} CoffBudget */
 
 /** Keep complete command/output evidence; arguments are never evaluated as shell text.
@@ -85,7 +87,7 @@ function coffRegularFile(file, label, maximum) {
 
 /** @param {unknown} value @returns {value is string} */
 function coffSymbolName(value) {
-  return typeof value === "string" && value.length > 0 && value.length <= 4096 && !/\s/.test(value) &&
+  return typeof value === "string" && value.length > 0 && value.length <= COFF_SYMBOL_BYTES && !/\s/.test(value) &&
     !hasControlChar(value);
 }
 

@@ -155,7 +155,7 @@ test.describe("Native source-build SDK descriptor admission", () => {
     const sdk = configuration();
     for (const invalid of [ undefined, null, { portable: false }, { gpu: false }, { objectSha256: "0".repeat(64) }]) {
       checkComponent(t, sdk, "core", {
-        script: "build-native-core.js", args: [ "/sdk/io/include" ],
+        script: "build-native-core.js", args: [ path.join("/sdk/io", "include") ],
         publish: directory => {
           const object = writeFile(path.join(directory, "cpu-core.a"), "fixture");
           const valid = { portable: true, gpu: true, objectSha256: fileHash(object) };

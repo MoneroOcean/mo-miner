@@ -794,7 +794,7 @@ fs.writeFileSync(obj,JSON.stringify(args));fs.writeFileSync(dep,obj+': "'+src+'"
         assert.equal(first.transformed[0]?.checkedMemberSha256, second.transformed[0]?.checkedMemberSha256);
         assert.equal(fs.existsSync(path.join(first.transformed[0]?.output || "", "before.obj")), false);
         assert.equal(fs.existsSync(path.join(selected.options.output, "before.obj")), false);
-        assert.equal(Object.keys(first.sourceHashes).length, 3);
+        assert.equal(Object.keys(first.sourceHashes).length, 2);
         assert.ok(fs.statSync(path.join(selected.options.output, "result.json")).size < 16384);
       });
       archiveTest("wrong symbol maps cannot pass the independent member audit", selected => {

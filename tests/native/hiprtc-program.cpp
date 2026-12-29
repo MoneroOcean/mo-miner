@@ -145,7 +145,7 @@ int main(int argc, char** argv) {
       std::puts("PASS Octopus persistent walk selection");
       return 0;
     }
-    int algorithm;
+    int algorithm = 0;
     require(read_fault_args(argc, argv, {&algorithm, &fault}), "expected algorithm and case");
     require(algorithm >= 1 && algorithm <= 3, "invalid algorithm");
     require(fault >= 0 && fault <= 23, "invalid case");

@@ -991,7 +991,7 @@ test.describe("Native prerequisite provenance and transport", () => {
     assert.equal(fs.readFileSync(path.join(validOut, "lib64/libculibos.a"), "utf8"), "!<arch>\n");
   });
 
-  test.describe("Pinned ROCm parser handoff", () => {
+  test.describe("Pinned ROCm parser handoff", skipLinuxFixedRootTests, () => {
     const parserHelperPath = path.join(root, "scripts/native-ci-linux-sources.js"),
       parserProducerPath = path.join(root, "scripts/build-native-rocm-host-runtime.js");
 

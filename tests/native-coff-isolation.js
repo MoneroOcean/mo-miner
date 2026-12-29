@@ -183,6 +183,12 @@ test.describe("Maintained Windows COFF graph isolation", { skip: toolchainSkip }
     const zeroReceipt = isolateCoffObjects({ tools: selected.tools, objects: [ zero ], output: path.join(selected.directory, "zero-isolated"), prefix: "mom_zero_", entryPoints: [ "bssFactory" ]});
     assert.equal(zeroReceipt.checks.sectionPayloadsPreserved, true);
     assert.ok(coffSectionPayloads(zeroReceipt.outputs[0].path).some((s) => s.bytes === 4 && (s.characteristics & 0x80)));
+    const ceilingSym = "k" + "x".repeat(4086);
+    const ceiling = compile(selected.directory, "ceiling", `#pragma comment(linker, "/INCLUDE:${ceilingSym}")\n` +
+      `extern "C" __declspec(noinline) int ${ceilingSym}() { return 7; }\n` +
+      `extern "C" int ceilingFactory() { return ${ceilingSym}(); }\n`);
+    const ceilingReceipt = isolateCoffObjects({ tools: selected.tools, objects: [ ceiling ], output: path.join(selected.directory, "ceiling-isolated"), prefix: "mom_acpp_cuda_gpu_", entryPoints: [ "ceilingFactory" ]});
+    assert.equal(ceilingReceipt.map.entries[0]?.to.length, 4105);
   });
 
   objectTest("keeps independently isolated profiles distinct instead of collapsing selectany COMDATs", ({ directory, objects, entry }) => {
