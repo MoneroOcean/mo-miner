@@ -6,10 +6,89 @@
 
 constexpr uint32_t CONST_MES_SIZE = 8192;
 constexpr uint32_t K_LEN = 32;
-constexpr uint32_t INIT_N_LEN = 0x04000000U;
-constexpr uint32_t MAX_N_LEN = 0x7FC9FF98U;
-constexpr uint32_t INCREASE_START = 600U * 1024U, INCREASE_END = 4198400U, INCREASE_PERIOD = 50U * 1024U;
 constexpr uint32_t TABLE_ENTRY_BYTES = 32;
+
+// The consensus table size N of a height (native/job-boundary.h, which the includer provides).
+using mom::job_boundary::autolykos2_n;
+
+// Device memory a table must leave free: results and the runtime's own use. State::ensure_table also tries the
+// allocation with the dispatch's headroom, so this only caps the plan where a driver would overcommit device memory.
+constexpr uint64_t TABLE_RESERVE_BYTES = 256ULL << 20;
+
+// A truncated table of R = f N rows evaluates only the nonces whose 33 rows it holds, a share f^33 of them, so an
+// evaluated nonce costs about 2 / f^33 compressions and 1 / f^32 + 32 row reads. Below 0.85 N (213 candidates per
+// evaluated nonce, a sixth of the full rate) it keeps little lead over recomputing rows, so no table is kept.
+inline uint32_t autolykos_table_min_rows(const uint32_t n_len) { return n_len / 20U * 17U; }
+
+// Rows of the precomputed table on a device with global_bytes of memory: all n_len rows when they and the reserve fit,
+// else as many as fit down to autolykos_table_min_rows, else none (every nonce then recomputes its rows).
+inline uint32_t autolykos_table_rows(const uint64_t global_bytes, const uint32_t n_len) {
+  const uint64_t fit =
+      global_bytes > TABLE_RESERVE_BYTES ? (global_bytes - TABLE_RESERVE_BYTES) / TABLE_ENTRY_BYTES : 0;
+  if (fit >= n_len) return n_len;
+  return fit >= autolykos_table_min_rows(n_len) ? static_cast<uint32_t>(fit) : 0;
+}
+
+// The rows to try first: the plan, or fewer where the runtime reports free memory (free_bytes, 0 if unknown), so the
+// first trial normally fits; none below autolykos_table_min_rows. A failed CUDA allocation prints a runtime error line
+// per trial.
+inline uint32_t autolykos_first_trial_rows(const uint32_t planned, const uint32_t n_len, const uint64_t free_bytes,
+                                           const uint64_t headroom) {
+  if (!free_bytes) return planned;
+  const uint64_t fit = free_bytes > headroom ? (free_bytes - headroom) / TABLE_ENTRY_BYTES : 0;
+  return fit >= autolykos_table_min_rows(n_len) ? static_cast<uint32_t>(std::min<uint64_t>(planned, fit)) : 0;
+}
+
+// What the dispatch still allocates after the table: kernel stacks and results, and for the split search the part of
+// its index words (32 bytes a nonce) and row flags (1 byte) not yet held from an earlier plan. Held scratch already
+// counts as used in the free memory the runtime reports, so it must not be budgeted again.
+inline uint64_t autolykos_table_headroom(const uint32_t intensity, const bool split, const uint32_t bhashes_held,
+                                         const uint32_t held_flags) {
+  const auto missing = [&](const uint32_t held) { return intensity > held ? uint64_t{intensity - held} : 0; };
+  return (64ULL << 20) + (split ? missing(bhashes_held) * 32U + missing(held_flags) : 0);
+}
+
+// Try `planned` rows, then N / 256 fewer at a time, the last trial exactly at autolykos_table_min_rows; fits(rows)
+// allocates and says whether it succeeded. Returns the rows that fit, 0 if not even the floor did.
+template <typename Fits> uint32_t autolykos_allocate_rows(const uint32_t planned, const uint32_t n_len, Fits&& fits) {
+  const uint32_t least = autolykos_table_min_rows(n_len), step = std::max(n_len / 256U, 1U);
+  if (!least || planned < least) return 0;
+  for (uint32_t rows = planned;; rows = rows - least > step ? rows - step : least) {
+    if (fits(rows)) return rows;
+    if (rows == least) return 0;
+  }
+}
+
+// A table that did not fit at failed_height, after `failures` failed plans in a row, is planned again 1, 2, 4 ... and
+// at most 64 blocks later (memory another process held may be free again, also at the last N, which never changes),
+// and at once on a lower height.
+inline bool autolykos_table_retry_due(const uint32_t failures, const uint32_t failed_height, const uint32_t height) {
+  if (height < failed_height) return true;
+  const uint32_t wait = 1U << std::min(failures ? failures - 1U : 0U, 6U);
+  return height - failed_height >= wait;
+}
+
+// Items per launch of the search without a table, where every nonce recomputes its 33 rows (2,148 compressions instead
+// of 3): one launch of a whole batch runs for seconds, which trips the Windows display-driver timeout and the xe
+// scheduler resets the table build is chunked for. A compute unit is an NVIDIA SM, an AMD CU or an Intel EU, which hold
+// very different thread counts, so launches are sized by time: four work-groups per compute unit until one is timed,
+// then the timed launch scaled to RECOMPUTE_LAUNCH_US, growing at most 8x so one fast outlier cannot plan a launch of
+// seconds, and never below four work-groups per compute unit, which a first launch that waited for the JIT would
+// otherwise plan (an 18.7 s first launch on an RTX 5060 Ti took 170 s of one-work-group launches to recover). Always
+// whole multiples of that launch, or the batch: a work-item runs for milliseconds here, so a launch that ends in a
+// part-filled wave of work-groups idles the device for most of a work-item's time (Arc B580: 58 launches of up to
+// 212 ms per batch, cut at work-groups, ran 5.4 % below one launch of the batch).
+constexpr uint64_t RECOMPUTE_LAUNCH_US = 200000;
+inline size_t autolykos_recompute_launch_items(const size_t batch_items, const uint32_t compute_units,
+                                               const uint32_t workgroup, const size_t timed_items = 0,
+                                               const uint64_t timed_us = 0) {
+  const uint64_t group = std::max(workgroup, 1U), least = uint64_t{std::max(compute_units, 1U)} * group * 4U;
+  uint64_t items = least;
+  if (timed_items && timed_us)
+    items = std::max(least,
+                     std::min(uint64_t{timed_items} * RECOMPUTE_LAUNCH_US / timed_us, uint64_t{timed_items} * 8U));
+  return static_cast<size_t>(std::min<uint64_t>(batch_items, items / least * least));
+}
 
 // Select an IV word without device-global tables on the portable backend.
 inline uint64_t blake2b_iv(const unsigned index) {
@@ -67,6 +146,17 @@ struct AutolykosPortableResult {
 inline uint64_t modM(const uint32_t d) { return d ? (0xFFFFFFFFFFFFFFFFULL / d) + 1ULL : 0ULL; }
 
 AUTOLYKOS_DEVICE_INLINE uint32_t mod_u32(const uint32_t x, const uint32_t d, const uint64_t M) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  // The high word of ceil(2^64 / d) is floor(2^32 / d) for d > 1.
+  // The quotient can be one low, so one subtraction repairs the remainder.
+  // The shorter expression spills on SM 12.0 at 256 threads.
+  const int sm = mom::nvidia::ptx_target_sm(60);
+  if (sm == 75 || sm == 86) {
+    const uint32_t q = static_cast<uint32_t>((x * (M >> 32)) >> 32);
+    const uint32_t r = x - q * d;
+    return d <= 1 ? 0 : (r >= d ? r - d : r);
+  }
+#endif
   return static_cast<uint32_t>(mom_mul_hi_u64(M * static_cast<uint64_t>(x), static_cast<uint64_t>(d)));
 }
 
@@ -88,6 +178,17 @@ AUTOLYKOS_DEVICE_INLINE uint32_t mod_u64(const uint64_t x, const uint32_t d, con
   return static_cast<uint32_t>(r);
 }
 
+// Byte-swap one 32-bit word in registers (bswap32_dev uses volatile stack bytes for portable OpenCL).
+// On non-portable SPIR-V, rotate + bitselect lowers to 16-wide 32-bit rol + bfn instead of folding
+// paired swaps into llvm.bswap.i64, which Windows IGC 1.70 miscompiles on Xe2 64-byte GRFs (M8 offsets
+// scaled for 32-byte GRFs corrupt lanes 8..15 and write out-of-bounds GRF r128 in 128-GRF SIMD16).
+AUTOLYKOS_DEVICE_INLINE uint32_t autolykos_swap32_dev(const uint32_t v) {
+#if defined(__SYCL_DEVICE_ONLY__) && (defined(__SPIR__) || defined(__SPIRV__))
+  if constexpr (!mom_sycl_portable_opencl) return sycl::bitselect(sycl::rotate(v, 24U), sycl::rotate(v, 8U), 0x00FF00FFU);
+#endif
+  return (v >> 24) | ((v >> 8) & 0x0000FF00U) | ((v << 8) & 0x00FF0000U) | (v << 24);
+}
+
 // Preserve explicit byte operations on portable stacks that mislower canonical swaps.
 AUTOLYKOS_DEVICE_INLINE uint64_t bswap64_dev(const uint64_t value) {
   if constexpr (mom_sycl_portable_opencl) {
@@ -102,10 +203,15 @@ AUTOLYKOS_DEVICE_INLINE uint64_t bswap64_dev(const uint64_t value) {
     }
     return result;
   } else {
+#if defined(__SYCL_DEVICE_ONLY__) && (defined(__SPIR__) || defined(__SPIRV__))
+    return (static_cast<uint64_t>(autolykos_swap32_dev(static_cast<uint32_t>(value))) << 32) |
+           static_cast<uint64_t>(autolykos_swap32_dev(static_cast<uint32_t>(value >> 32)));
+#else
     return ((value & 0x00000000000000FFULL) << 56) | ((value & 0x000000000000FF00ULL) << 40) |
            ((value & 0x0000000000FF0000ULL) << 24) | ((value & 0x00000000FF000000ULL) << 8) |
            ((value & 0x000000FF00000000ULL) >> 8) | ((value & 0x0000FF0000000000ULL) >> 24) |
            ((value & 0x00FF000000000000ULL) >> 40) | ((value & 0xFF00000000000000ULL) >> 56);
+#endif
   }
 }
 

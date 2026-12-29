@@ -1,66 +1,44 @@
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-// Learn from six completed, distinct batches: two warmups, then split/mono/mono/split.
-// The caller holds the state mutex and observes only a successful dispatch's normal result.
-struct AutolykosPipelineSelection {
-  uint32_t n = 0, intensity = 0;
-  unsigned workgroup = 0, phase = 0;
-  double split_us = 0, mono_us = 0;
-  bool monolithic = false;
-
-  static bool eligible(const bool cuda, const bool table, const bool test, const bool split_override,
-                       const bool profile_override) {
-    return cuda && table && !test && !split_override && !profile_override;
-  }
-
-  // Relearn only when the workload shape changes; an override never alters the cached choice.
-  bool select(const uint32_t next_n, const uint32_t next_intensity, const unsigned next_workgroup, const bool allowed,
-              const bool fallback) {
-    if (!allowed) return fallback;
-    if (n != next_n || intensity != next_intensity || workgroup != next_workgroup) {
-      *this = {};
-      n = next_n;
-      intensity = next_intensity;
-      workgroup = next_workgroup;
-    }
-    return phase < 6 ? phase == 0 || phase == 2 || phase == 5 : !monolithic;
-  }
-
-  // Count only completed batches and keep split across noise; 5% is a throughput margin.
-  void observe(const double elapsed_us) {
-    if (phase >= 6 || !std::isfinite(elapsed_us) || elapsed_us <= 0) return;
-    if (phase >= 2) {
-      // A first-use JIT compilation can fall inside either timed pair. Use its faster completed dispatch.
-      double& best = phase == 2 || phase == 5 ? split_us : mono_us;
-      if (best == 0 || elapsed_us < best) best = elapsed_us;
-    }
-    if (++phase == 6) {
-      monolithic = mono_us <= split_us / 1.05;
-      std::fprintf(stderr, "Autolykos2: selected %s pipeline (split %.2f, monolithic %.2f MH/s)\n",
-                   monolithic ? "monolithic" : "split", intensity / split_us, intensity / mono_us);
-    }
-  }
-};
+#include "pipeline-policy.h"
 #endif
 
-struct State {
-  sycl::device device;
-  sycl::queue queue;
+struct State : MomInOrderState {
   UsmPtr<uint32_t> table;
   UsmPtr<uint32_t> bhashes;
+  UsmPtr<uint8_t> held; // per nonce of the split search: the truncated table holds its rows
   MomBufferAllocation<AutolykosPortableResult> portable_results;
   UsmPtr<PowHits<>> result;
   UsmPtr<uint32_t> table_mismatches;
-  uint32_t table_height = UINT32_MAX, table_n = 0, table_cap_n = 0;
-  uint32_t bhashes_cap = 0;
+  UsmPtr<uint32_t> evaluated; // nonces a search over a truncated table evaluated
+  // The table holds rows 0 .. table_rows - 1 of N table_n (fewer than N when memory is short, none when refused) for
+  // height table_height; table_n is planned once per N, and again on later heights after table_failures plans in a
+  // row did not fit, the last at table_failed_height.
+  uint32_t table_height = UINT32_MAX, table_n = 0, table_rows = 0;
+  uint32_t table_failures = 0, table_failed_height = 0;
+  uint32_t bhashes_cap = 0, held_cap = 0;
   bool subgroup_coop_verified = false;
   const std::string hip_architecture = device_hip_architecture(device, queue);
   const bool fused_search = fused_search_device(device, hip_architecture);
   const bool nontemporal_rows = fused_search && nontemporal_rows_device(hip_architecture);
+  const bool subgroup_coop = (mom_is_hip(device) || mom_is_cuda(device)) && autolykos_subgroup_coop();
+  const bool fused = subgroup_coop && fused_search;
+  // Battlemage, per-nonce search: each work-item hashes its own index words and then gathers its 32 rows, so the
+  // hashing overlaps the random row reads instead of running as a separate arithmetic-only kernel. Arc B580:
+  // 39.89 -> 40.60 MH/s, 33 reads per nonce at 98.5% of the card's measured random-read rate (1.340 of 1.360 G
+  // rows/s); the default register file then beats the 256-entry one (40.60 against 40.56). Intel builds only, so
+  // the other vendors' kernels stay as they were.
+#if defined(MOM_AUTOLYKOS2_INTEL_LARGE_GRF)
+  const bool nonce_fused = !subgroup_coop && fused_search;
+#else
+  const bool nonce_fused = false;
+#endif
   unsigned workgroup, prehash_workgroup;
+  const uint32_t compute_units = device.get_info<sycl::info::device::max_compute_units>();
+  size_t recompute_items = 0; // the last timed launch of the search without a table
+  uint64_t recompute_us = 0;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   AutolykosPipelineSelection pipeline_selection;
 #endif
-  std::mutex mutex;
 
   // Background prebuild of the next height's table was tried three ways and measured slower than the synchronous
   // rebuild it replaces on Xe2/GuC (B580, 2026-06): a second queue is timesliced against mining whether paced, flat-out
@@ -71,8 +49,8 @@ struct State {
 
   // Bind launch policy to one device; portable builds use buffers instead of shared USM.
   explicit State(const std::string& dev_str)
-      : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        workgroup(autolykos_workgroup(device)), prehash_workgroup(autolykos_prehash_workgroup(device)) {
+      : MomInOrderState(dev_str), workgroup(autolykos_workgroup(device)),
+        prehash_workgroup(autolykos_prehash_workgroup(device)) {
     if constexpr (!mom_sycl_portable_opencl) {
       if (!mom_has_usm_shared(device)) {
         throw std::string("autolykos2 SYCL device does not support shared allocations");
@@ -81,9 +59,7 @@ struct State {
   }
 
   // Drain accepted kernels before the members release their allocations.
-  ~State() {
-    sycl_cleanup_noexcept("autolykos2 wait", [&] { queue.wait_and_throw(); });
-  }
+  ~State() { drainForCleanup("autolykos2 wait"); }
 
   // Pick the search workgroup per backend; MOM_AUTOLYKOS2_WORKGROUP may override it.
   static unsigned autolykos_workgroup(const sycl::device& dev) {
@@ -191,39 +167,72 @@ struct State {
     portable_results.allocate(count);
   }
 
-  // Grow split-search intermediate storage only after its queued users finish.
-  void ensure_bhashes(const uint32_t intensity) {
-    mom_grow_usm(queue, bhashes, bhashes_cap, intensity, 8U, false, "Can't allocate autolykos2 intermediate buffer");
+  // A zeroed counter of the nonces the next search over a truncated table evaluates. Device memory: a shared counter
+  // the host zeroes and reads every batch migrates twice a batch, and from about 2,000 batches on the CUDA driver
+  // throttled those migrations: on an RTX 5060 Ti one batch in seven took 100 ms instead of 20, 90.2 MH/s instead of
+  // 116.1 at 98.5 % of the rows.
+  uint32_t* evaluated_counter() {
+    if (!evaluated) evaluated = mom_usm_alloc<uint32_t>(queue, 1, false, "Can't allocate autolykos2 hash counter");
+    queue.memset(evaluated.get(), 0, sizeof(uint32_t));
+    return evaluated;
+  }
+  // The count, after the search that evaluated_counter() armed.
+  uint32_t evaluated_count() {
+    uint32_t count = 0;
+    queue.memcpy(&count, evaluated.get(), sizeof(count)).wait_and_throw();
+    return count;
   }
 
-  // Choose precomputed rows only when backend capabilities and the memory reserve permit.
-  bool should_use_table(const bool is_test, const uint32_t n_len) const {
+  // Grow split-search intermediate storage only after its queued users finish.
+  void ensure_bhashes(const uint32_t intensity, const bool truncated) {
+    mom_grow_usm(queue, bhashes, bhashes_cap, intensity, 8U, false, "Can't allocate autolykos2 intermediate buffer");
+    if (truncated) mom_grow_usm(queue, held, held_cap, intensity, 1U, false, "Can't allocate autolykos2 row flags");
+  }
+
+  // The rows to try for N n_len: none when the backend or the job takes no table (nullopt), else the memory plan.
+  std::optional<uint32_t> planned_rows(const bool is_test, const uint32_t n_len) const {
     if constexpr (mom_sycl_portable_opencl) {
       // Some conforming ICDs cap individual buffers at 2 GiB. Recompute rows instead of requiring
-      // the ~6.9-GiB fast table in the no-USM profile.
+      // the multi-GiB fast table in the no-USM profile.
       (void)is_test;
       (void)n_len;
-      return false;
+      return std::nullopt;
     } else {
-      if (is_test || device.is_cpu()) return false;
-      // Diagnostic override: force the precomputed table on or off.
-      if (const std::optional<bool> forced = mom_env_flag("MOM_AUTOLYKOS2_TABLE")) return *forced;
-      if (!mom_has_usm_device(device)) return false;
+      if (is_test || device.is_cpu()) return std::nullopt;
+      // Diagnostic override: plan the whole table whatever the device reports, or no table.
+      if (const std::optional<bool> forced = mom_env_flag("MOM_AUTOLYKOS2_TABLE"))
+        return *forced ? std::optional<uint32_t>(n_len) : std::nullopt;
+      if (!mom_has_usm_device(device)) return std::nullopt;
 
-      // The correct on-the-fly path needs no table. Select it automatically on lower-memory GPUs so
-      // the advertised 3-GiB minimum is real; 8-GiB-class devices retain the full-speed table.
-      const uint64_t table_bytes = static_cast<uint64_t>(n_len) * TABLE_ENTRY_BYTES;
-      const uint64_t global_bytes = device.get_info<sycl::info::device::global_mem_size>();
-      constexpr uint64_t reserve = 512ULL * MiB;
-      if (table_bytes > global_bytes || global_bytes - table_bytes < reserve) return false;
-      return mom_is_hip(device) || sycl_is_level_zero_gpu(device) ||
-             device.get_info<sycl::info::device::max_mem_alloc_size>() >= table_bytes;
+      // Diagnostic: plan the table as if the device had this many MiB, to try small-memory cards on a large one.
+      uint32_t memory_mib = 0;
+      const uint64_t global_bytes = mom_parse_env_u32("MOM_AUTOLYKOS2_MEMORY_MIB", memory_mib)
+                                        ? static_cast<uint64_t>(memory_mib) * MiB
+                                        : device.get_info<sycl::info::device::global_mem_size>();
+      const uint32_t rows = autolykos_table_rows(global_bytes, n_len);
+      const bool one_allocation = mom_is_hip(device) || sycl_is_level_zero_gpu(device) ||
+                                  device.get_info<sycl::info::device::max_mem_alloc_size>() >=
+                                      static_cast<uint64_t>(rows) * TABLE_ENTRY_BYTES;
+      return one_allocation ? rows : 0;
     }
+  }
+
+  // Allocate up to `planned` rows: fewer, down to the truncation floor, when the allocation and then `headroom` bytes
+  // for the dispatch do not both fit. Device memory size does not show what the runtime, the display and other
+  // processes hold. Returns the rows allocated, 0 when not even the floor fits (or `planned` is below it).
+  uint32_t allocate_table(const uint32_t planned, const uint32_t n_len, const uint64_t headroom) {
+    return autolykos_allocate_rows(planned, n_len, [&](const uint32_t rows) {
+      table = mom_usm_try_alloc<uint32_t>(queue, static_cast<uint64_t>(rows) * (TABLE_ENTRY_BYTES / sizeof(uint32_t)),
+                                          false);
+      if (table && mom_usm_try_alloc<uint8_t>(queue, headroom, false)) return true;
+      table.reset();
+      return false;
+    });
   }
 
   // Recompute a sample of the freshly built table with the reference digest and throw on any difference: the fast build
   // kernel folds the constant pad, and a silently wrong table would invalidate every share until the next block.
-  void verify_table(const uint32_t height, const uint32_t n_len) {
+  void verify_table(const uint32_t height, const uint32_t rows) {
     const unsigned mode = autolykos_table_verify_mode();
     if (!mode) return;
 
@@ -232,7 +241,7 @@ struct State {
     *table_mismatches = 0;
 
     const uint32_t stride = mode >= 2 ? 1 : 65521; // prime; ~3.3k of 216M rows in default mode
-    const uint32_t count = (n_len + stride - 1) / stride;
+    const uint32_t count = (rows + stride - 1) / stride;
     const uint32_t* const d_table = table;
     uint32_t* const d_mismatches = table_mismatches;
     const uint32_t local = prehash_workgroup;
@@ -243,7 +252,7 @@ struct State {
         const uint32_t gid = item.get_global_id(0);
         if (gid >= count) return;
         const uint32_t row = gid * stride;
-        if (row >= n_len) return;
+        if (row >= rows) return;
 
         uint8_t digest[32];
         autolykos_prehash_digest_dev(row, height, digest);
@@ -269,43 +278,67 @@ struct State {
     }
   }
 
-  // Rebuild and verify the height-specific table before publishing its reuse key.
-  void ensure_table(const uint32_t height, const uint32_t n_len, const bool is_test, const bool should_log) {
-    if (!should_use_table(is_test, n_len)) {
-      if (table) {
-        queue.wait_and_throw();
-        table.reset();
-      }
-      table_height = UINT32_MAX;
-      table_n = 0;
-      table_cap_n = 0;
-      return;
+  // Drop the table once its queued users finish.
+  void release_table() {
+    if (table) {
+      queue.wait_and_throw();
+      table.reset();
     }
+    table_height = UINT32_MAX;
+    table_n = 0;
+    table_rows = 0;
+  }
 
-    if (table && table_height == height && table_n == n_len) return;
-    if (!mom_has_usm_device(device)) {
-      throw std::string("autolykos2 SYCL GPU device does not support device allocations");
+  // Plan and allocate a table once per N, and again on later heights while a planned table did not fit; then rebuild
+  // and verify it per height before publishing its reuse key.
+  void ensure_table(const uint32_t height, const uint32_t n_len, const bool is_test, const bool should_log,
+                    const uint64_t headroom) {
+    const std::optional<uint32_t> planned = planned_rows(is_test, n_len);
+    if (!planned) return release_table();
+    const bool new_n = table_n != n_len;
+    if (new_n || (table_failures && autolykos_table_retry_due(table_failures, table_failed_height, height))) {
+      release_table();
+      table_n = n_len;
+      if (new_n) table_failures = 0;
+      uint32_t first = *planned;
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+      // CUDA reports free memory: an RTX 5060 Ti with 7,699 MiB left free by another process failed 10 trials, each
+      // printing an allocation error, before it kept 96.1 % of the rows.
+      if (mom_is_cuda(device))
+        first = autolykos_first_trial_rows(first, n_len, mom::nvidia::free_memory(device), headroom);
+#endif
+      table_rows = first ? allocate_table(first, n_len, headroom) : 0;
+      // Only a planned table that did not fit is retried: a plan of none follows from the device's properties.
+      const bool failed = !table_rows && *planned;
+      table_failures = failed ? table_failures + 1 : 0;
+      table_failed_height = height;
+      const double held = static_cast<double>(table_rows) / n_len;
+      if (!table_rows) {
+        if (table_failures <= 1)
+          std::fprintf(stderr,
+                       "Autolykos2: the %llu MiB table for N %u does not fit device memory; mining on recomputed rows "
+                       "at a small fraction of the table rate\n",
+                       static_cast<unsigned long long>(static_cast<uint64_t>(n_len) * TABLE_ENTRY_BYTES / MiB), n_len);
+      } else if (table_rows < n_len) {
+        std::fprintf(stderr,
+                     "Autolykos2: device memory holds %u of the %u table rows (%.1f%%); only the %.1f%% of nonces "
+                     "whose 33 rows it holds are evaluated\n",
+                     table_rows, n_len, 100.0 * held, 100.0 * std::pow(held, 33.0));
+      }
     }
+    if (!table_rows || table_height == height) return;
 
     const uint64_t start_ms = mom_now_ms();
     table_height = UINT32_MAX;
-    if (!table || table_cap_n != n_len) {
-      queue.wait_and_throw();
-      table.reset();
-      table_cap_n = 0;
-      table = mom_usm_alloc<uint32_t>(queue, static_cast<uint64_t>(n_len) * (TABLE_ENTRY_BYTES / sizeof(uint32_t)),
-                                      false, "Can't allocate autolykos2 table");
-      table_cap_n = n_len;
-    }
-
     uint32_t* const d_table = table;
     sycl::queue& q = queue;
     const uint32_t local = prehash_workgroup;
+    const uint32_t rows = table_rows;
 
     const uint32_t chunk_rows = autolykos_table_chunk_rows();
     sycl::event build_event;
-    for (uint32_t start_row = 0; start_row < n_len;) {
-      const uint32_t current_rows = chunk_rows ? std::min(chunk_rows, n_len - start_row) : n_len;
+    for (uint32_t start_row = 0; start_row < rows;) {
+      const uint32_t current_rows = chunk_rows ? std::min(chunk_rows, rows - start_row) : rows;
       const uint32_t chunk_start = start_row;
       build_event = q.submit([&](sycl::handler& h) {
         h.parallel_for(sycl::nd_range<1>(sycl::range<1>(mom_round_up_size(current_rows, local)), sycl::range<1>(local)),
@@ -319,10 +352,9 @@ struct State {
       start_row += current_rows;
     }
     sycl_wait_and_throw(build_event, device);
-    verify_table(height, n_len);
+    verify_table(height, rows);
 
     table_height = height;
-    table_n = n_len;
     // MOM_LOOP_STATS (host phase diagnostics) also logs every table build.
     if (should_log || mom_env_flag("MOM_LOOP_STATS").value_or(false)) {
       char elapsed[32];

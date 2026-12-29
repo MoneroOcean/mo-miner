@@ -1,17 +1,8 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
 
-#include <sycl/sycl.hpp>
+#include "../lib-internal.h"
 
-#include <algorithm>
 #include <cmath>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
-#include <memory>
-#include <mutex>
-#include <vector>
 
 #if !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(__NVPTX__) && !defined(__AMDGCN__) && \
     !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL) &&                                     \
@@ -29,10 +20,14 @@
 
 #include "../amd-features.h"
 #include "../blake2b.h"
-#include "../lib-internal.h"
 #include "../nvidia-features.h"
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#include "../nvidia-matrix.h"
+#endif
 #include "../pow-hits.h"
 #include "../pow-target.h"
+
+#include "../../native/job-boundary.h"
 
 namespace mom_autolykos2 {
 
@@ -48,15 +43,11 @@ template <bool Nontemporal> AUTOLYKOS_DEVICE_INLINE uint32_t autolykos_row_load(
 #endif
   return *limb;
 }
-// Apply the consensus growth schedule; each step truncates before the 5% increase.
-inline uint32_t calc_n(const uint32_t height) {
-  if (height < INCREASE_START) return INIT_N_LEN;
-  if (height >= INCREASE_END) return MAX_N_LEN;
-
-  uint32_t n = INIT_N_LEN;
-  const uint32_t iters = (height - INCREASE_START) / INCREASE_PERIOD + 1;
-  for (uint32_t i = 0; i < iters; ++i) n = n / 100U * 105U;
-  return n;
+// Add to a device counter: the nonces a search over a truncated table evaluated.
+AUTOLYKOS_DEVICE_INLINE void autolykos_count(uint32_t* const counter, const uint32_t n) {
+  sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
+                   sycl::access::address_space::global_space>(*counter)
+      .fetch_add(n);
 }
 
 #include "state.inc"
@@ -84,21 +75,25 @@ struct QueueUsmFree {
 
 using namespace mom_autolykos2;
 
-// Validate the job and dispatch search against height-dependent table or recomputed rows.
+// Validate the job and dispatch search against height-dependent table or recomputed rows. `hashes` receives the
+// nonces evaluated: the batch, or the share of it whose rows a truncated table holds.
 int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input, const unsigned input_size,
                uint8_t* const output, uint64_t* const pnonce, const uint8_t* const target, const unsigned intensity,
-               const bool is_test, const bool is_benchmark, const std::string& dev_str) {
-  if (!input || !output || !pnonce || !target || input_size < 40 || !intensity)
-    throw std::string("Autolykos2 requires input, output, nonce, target, a header of at least 40 "
+               const bool is_test, const bool is_benchmark, const std::string& dev_str, uint64_t* const hashes) {
+  if (!input || !output || !pnonce || !target || !hashes || input_size < 40 || !intensity)
+    throw std::string("Autolykos2 requires input, output, nonce, target, hash count, a header of at least 40 "
                       "bytes, and nonzero intensity");
+  *hashes = intensity;
 
   State& state = persistentDeviceState<State>(dev_str);
   std::lock_guard<std::mutex> state_lock(state.mutex);
   state.ensure_result();
-  const uint32_t n_len = calc_n(height);
+  const uint32_t n_len = autolykos2_n(height);
   const uint64_t n_len_M = modM(n_len); // Lemire magic for the hot `idx % n_len` (see mod_u32)
   const uint64_t n_len_divM = divM64(n_len);
-  state.ensure_table(height, n_len, is_test, !is_benchmark);
+  const uint64_t headroom =
+      autolykos_table_headroom(intensity, !state.fused && !state.nonce_fused, state.bhashes_cap, state.held_cap);
+  state.ensure_table(height, n_len, is_test, !is_benchmark, headroom);
 
   AutolykosJobData job{};
   std::memcpy(job.message, input, HASH_LEN);
@@ -119,6 +114,9 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
 
   sycl::queue& q = state.queue;
   const uint32_t* const __restrict__ d_table = state.table;
+  // A truncated table holds rows 0 .. rows - 1: the table searches evaluate only the nonces whose rows it holds.
+  const uint32_t rows = state.table_rows;
+  const bool truncated = d_table && rows < n_len;
   const uint32_t local_size = state.workgroup;
   // Diagnostic: log split-search stage timings (this also pins the CUDA pipeline choice).
   const bool profile = mom_env_flag("MOM_AUTOLYKOS2_PROFILE").value_or(false);
@@ -131,32 +129,23 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
   const std::optional<bool> split_override = mom_env_flag("MOM_AUTOLYKOS2_SPLIT");
   bool split_table = split_override.value_or(true);
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  const bool auto_pipeline = AutolykosPipelineSelection::eligible(mom_is_cuda(state.device), d_table != nullptr,
-                                                                  is_test, split_override.has_value(), profile);
+  const bool auto_pipeline = AutolykosPipelineSelection::eligible(
+      mom_is_cuda(state.device), d_table != nullptr && !truncated, is_test, split_override.has_value(), profile);
   split_table = state.pipeline_selection.select(n_len, effective_intensity, local_size, auto_pipeline, split_table);
   const uint64_t pipeline_started = auto_pipeline && state.pipeline_selection.phase < 6 ? mom_now_us() : 0;
 #endif
-  if (d_table && !is_test && split_table) {
-    const bool subgroup_coop =
-        (mom_is_hip(state.device) || mom_is_cuda(state.device)) && State::autolykos_subgroup_coop();
-    const bool fused = subgroup_coop && state.fused_search;
-    // Battlemage, per-nonce search: each work-item hashes its own index words and then gathers its 32 rows, so the
-    // hashing overlaps the random row reads instead of running as a separate arithmetic-only kernel. Arc B580:
-    // 39.89 -> 40.60 MH/s, 33 reads per nonce at 98.5% of the card's measured random-read rate (1.340 of 1.360 G
-    // rows/s); the default register file then beats the 256-entry one (40.60 against 40.56). Intel builds only, so
-    // the other vendors' kernels stay as they were.
-#if defined(MOM_AUTOLYKOS2_INTEL_LARGE_GRF)
-    const bool nonce_fused = !subgroup_coop && state.fused_search;
-#else
-    constexpr bool nonce_fused = false;
-#endif
+  if (d_table && !is_test && (split_table || truncated)) {
+    const bool subgroup_coop = state.subgroup_coop, fused = state.fused, nonce_fused = state.nonce_fused;
     const uint32_t verify_count =
-        subgroup_coop && State::autolykos_subgroup_coop_verify() && !state.subgroup_coop_verified
+        subgroup_coop && !truncated && State::autolykos_subgroup_coop_verify() && !state.subgroup_coop_verified
             ? std::min<uint32_t>(effective_intensity, 256U)
             : 0U;
+    uint32_t* const d_evaluated = truncated ? state.evaluated_counter() : nullptr;
     // The fused kernel keeps the index words in registers; only its optional verification pass stores them.
-    if ((!fused && !nonce_fused) || verify_count) state.ensure_bhashes(effective_intensity);
+    if ((!fused && !nonce_fused) || verify_count) state.ensure_bhashes(effective_intensity, truncated);
     uint32_t* const d_bhashes = state.bhashes;
+    // The index pass flags the nonces whose rows a truncated table holds; the fused searches check their own.
+    uint8_t* const d_held = truncated && !fused && !nonce_fused ? state.held.get() : nullptr;
 
     // The message bytes as the little-endian words autolykos_index_words_dev hashes.
     uint64_t message_words[4];
@@ -172,10 +161,12 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
           if (gid >= effective_intensity) return;
 
           uint32_t words[8];
-          autolykos_index_words_dev(message_words, start_nonce + gid, d_table, n_len, n_len_divM, words);
+          const bool first_held =
+              autolykos_index_words_dev(message_words, start_nonce + gid, d_table, rows, n_len, n_len_divM, words);
           uint32_t* const out = d_bhashes + static_cast<uint64_t>(gid) * 8U;
 #pragma unroll
           for (unsigned i = 0; i < 8; ++i) out[i] = words[i];
+          if (d_held) d_held[gid] = first_held && autolykos_rows_held_dev(words, rows, n_len, n_len_M);
         });
       });
 
@@ -202,26 +193,44 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
         const auto sg = item.get_sub_group();
         const uint32_t lane = static_cast<uint32_t>(sg.get_local_linear_id());
         const uint32_t team_lane = lane & 7U, team_base = lane - team_lane;
-        const auto swap32 = [](const uint32_t v) {
-          return (v >> 24) | ((v >> 8) & 0x0000FF00U) | ((v << 8) & 0x00FF0000U) | (v << 24);
-        };
 
-        // Lanes past the batch end hash a real nonce too, so every team gathers valid rows; they report nothing.
+        // Lanes past the batch end hash a real nonce too, so every team gathers valid rows; they report nothing. Over a
+        // truncated table a nonce is a candidate only if the table holds all 33 of its rows.
         uint32_t words[8];
-        autolykos_index_words_dev(message_words, start_nonce + gid, d_table, n_len, n_len_divM, words);
+        bool candidate =
+            autolykos_index_words_dev(message_words, start_nonce + gid, d_table, rows, n_len, n_len_divM, words);
+        if (truncated) candidate = candidate && autolykos_rows_held_dev(words, rows, n_len, n_len_M);
 
+        // Over a whole table team t gathers its own lanes' nonces, owner j in step j. Over a truncated one the teams
+        // share the sub-group's candidates in lane order, so a sub-group takes ceil(candidates / teams) steps instead
+        // of eight: a step costs about the same whether its loads run or not (RTX 5060 Ti, 98.5 % of the rows: the
+        // eight-step loop evaluated 60.6 % of the nonces at 1.25 times the scan rate, 76 % of the full-table rate).
+        const uint32_t teams = static_cast<uint32_t>(sg.get_local_linear_range()) / 8U, team = lane / 8U;
+        uint64_t held = 0;
+        uint32_t steps = 8, held_count = 0, slot = 0;
+        if (truncated) {
+          held = sycl::reduce_over_group(sg, candidate ? uint64_t{1} << lane : uint64_t{0}, sycl::bit_or<uint64_t>());
+          held_count = static_cast<uint32_t>(__builtin_popcountll(held));
+          slot = static_cast<uint32_t>(__builtin_popcountll(held & ((uint64_t{1} << lane) - 1U)));
+          steps = (held_count + teams - 1U) / teams;
+        }
         uint32_t sum[8] = {};
-        for (uint32_t owner = 0; owner < 8; ++owner) {
+        for (uint32_t owner = 0; owner < steps; ++owner) {
+          // A truncated table's last step leaves the teams past the last candidate without loads.
+          const uint32_t team_slot = owner * teams + team;
+          const bool take = !truncated || team_slot < held_count;
+          const uint32_t source = !truncated ? team_base + owner : take ? autolykos_nth_lane(held, team_slot) : lane;
           uint32_t owner_words[8];
 #pragma unroll
-          for (unsigned i = 0; i < 8; ++i) owner_words[i] = mom_select_from_group(sg, words[i], team_base + owner);
+          for (unsigned i = 0; i < 8; ++i) owner_words[i] = mom_select_from_group(sg, words[i], source);
           uint64_t partial[4] = {};
 #pragma unroll
           for (unsigned k = 0; k < K_LEN; ++k) {
             const unsigned wi = k >> 2;
             const uint32_t idx =
                 autolykos_index_from_words_dev(owner_words[wi], owner_words[(wi + 1U) & 7U], k & 3U, n_len, n_len_M);
-            partial[k & 3U] += autolykos_row_load<Nontemporal>(d_table + static_cast<uint64_t>(idx) * 8U + team_lane);
+            if (take)
+              partial[k & 3U] += autolykos_row_load<Nontemporal>(d_table + static_cast<uint64_t>(idx) * 8U + team_lane);
           }
           const uint64_t column = (partial[0] + partial[1]) + (partial[2] + partial[3]);
 
@@ -236,13 +245,21 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
             }
             carry = mom_select_from_group(sg, carry, team_base + 7U - step);
           }
+          // The owner takes its sum from the team that gathered it.
+          const bool owned = truncated ? candidate && slot / teams == owner : team_lane == owner;
+          const uint32_t from = truncated ? slot % teams * 8U : team_base;
 #pragma unroll
           for (unsigned i = 0; i < 8; ++i) {
-            const uint32_t value = mom_select_from_group(sg, output_limb, team_base + i);
-            if (team_lane == owner) sum[i] = value;
+            const uint32_t value = mom_select_from_group(sg, output_limb, from + i);
+            if (owned) sum[i] = value;
           }
         }
-        if (gid >= effective_intensity) return;
+        if (truncated) {
+          const uint32_t evaluated = sycl::reduce_over_group(
+              sg, candidate && gid < effective_intensity ? 1U : 0U, sycl::plus<uint32_t>());
+          if (lane == 0 && evaluated) autolykos_count(d_evaluated, evaluated);
+        }
+        if (gid >= effective_intensity || !candidate) return;
         if (gid < verify_count) {
 #pragma unroll
           for (unsigned i = 0; i < 8; ++i) {
@@ -256,7 +273,7 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
 #pragma unroll
         for (unsigned i = 0; i < 4; ++i)
           final_message[i] =
-              static_cast<uint64_t>(swap32(sum[2 * i])) | (static_cast<uint64_t>(swap32(sum[2 * i + 1])) << 32);
+              static_cast<uint64_t>(autolykos_swap32_dev(sum[2 * i])) | (static_cast<uint64_t>(autolykos_swap32_dev(sum[2 * i + 1])) << 32);
 #pragma unroll
         for (unsigned i = 4; i < 16; ++i) final_message[i] = 0;
         blake2b256_init_dev(final_state);
@@ -297,7 +314,7 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
                        [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
           const uint32_t thread = item.get_global_id(0);
           const uint32_t gid = thread >> 3;
-          const bool active = gid < effective_intensity;
+          const bool active = gid < effective_intensity && (!d_held || d_held[gid]);
           const auto sg = item.get_sub_group();
           const uint32_t lane = static_cast<uint32_t>(sg.get_local_linear_id());
           const uint32_t team_lane = lane & 7U, team_base = lane - team_lane;
@@ -338,6 +355,11 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
             const uint32_t value = mom_select_from_group(sg, output_limb, team_base + i);
             if (team_lane == 0) sum[i] = value;
           }
+          if (truncated) {
+            const uint32_t evaluated =
+                sycl::reduce_over_group(sg, active && team_lane == 0 ? 1U : 0U, sycl::plus<uint32_t>());
+            if (lane == 0 && evaluated) autolykos_count(d_evaluated, evaluated);
+          }
           if (!active || team_lane != 0) return;
           if (gid < verify_count) {
 #pragma unroll
@@ -362,7 +384,9 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
 
           uint32_t words[9];
           if constexpr (Fused) {
-            autolykos_index_words_dev(message_words, start_nonce + gid, d_table, n_len, n_len_divM, words);
+            if (!autolykos_index_words_dev(message_words, start_nonce + gid, d_table, rows, n_len, n_len_divM, words))
+              return;
+            if (truncated && !autolykos_rows_held_dev(words, rows, n_len, n_len_M)) return;
           } else {
             const uint32_t* const hash_words = d_bhashes + static_cast<uint64_t>(gid) * 8U;
 #pragma unroll
@@ -379,6 +403,8 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
           for (unsigned i = 0; i < 8; ++i) words[i] = hash_words[i];
 #endif
           words[8] = words[0];
+          if (d_held && !d_held[gid]) return;
+          if (truncated) autolykos_count(d_evaluated, 1U);
 
           uint32_t sum[8] = {};
           // Unroll the K_LEN table-row reads so the independent random loads issue
@@ -415,10 +441,14 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
           return h.parallel_for<AutolykosSearchLargeGrfKernel>(
               range, sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>},
               [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT { search.template operator()<false>(item); });
+        // The per-nonce search runs on 16-wide sub-groups. Left to choose, the driver's compiler took SIMD32 for the
+        // release frontend's code once the truncated-table checks came in, and spilled 11,200 bytes: Arc B580 47.61
+        // MH/s, against 53.59 for 0.9.9's SIMD16 kernel. At SIMD16 this one spills nothing.
         if (nonce_fused)
           return h.parallel_for<AutolykosFusedSearchKernel>(
-              range,
-              [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT { search.template operator()<true>(item); });
+              range, [=](sycl::nd_item<1> item) MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT {
+                search.template operator()<true>(item);
+              });
         h.parallel_for<AutolykosSearchKernel>(range, [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
           search.template operator()<false>(item);
         });
@@ -500,29 +530,28 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
       state.subgroup_coop_verified = true;
       std::fprintf(stderr, "Autolykos2 subgroup sums verified for %u nonces\n", verify_count);
     }
+    const uint64_t evaluated = truncated ? state.evaluated_count() : effective_intensity;
     if (profile) {
       const uint64_t profile_t2 = mom_now_us();
       std::fprintf(stderr,
                    "AUTOLYKOS2_PROFILE split%s intensity=%u local=%u index=%.3fms search=%.3fms "
-                   "total=%.3fms\n",
+                   "total=%.3fms rows=%u evaluated=%llu\n",
                    fused && state.nontemporal_rows ? "-fused-nontemporal"
                    : fused || nonce_fused           ? "-fused"
                    : subgroup_coop      ? "-subgroup-coop"
                                         : "",
                    effective_intensity, local_size, static_cast<double>(profile_t1 - profile_t0) / 1000.0,
                    static_cast<double>(profile_t2 - profile_t1) / 1000.0,
-                   static_cast<double>(profile_t2 - profile_t0) / 1000.0);
+                   static_cast<double>(profile_t2 - profile_t0) / 1000.0, rows,
+                   static_cast<unsigned long long>(evaluated));
     }
 
-    if constexpr (mom_sycl_portable_opencl) {
-      throw std::string("Autolykos2 portable OpenCL table path is unavailable");
-    } else {
-      const int found = mom_take_pow_hits(*state.result, output, pnonce);
+    if (truncated) *hashes = evaluated;
+    const int found = mom_take_pow_hits(*state.result, output, pnonce);
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-      if (pipeline_started) state.pipeline_selection.observe(static_cast<double>(mom_now_us() - pipeline_started));
+    if (pipeline_started) state.pipeline_selection.observe(static_cast<double>(mom_now_us() - pipeline_started));
 #endif
-      return found;
-    }
+    return found;
   }
 #endif
 
@@ -570,86 +599,116 @@ int autolykos2(const unsigned, const uint32_t height, const uint8_t* const input
     });
   });
 #else
-  search_event = q.submit([&](sycl::handler& h) {
-    sycl::local_accessor<uint32_t, 1> shared_index(sycl::range<1>(64), h);
-    sycl::local_accessor<uint32_t, 1> shared_data(sycl::range<1>(512), h);
-    h.parallel_for(sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)),
-                   [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-      const uint32_t gid = item.get_global_id(0);
-      const uint32_t local_id = item.get_local_id(0);
-      const bool active = gid < effective_intensity;
+  // The same nonces in consecutive launches on the in-order queue; with a table one launch is short anyway. Without one
+  // the first launch of each batch is timed and plans the rest (blake2b.inc).
+  size_t launch_items = d_table ? global_size
+                                : autolykos_recompute_launch_items(global_size, state.compute_units, local_size,
+                                                                   state.recompute_items, state.recompute_us);
+  double max_launch_ms = 0;
+  size_t launches = 0;
+  for (size_t first = 0, items = 0; first < global_size; first += items, ++launches) {
+    items = std::min(launch_items, global_size - first);
+    const uint32_t base = static_cast<uint32_t>(first);
+    const bool timed = profile || (!d_table && first == 0);
+    const uint64_t launch_t0 = timed ? mom_now_us() : 0;
+    search_event = q.submit([&](sycl::handler& h) {
+      sycl::local_accessor<uint32_t, 1> shared_index(sycl::range<1>(64), h);
+      sycl::local_accessor<uint32_t, 1> shared_data(sycl::range<1>(512), h);
+      h.parallel_for(sycl::nd_range<1>(sycl::range<1>(items), sycl::range<1>(local_size)),
+                     [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        const uint32_t gid = base + static_cast<uint32_t>(item.get_global_id(0));
+        const uint32_t local_id = item.get_local_id(0);
+        const bool active = gid < effective_intensity;
 
-      const uint64_t nonce = start_nonce + gid;
-      uint32_t indices[K_LEN];
+        const uint64_t nonce = start_nonce + gid;
+        uint32_t indices[K_LEN];
 #pragma unroll
-      for (unsigned i = 0; i < K_LEN; ++i) indices[i] = 0;
+        for (unsigned i = 0; i < K_LEN; ++i) indices[i] = 0;
 
-      if (active) {
-        uint8_t index_hash[32];
-        autolykos_index_hash_dev(job.message, nonce, d_table, height, n_len, n_len_divM, index_hash);
-
-#pragma unroll
-        for (unsigned k = 0; k < K_LEN; ++k) {
-          indices[k] = mod_u32(((static_cast<uint32_t>(index_hash[(k + 0) & 31U]) << 24) |
-                                (static_cast<uint32_t>(index_hash[(k + 1) & 31U]) << 16) |
-                                (static_cast<uint32_t>(index_hash[(k + 2) & 31U]) << 8) |
-                                static_cast<uint32_t>(index_hash[(k + 3) & 31U])),
-                               n_len, n_len_M);
-        }
-      }
-
-      uint32_t sum[8] = {};
-
-      if (d_table && local_size == 64) {
-        const uint32_t thread_id = local_id & 7U;
-        const uint32_t hash_id = local_id >> 3;
-        for (unsigned k = 0; k < K_LEN; ++k) {
-          shared_index[local_id] = indices[k];
-          item.barrier(sycl::access::fence_space::local_space);
+        if (active) {
+          uint8_t index_hash[32];
+          autolykos_index_hash_dev(job.message, nonce, d_table, height, n_len, n_len_divM, index_hash);
 
 #pragma unroll
-          for (unsigned group = 0; group < 8; ++group) {
-            const uint32_t source_lane = hash_id + group * 8U;
-            const uint32_t* const table_item =
-                d_table + static_cast<uint64_t>(shared_index[source_lane]) * (TABLE_ENTRY_BYTES / sizeof(uint32_t));
-            shared_data[(group * 64U) + (hash_id * 8U) + thread_id] = table_item[thread_id];
+          for (unsigned k = 0; k < K_LEN; ++k) {
+            indices[k] = mod_u32(((static_cast<uint32_t>(index_hash[(k + 0) & 31U]) << 24) |
+                                  (static_cast<uint32_t>(index_hash[(k + 1) & 31U]) << 16) |
+                                  (static_cast<uint32_t>(index_hash[(k + 2) & 31U]) << 8) |
+                                  static_cast<uint32_t>(index_hash[(k + 3) & 31U])),
+                                 n_len, n_len_M);
           }
-          item.barrier(sycl::access::fence_space::local_space);
-
-          uint64_t carry = 0;
-          for (int i = 7; i >= 0; --i) {
-            const uint64_t v = static_cast<uint64_t>(sum[i]) + shared_data[local_id * 8U + i] + carry;
-            sum[i] = static_cast<uint32_t>(v);
-            carry = v >> 32;
-          }
-          item.barrier(sycl::access::fence_space::local_space);
         }
-      } else {
+
+        uint32_t sum[8] = {};
+
+        if (d_table && local_size == 64) {
+          const uint32_t thread_id = local_id & 7U;
+          const uint32_t hash_id = local_id >> 3;
+          for (unsigned k = 0; k < K_LEN; ++k) {
+            shared_index[local_id] = indices[k];
+            item.barrier(sycl::access::fence_space::local_space);
+
+#pragma unroll
+            for (unsigned group = 0; group < 8; ++group) {
+              const uint32_t source_lane = hash_id + group * 8U;
+              const uint32_t* const table_item =
+                  d_table + static_cast<uint64_t>(shared_index[source_lane]) * (TABLE_ENTRY_BYTES / sizeof(uint32_t));
+              shared_data[(group * 64U) + (hash_id * 8U) + thread_id] = table_item[thread_id];
+            }
+            item.barrier(sycl::access::fence_space::local_space);
+
+            uint64_t carry = 0;
+            for (int i = 7; i >= 0; --i) {
+              const uint64_t v = static_cast<uint64_t>(sum[i]) + shared_data[local_id * 8U + i] + carry;
+              sum[i] = static_cast<uint32_t>(v);
+              carry = v >> 32;
+            }
+            item.barrier(sycl::access::fence_space::local_space);
+          }
+        } else {
+          if (!active) return;
+          for (unsigned k = 0; k < K_LEN; ++k) {
+            uint32_t limbs[8];
+            table_item_limbs_dev(d_table, indices[k], height, limbs);
+            add_limbs_dev(sum, limbs);
+          }
+        }
+
         if (!active) return;
-        for (unsigned k = 0; k < K_LEN; ++k) {
-          uint32_t limbs[8];
-          table_item_limbs_dev(d_table, indices[k], height, limbs);
-          add_limbs_dev(sum, limbs);
-        }
-      }
 
-      if (!active) return;
-
-      uint8_t final_input[32];
+        uint8_t final_input[32];
 #pragma unroll
-      for (unsigned i = 0; i < 8; ++i) store32_be_dev(final_input + i * 4, sum[i]);
+        for (unsigned i = 0; i < 8; ++i) store32_be_dev(final_input + i * 4, sum[i]);
 
-      uint8_t final_hash[32];
-      blake2b256_oneblock_dev(final_input, sizeof(final_input), final_hash);
-      if (is_test || mom_meets_target_be(final_hash, job.target)) { mom_store_pow_hit(d_result, nonce, final_hash); }
+        uint8_t final_hash[32];
+        blake2b256_oneblock_dev(final_input, sizeof(final_input), final_hash);
+        if (is_test || mom_meets_target_be(final_hash, job.target)) { mom_store_pow_hit(d_result, nonce, final_hash); }
+      });
     });
-  });
+    if (timed) {
+      sycl_wait_and_throw(search_event, state.device);
+      const uint64_t launch_us = mom_now_us() - launch_t0;
+      max_launch_ms = std::max(max_launch_ms, static_cast<double>(launch_us) / 1000.0);
+      if (!d_table && first == 0) {
+        state.recompute_items = items;
+        state.recompute_us = launch_us;
+        launch_items = autolykos_recompute_launch_items(global_size, state.compute_units, local_size, items, launch_us);
+      }
+    }
+  }
 #endif
   sycl_wait_and_throw(search_event, state.device);
   if (profile) {
     const uint64_t profile_t1 = mom_now_us();
-    std::fprintf(stderr, "AUTOLYKOS2_PROFILE single intensity=%u local=%u total=%.3fms table=%u\n", effective_intensity,
-                 local_size, static_cast<double>(profile_t1 - profile_t0) / 1000.0, d_table ? 1U : 0U);
+#if defined(MOM_SYCL_PORTABLE_OPENCL)
+    const size_t launches = 1;
+    const double max_launch_ms = static_cast<double>(profile_t1 - profile_t0) / 1000.0;
+#endif
+    std::fprintf(stderr,
+                 "AUTOLYKOS2_PROFILE single intensity=%u local=%u total=%.3fms launches=%zu max_launch=%.3fms "
+                 "table=%u\n",
+                 effective_intensity, local_size, static_cast<double>(profile_t1 - profile_t0) / 1000.0, launches,
+                 max_launch_ms, d_table ? 1U : 0U);
   }
 
 #if defined(MOM_SYCL_PORTABLE_OPENCL)
