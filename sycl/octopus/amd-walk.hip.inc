@@ -559,7 +559,7 @@ __device__ __forceinline__ void toom_plane4(int* limbs) {
 extern "C" __global__ __launch_bounds__(512) __attribute__((amdgpu_waves_per_eu(8))) OCTOPUS_WALK_VGPRS
 void octopus_walk(
     const unsigned char* header, const uint4* dag, const signed char* B, int* products, u64 start, u32 count,
-    const unsigned char* target, Hits* hits, u32 is_test
+    const unsigned char* target, Hits* hits, u32 flags, u64 next_first
 #if OCTOPUS_DOT4
     // The same buffer as products: restrict lets the compiler read A with scalar loads (s_dcache_inv below keeps
     // them coherent with make_a's vector stores).
@@ -609,37 +609,42 @@ void octopus_walk(
 #endif
   g.lane = lane;
 
-  // Prologue: products of this workgroup's first batch.
-  make_a(limbs, key, first_nonce + (u64)(blockIdx.x * ROWS + wave) * 32 + lane, wave, lane);
-  __syncthreads();
+  // Prologue: products of this workgroup's first batch (skipped when flags & 2 adopts Buffer 0 carried by the prior launch).
+  if (!(flags & 2u)) {
+    make_a(limbs, key, first_nonce + (u64)(blockIdx.x * ROWS + wave) * 32 + lane, wave, lane);
+    __syncthreads();
 #if OCTOPUS_DOT4
-  // The scalar cache does not see vector stores: drop A lines read before make_a rewrote them.
-  __builtin_amdgcn_s_dcache_inv();
+    // The scalar cache does not see vector stores: drop A lines read before make_a rewrote them.
+    __builtin_amdgcn_s_dcache_inv();
 #endif
-  g.reset();
+    g.reset();
 #pragma unroll 1
-  for (u32 slot = 0; slot < PLANES; ++slot) {
+    for (u32 slot = 0; slot < PLANES; ++slot) {
 #if OCTOPUS_DOT4
 #pragma unroll 1
 #else
 #pragma unroll 4
 #endif
-    for (u32 kk = 0; kk < 64; ++kk) {
-      g.fetch(slot * 64 + kk);
-      g.mma(slot, kk);
-    }
-    g.fold_plane(slot);
+      for (u32 kk = 0; kk < 64; ++kk) {
+        g.fetch(slot * 64 + kk);
+        g.mma(slot, kk);
+      }
+      g.fold_plane(slot);
 #if OCTOPUS_TOOM && !OCTOPUS_DOT4
-    if (slot == 0) toom_plane4(limbs);
+      if (slot == 0) toom_plane4(limbs);
 #endif
+    }
+    g.store(products_wg, wave);
+    __syncthreads();
   }
-  g.store(products_wg, wave);
-  __syncthreads();
 
+  const bool is_test = (flags & 1u) != 0u;
 #pragma unroll 1
   for (u32 iteration = 0; iteration < mine; ++iteration) {
     const u32 batch = blockIdx.x + iteration * gridDim.x;
-    const bool next = iteration + 1 < mine;
+    const bool in_call = iteration + 1 < mine;
+    const bool carry = !in_call && (flags & 4u);
+    const bool next = in_call || carry;
     const u64 nonce = first_nonce + (u64)(batch * ROWS + wave) * 32 + lane;
     const int* const c = products_wg + (iteration & 1) * (ROWS * N);
     int* const c_next = products_wg + ((iteration + 1) & 1) * (ROWS * N);
@@ -676,7 +681,11 @@ void octopus_walk(
         seed[2 * i + 1] = (u32)(st[i] >> 32);
       }
     }
-    if (next) make_a(limbs, key, first_nonce + (u64)((batch + gridDim.x) * ROWS + wave) * 32 + lane, wave, lane);
+    if (next) {
+      const u64 next_nonce = in_call ? first_nonce + (u64)((batch + gridDim.x) * ROWS + wave) * 32 + lane
+                                     : next_first + (u64)(blockIdx.x * ROWS + wave) * 32 + lane;
+      make_a(limbs, key, next_nonce, wave, lane);
+    }
     __syncthreads();
 #if OCTOPUS_DOT4
     __builtin_amdgcn_s_dcache_inv();
@@ -733,7 +742,10 @@ void octopus_walk(
       }
     }
     // After the walk: inside it, the compiler would hoist the 32 store addresses out of the hash loop.
-    if (next) g.store(c_next, wave);
+    // On the final iteration when carrying into Buffer 0 (workgroup-uniform), finish reading `c` across all waves
+    // before `g.store` scatters into Buffer 0 (which aliases `c` whenever `mine` is odd).
+    if (carry) __syncthreads();
+    if (next) g.store(carry ? products_wg : c_next, wave);
 
     {
       u64 st[25];
@@ -805,7 +817,7 @@ __device__ __forceinline__ u32 team_compress(u32 v) {
 extern "C" __global__ __launch_bounds__(512) __attribute__((amdgpu_waves_per_eu(8)))
 void octopus_walk(
     const unsigned char* header, const uint4* dag, const signed char* B, int* products, u64 start, u32 count,
-    const unsigned char* target, Hits* hits, u32 is_test,
+    const unsigned char* target, Hits* hits, u32 flags, u64 /*next_first*/,
     const int* __restrict__ a_in) {  // the same buffer as products, read as scalars (s_dcache_inv below)
   __shared__ int lds[2][TURN * 32];  // [turn parity][wave][point][(2 row + column) ^ point]
   const u32 lane = threadIdx.x & 31, wave = threadIdx.x >> 5, team_lane = lane & 15;
@@ -920,7 +932,7 @@ void octopus_walk(
 #pragma unroll
       for (u32 j = 0; j < 8; ++j) out[i * 8 + j] = (unsigned char)(st[i] >> (8 * j));
     bool hit;
-    if (is_test) {
+    if (flags & 1u) {
       hit = nonce == start;
     } else {
       hit = true;

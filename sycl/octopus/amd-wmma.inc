@@ -34,7 +34,7 @@ struct OctopusAmdWmma {
     // the other gfx11 parts would compile it to 128 VGPRs and spill, and keep the three-kernel pipeline.
     const std::string_view base = mom::amd::base_architecture(properties.gcnArchName);
     walk_gfx11 = kind == 3 && mom::amd::has_gfx11_large_vgpr_file(base);
-    walk_toom = walk_gfx11 && (base == "gfx1100" || base == "gfx1101");
+    walk_toom = walk_wmma || (walk_gfx11 && (base == "gfx1100" || base == "gfx1101"));
     arch = properties.gcnArchName;
     // multiProcessorCount counts WGPs on gfx11/gfx12 (two compute units each); the walk runs one workgroup per
     // compute unit. Both fit a WGP at once (2 x 48 KiB LDS, gfx11 2 x 64 KiB; 8 waves per SIMD at 192 VGPRs) although
@@ -263,10 +263,11 @@ extern "C" __global__ OCTOPUS_BOUNDS void octopus_wmma(const signed char* A, con
   // Each workgroup walks its batches of 512 nonces while it evaluates the next batch's polynomials; `c` holds two
   // WalkRows x 1024 product buffers per workgroup.
   bool launch_walk(const uint8_t* header, const uint32_t* dag, const int8_t* b, int32_t* c, uint64_t start,
-                   uint32_t count, const uint8_t* target, void* hits, uint32_t is_test, hipStream_t stream) {
+                   uint32_t count, const uint8_t* target, void* hits, uint32_t flags, uint64_t next_first,
+                   hipStream_t stream) {
     if (hipSetDevice(device) != hipSuccess) return false;
-    // The packed-dot walk also reads its A planes from `c` (a tenth argument); the gfx12 kernel ignores it.
-    void* args[] = {&header, &dag, &b, &c, &start, &count, &target, &hits, &is_test, &c};
+    // The packed-dot walk also reads its A planes from `c` (eleventh argument); the gfx12/gfx11 kernels ignore it.
+    void* args[] = {&header, &dag, &b, &c, &start, &count, &target, &hits, &flags, &next_first, &c};
     return hipModuleLaunchKernel(walk, units, 1, 1, WalkThreads, 1, 1, 0, stream, args, nullptr) == hipSuccess;
   }
 
@@ -293,12 +294,13 @@ static sycl::event octopus_amd_gemm(sycl::queue& queue, OctopusAmdWmma& wmma, co
 }
 
 // Launch the persistent walk + GEMM kernel over the whole nonce range in the caller's stream order.
+// `flags`: bit 0 = is_test, bit 1 = skip_prologue (adopt Buffer 0), bit 2 = prime_next (carry Buffer 0 for next_first).
 static sycl::event octopus_amd_walk(sycl::queue& queue, OctopusAmdWmma& wmma, const uint8_t* header,
                                     const uint32_t* dag, const int8_t* b, int32_t* c, uint64_t start, uint32_t count,
-                                    const uint8_t* target, void* hits, bool is_test) {
+                                    const uint8_t* target, void* hits, uint32_t flags, uint64_t next_first = 0) {
   return queue.AdaptiveCpp_enqueue_custom_operation(
-      [&wmma, header, dag, b, c, start, count, target, hits, is_test](sycl::interop_handle& handle) {
-    if (!wmma.launch_walk(header, dag, b, c, start, count, target, hits, is_test ? 1u : 0u,
+      [&wmma, header, dag, b, c, start, count, target, hits, flags, next_first](sycl::interop_handle& handle) {
+    if (!wmma.launch_walk(header, dag, b, c, start, count, target, hits, flags, next_first,
                           handle.get_native_queue<sycl::backend::hip>()))
       throw std::string("Octopus walk launch failed");
   });

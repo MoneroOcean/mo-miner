@@ -1,29 +1,17 @@
 // Per-device epoch/cache/DAG ownership; callers serialize work through State::mutex.
-inline bool is_prime(const uint64_t value) {
-  if (value < 2 || (value % 2) == 0) return value == 2;
-  for (uint64_t divisor = 3; divisor <= value / divisor; divisor += 2)
-    if (value % divisor == 0) return false;
-  return true;
-}
-
-// Choose the protocol epoch cache size with a prime number of 64-byte nodes.
+// Both item limits are even, so rounding down starts at the preceding odd item.
 inline uint64_t cache_size(const uint32_t epoch) {
-  uint64_t size = (1ULL << 24) + (1ULL << 16) * epoch - 64;
-  while (!is_prime(size / 64)) size -= 128;
-  return size;
+  const uint64_t bytes = (1ULL << 24) + (1ULL << 16) * epoch;
+  return ethash_find_largest_prime(bytes / 64) * 64;
 }
 
-// Choose the protocol epoch DAG size with a prime number of 256-byte pages.
 inline uint64_t dataset_size(const uint32_t epoch) {
-  uint64_t size = (1ULL << 32) + (1ULL << 24) * epoch - 256;
-  while (!is_prime(size / 256)) size -= 512;
-  return size;
+  const uint64_t bytes = (1ULL << 32) + (1ULL << 24) * epoch;
+  return ethash_find_largest_prime(bytes / 256) * 256;
 }
 
-class State {
+class State : public MomInOrderState {
 public:
-  sycl::device device;
-  sycl::queue queue;
   const bool shared_io;
   UsmPtr<uint8_t> header;
   UsmPtr<uint8_t> target;
@@ -34,19 +22,16 @@ public:
 #ifdef MOM_OCTOPUS_HAS_SYCL_NATIVE
   OctopusSyclNativeSearch sycl_native;
 #endif
-  uint32_t epoch = std::numeric_limits<uint32_t>::max(), cache_nodes = 0, dag_nodes = 0;
+  uint32_t epoch = std::numeric_limits<uint32_t>::max(), cache_nodes = 0;
   std::array<uint8_t, HASH_LEN> points_header{};
   std::array<uint8_t, HASH_LEN> target_copy{};
   uint64_t points_version = 0;
   bool points_ready = false, target_ready = false, full_dag = false;
-  bool dag_attempted = false;
-  std::mutex mutex;
+  bool dag_attempted = false; // Both a ready DAG and a light-cache decision are final for this epoch.
 
   // Create the owning in-order queue and bounded work buffers. Shared USM backs CPU I/O and device
   // USM backs discrete-device buffers; a failed allocation frees the earlier ones as it unwinds.
-  explicit State(const std::string& dev)
-      : device(get_dev(dev)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(mom_io_usm_shared(device)) {
+  explicit State(const std::string& dev) : MomInOrderState(dev), shared_io(mom_io_usm_shared(device)) {
     mom_require_io_usm(device, "octopus requires SYCL device and shared USM");
     const char* const failure = "Can't allocate octopus I/O buffers";
     header = mom_usm_alloc<uint8_t>(queue, HASH_LEN, shared_io, failure);
@@ -57,12 +42,10 @@ public:
 
   // Retire native and queued work before the UsmPtr members free the storage it uses.
   ~State() {
-    sycl_cleanup_noexcept("octopus", [&] {
 #ifdef MOM_OCTOPUS_HAS_SYCL_NATIVE
-      sycl_native.release();
+    sycl_native.release();
 #endif
-      queue.wait_and_throw();
-    });
+    drainForCleanup("octopus");
   }
 
   // Refresh header-dependent evaluation points only when the problem hash changes.
@@ -124,7 +107,7 @@ public:
 
   // Build the optional full DAG lazily; failed allocation leaves the light-cache route available.
   void ensure_dag(const bool log) {
-    if (full_dag || dag_attempted) return;
+    if (dag_attempted) return;
     const bool available = wants_full_dag();
     dag_attempted = true;
     if (!available) return;
@@ -151,7 +134,6 @@ public:
       throw;
     }
     dag = std::move(candidate); // Frees the previous DAG first.
-    dag_nodes = nodes;
     full_dag = true;
     if (log)
       std::fprintf(stderr, "Octopus DAG epoch %u built (%.2f s)\n", epoch,
@@ -167,7 +149,6 @@ public:
       cache.reset();
       full_dag = false;
       dag_attempted = false;
-      dag_nodes = 0;
       cache_nodes = 0;
       build_cache(next_epoch);
       epoch = next_epoch;

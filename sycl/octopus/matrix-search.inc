@@ -24,6 +24,9 @@ constexpr unsigned NativeSlots = 3;
 constexpr unsigned NativeSlots = 3;
 #endif
 constexpr unsigned NativeSubgroup = 32, NativeWorkgroup = 128, NativeFinishSubgroup = NativeSubgroup;
+#if defined(OCTOPUS_ESIMD)
+static_assert(NativeGroups * NativeSubgroup == octopus_intel_walk_pass, "the default batch counts these passes");
+#endif
 constexpr unsigned NativeFinishPolynomial = POLYNOMIAL_SIZE * NativeFinishSubgroup / NativeSubgroup;
 constexpr unsigned NativeFinishSubgroups = NativeWorkgroup / NativeFinishSubgroup;
 #if defined(MOM_SYCL_HAS_HIP) || defined(OCTOPUS_ESIMD)
@@ -45,7 +48,7 @@ template <unsigned Width> class OctopusSyclNativeGemmIntel;
 class OctopusSyclNativeFinish;
 class OctopusSyclNativeFinishCoalesced;
 class OctopusSyclNativeFinishPair;
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(OCTOPUS_ESIMD)
 class OctopusSyclNativeGemmDp4a;
 #endif
 
@@ -418,10 +421,10 @@ struct NativeGemmContext {
   // Initialize the selected native GEMM resources; unsupported hardware leaves the portable path available.
   bool ensure(sycl::queue& queue) { return wmma.ensure(queue, NativeM); }
 #elif defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  // coalesced_walk: this worker's second finish kernel, the coalesced walk on DPC++ and its pair form on AdaptiveCpp.
+  // coalesced_walk: the four-lane walk on Turing and DPC++, the pair walk elsewhere on AdaptiveCpp.
   bool checked = false, supported = false, coalesced_walk = false;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  bool dp4a = false;
+  bool dp4a = false, turing = false;
 #endif
 
   // Initialize the selected native GEMM resources; unsupported hardware leaves the portable path available.
@@ -432,7 +435,8 @@ struct NativeGemmContext {
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
       dp4a = mom::nvidia::octopus_dp4a_gemm(sm);
       supported = mom::nvidia::octopus_acpp_native_gemm(sm);
-      const bool walk = mom::nvidia::octopus_pair_walk(sm);
+      turing = sm == 75;
+      const bool walk = turing || mom::nvidia::octopus_pair_walk(sm);
 #else
       supported = mom::nvidia::has_int8_async_matrix(sm);
       const bool walk = mom::nvidia::octopus_coalesced_walk(sm);
@@ -503,7 +507,14 @@ inline void octopus_cuda_store2(int32_t* const destination, const int32_t first,
 inline unsigned octopus_cuda_swizzle(const unsigned offset) { return offset ^ ((offset & 0x380U) >> 3); }
 #endif
 
-#if defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(OCTOPUS_ESIMD)
+#if defined(OCTOPUS_ESIMD) && defined(__linux__) && !defined(_WIN32) && defined(MOM_OCTOPUS_INTEL_LARGE_GRF) && \
+    defined(SYCL_EXT_ONEAPI_DEVICE_ARCHITECTURE)
+#define MOM_OCTOPUS_G10 1
+#endif
+
+#if defined(MOM_OCTOPUS_G10) || \
+    ((defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)) && !defined(MOM_SYCL_HAS_HIP) && \
+     !defined(OCTOPUS_ESIMD))
 // The tensor-core GEMM carries one s32 residue per output from plane to plane in the MMA accumulator: after plane p's
 // dots it multiplies by r_p = w_p / w_(p+1) (mod MOD, centred; w_5 = 1), so the accumulator ends at sum_p w_p dot_p.
 // q = floor(x * s_p / 2^32) with s_p = round(2^32 r_p / MOD) leaves x r_p - q MOD in (-2141, MOD + 2141) for every
@@ -535,10 +546,20 @@ inline int32_t native_carry_select(const unsigned product, const bool scale) {
     selected = product == p ? (scale ? native_carry_scale(p) : native_carry_ratio(p)) : selected;
   return selected;
 }
+
+inline int32_t native_carry_step(const int32_t x, const uint32_t ratio, const int64_t scale) {
+  const uint32_t q = static_cast<uint32_t>((x * scale) >> 32);
+  return static_cast<int32_t>(static_cast<uint32_t>(x) * ratio - q * MOD);
+}
+
+inline int32_t native_carry_normalize(const int32_t x) {
+  constexpr int32_t mod = MOD;
+  return x < 0 ? x + mod : x >= mod ? x - mod : x;
+}
 #endif
 
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-// Load 16 bytes of a DAG page in the pair walk. A page is read once, so on a reflected NVIDIA PTX target it loads with
+// Load 16 bytes of a DAG page in either walk. A page is read once, so on a reflected NVIDIA PTX target it loads with
 // `.cs` (evict-first in L1 and L2; LDG.E.EF on SM 7.0) and does not push the GEMM's A and B planes out of the L2. The
 // JIT's PTX version (6.0 on Volta) has no L1::evict_first. `%{ %}`: SSCP parses inline assembly with host rules. Not
 // volatile: the compiler may issue the independent hashes' loads together.
@@ -748,6 +769,21 @@ struct NativeIntelGemmHalves {
 #endif
 };
 
+#if defined(MOM_OCTOPUS_G10)
+static sycl::event native_gemm_g10(sycl::queue& queue, const int8_t* a, const int8_t* b, NativeProduct* products,
+                                   unsigned rotate_step);
+
+// Only the G10 die uses the larger tile. Missing architecture information retains the halves kernel.
+inline bool octopus_g10(const sycl::device& device) {
+  namespace exp = sycl::ext::oneapi::experimental;
+  try {
+    return device.get_info<exp::info::device::architecture>() == exp::architecture::intel_gpu_acm_g10;
+  } catch (const sycl::exception&) {
+    return false;
+  }
+}
+#endif
+
 // The Arc B580 class on Linux runs a search as one persistent walk (NativeWalkEsimd), whose gain is measured on that
 // die only; MOM_OCTOPUS_INTEL_WALK=0 keeps the three kernels per batch, as Windows does until the walk is measured
 // there.
@@ -781,7 +817,7 @@ static sycl::event native_gemm_intel(sycl::queue& queue, const int8_t* a, const 
 }
 #endif
 
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(OCTOPUS_ESIMD)
 // NVIDIA GPUs below SM 8.0 run the AdaptiveCpp CUDA worker. Turing multiplies the int8 limbs directly. On Volta every
 // signed int8 limb is an exact FP16 value, each limb product is at most 2^14 in magnitude and every partial 1024-term
 // sum at most 2^24, so FP16 WMMA with FP32 accumulation reproduces the int8 GEMM exactly. WMMA GEMM: each 128-item
@@ -841,9 +877,9 @@ static sycl::event native_gemm_wmma(sycl::queue& queue, const int8_t* const a, c
               b_plane + static_cast<size_t>(column_base + copy / k_tiles) * NativeK + column);
         }
       };
-      // Field values in [0, MOD): each plane's exact dot product folds in modulo MOD, so the
-      // weighted sums need no 64-bit accumulators.
-      uint32_t totals[warp_tiles][warp_tiles][8]{};
+      // Integer WMMA can carry directly. Adding a carry to an FP32 dot could exceed 2^24,
+      // so Volta adds it only after conversion to s32 and starts each new dot at zero.
+      int32_t carry[warp_tiles][warp_tiles][8]{};
       uint32_t accumulators[warp_tiles][warp_tiles][8]{}; // s32 or FP32 +0.0 bit patterns
       fetch(0);
 #pragma unroll 1
@@ -876,8 +912,8 @@ static sycl::event native_gemm_wmma(sycl::queue& queue, const int8_t* const a, c
         }
         sycl::group_barrier(item.get_group());
         if ((stage + 1) % plane_stages != 0) continue;
-        const int64_t signed_weight = native_weight(stage / plane_stages) % MOD;
-        const uint64_t weight = static_cast<uint64_t>(signed_weight < 0 ? signed_weight + MOD : signed_weight);
+        const uint32_t ratio = native_carry_select(stage / plane_stages, false);
+        const int64_t scale = native_carry_select(stage / plane_stages, true);
 #pragma unroll
         for (unsigned row = 0; row < warp_tiles; ++row) {
 #pragma unroll
@@ -886,10 +922,10 @@ static sycl::event native_gemm_wmma(sycl::queue& queue, const int8_t* const a, c
             for (unsigned value = 0; value < 8; ++value) {
               uint32_t& bits = accumulators[row][column][value];
               const int32_t dot = s8 ? static_cast<int32_t>(bits) : static_cast<int32_t>(sycl::bit_cast<float>(bits));
-              const int32_t residue = dot % static_cast<int32_t>(MOD);
-              const uint64_t field = static_cast<uint32_t>(residue < 0 ? residue + MOD : residue);
-              totals[row][column][value] = static_cast<uint32_t>((totals[row][column][value] + field * weight) % MOD);
-              bits = 0;
+              int32_t& prior = carry[row][column][value];
+              const int32_t next = native_carry_step(dot + (s8 ? 0 : prior), ratio, scale);
+              if (!s8) prior = next;
+              bits = s8 ? static_cast<uint32_t>(next) : 0u;
             }
           }
         }
@@ -898,10 +934,15 @@ static sycl::event native_gemm_wmma(sycl::queue& queue, const int8_t* const a, c
       for (unsigned row = 0; row < warp_tiles; ++row) {
 #pragma unroll
         for (unsigned column = 0; column < warp_tiles; ++column) {
+#pragma unroll
+          for (unsigned value = 0; value < 8; ++value) {
+            uint32_t& bits = accumulators[row][column][value];
+            bits = native_carry_normalize(s8 ? static_cast<int32_t>(bits) : carry[row][column][value]);
+          }
           mom::nvidia::wmma_store_m16n16k16_f32(products +
                                                     static_cast<size_t>(row_base + (warp_row + row) * tile) * NativeN +
                                                     column_base + (warp_column + column) * tile,
-                                                totals[row][column], NativeN);
+                                                accumulators[row][column], NativeN);
         }
       }
     });
@@ -909,7 +950,7 @@ static sycl::event native_gemm_wmma(sycl::queue& queue, const int8_t* const a, c
 }
 #endif
 
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(OCTOPUS_ESIMD)
 constexpr unsigned NativeDp4aStageK = 64, NativeDp4aStride = NativeDp4aStageK / 4 + 4;
 constexpr unsigned NativeDp4aSharedWords = 2 * NativeBlock * NativeDp4aStride + 4;
 // Resident GEMM groups per SM 6.1 multiprocessor (64K registers, 96 KiB shared memory), which size native_groups().
@@ -930,7 +971,6 @@ static sycl::event native_gemm_dp4a(sycl::queue& queue, const int8_t* const a, c
   constexpr unsigned tile_words = NativeBlock * stride, per_item = NativeBlock * stage_k / 16 / NativeWorkgroup;
   static_assert(NativeBlock == 64 && NativeWorkgroup == 128 && per_item == 2, "16 x 8 items own a 64x64 block");
   static_assert(int64_t{NativeK} * 128 * 128 <= int64_t{1} << 24, "signed int8 limb dots must stay within 2^24");
-  static_assert(int64_t{17} * MOD > int64_t{1} << 24, "the fold's lift must make every dot positive");
   const size_t global = static_cast<size_t>(groups / NativeBlock) * (NativeN / NativeBlock) * NativeWorkgroup;
   return queue.submit([&](sycl::handler& handler) {
     // Four spare words let the tiles start on a 16-byte boundary.
@@ -952,7 +992,7 @@ static sycl::event native_gemm_dp4a(sycl::queue& queue, const int8_t* const a, c
           __builtin_assume_aligned(base + ((16 - (reinterpret_cast<uintptr_t>(base) & 15)) & 15) / 4, 16));
       uint32_t* const b_tile = a_tile + tile_words;
       Words next_a[per_item], next_b[per_item];
-      uint32_t totals[4][8]{}, dots[4][8]{};
+      uint32_t dots[4][8]{};
 #pragma unroll
       for (unsigned c = 0; c < per_item; ++c) {
         const unsigned copy = local + c * NativeWorkgroup;
@@ -1001,17 +1041,13 @@ static sycl::event native_gemm_dp4a(sycl::queue& queue, const int8_t* const a, c
         }
         sycl::group_barrier(item.get_group());
         if ((stage + 1) % plane_stages != 0) continue;
-        const int64_t signed_weight = native_weight(stage / plane_stages) % MOD;
-        const uint64_t weight = static_cast<uint64_t>(signed_weight < 0 ? signed_weight + MOD : signed_weight);
+        const uint32_t ratio = native_carry_select(stage / plane_stages, false);
+        const int64_t scale = native_carry_select(stage / plane_stages, true);
 #pragma unroll
         for (unsigned i = 0; i < 4; ++i) {
 #pragma unroll
           for (unsigned j = 0; j < 8; ++j) {
-            // 17 * MOD > 2^24 lifts the dot above zero; both folds stay inside mod_field's 2 * MOD^2 + MOD range.
-            const uint32_t field = mod_field(
-                static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(dots[i][j])) + int64_t{17} * MOD));
-            totals[i][j] = mod_field(field * weight + totals[i][j]);
-            dots[i][j] = 0;
+            dots[i][j] = native_carry_step(static_cast<int32_t>(dots[i][j]), ratio, scale);
           }
         }
       }
@@ -1020,7 +1056,7 @@ static sycl::event native_gemm_dp4a(sycl::queue& queue, const int8_t* const a, c
 #pragma unroll
         for (unsigned j = 0; j < 8; ++j)
           products[static_cast<size_t>(row_base + ty + 16 * i) * NativeN + column_base + tx + 8 * j] =
-              static_cast<NativeProduct>(totals[i][j]);
+              native_carry_normalize(static_cast<int32_t>(dots[i][j]));
     });
   });
 }
@@ -1036,6 +1072,9 @@ static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context, c
   context.dpas_width = mom::intel_matrix::dpas_width(queue.get_device());
   if (octopus_b_halves(queue.get_device())) {
     static const unsigned rotate_step = mom_env_flag("MOM_OCTOPUS_ROTATE_K").value_or(true) ? 32u : 0u;
+#if defined(MOM_OCTOPUS_G10)
+    if (octopus_g10(queue.get_device())) return native_gemm_g10(queue, a, b, products, rotate_step);
+#endif
     constexpr size_t tiles = NativeM / NativeIntelGemmHalves::Rows * (NativeN / 16);
     return queue.submit([&](sycl::handler& handler) {
       handler.parallel_for<OctopusSyclNativeGemmIntelHalves>(sycl::range<1>(tiles),
@@ -1157,8 +1196,7 @@ static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context, c
 #pragma unroll
             for (unsigned value = 0; value < 4; ++value) {
               int32_t& x = accumulators[row][column][value];
-              const uint32_t q = static_cast<uint32_t>((x * scale) >> 32);
-              x = static_cast<int32_t>(static_cast<uint32_t>(x) * ratio - q * MOD);
+              x = native_carry_step(x, ratio, scale);
             }
           }
         }
@@ -1171,10 +1209,8 @@ static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context, c
         for (unsigned column = 0; column < 4; ++column) {
           int32_t normalized[4];
 #pragma unroll
-          for (unsigned value = 0; value < 4; ++value) {
-            const int32_t x = accumulators[row][column][value], mod = static_cast<int32_t>(MOD);
-            normalized[value] = x < 0 ? x + mod : x >= mod ? x - mod : x;
-          }
+          for (unsigned value = 0; value < 4; ++value)
+            normalized[value] = native_carry_normalize(accumulators[row][column][value]);
           int32_t* const destination = products +
                                        static_cast<size_t>(row_base + warp_row + row * 16 + (lane >> 2)) * NativeN +
                                        column_base + warp_column + column * 8 + (lane & 3U) * 2;
@@ -1196,7 +1232,7 @@ static sycl::event native_gemm(sycl::queue& queue, NativeGemmContext& context, c
 }
 
 #if !defined(OCTOPUS_ESIMD)
-// NVIDIA finish walks: the default walk, the coalesced walk with whole-sector page loads (DPC++ worker,
+// NVIDIA finish walks: the default walk, the coalesced walk with whole-sector page loads (Turing and
 // octopus_coalesced_walk) and the wide walk with 16-lane teams and evict-first loads (AdaptiveCpp worker,
 // octopus_pair_walk).
 enum class FinishWalk { Default, Coalesced, Pair };
@@ -1402,6 +1438,8 @@ static sycl::event native_finish(sycl::queue& queue, const uint8_t* const header
                 uint32_t values[4];
 #if defined(__SYCL_DEVICE_ONLY__) && defined(__NVPTX__)
                 octopus_cuda_load4(values, words + row * 16);
+#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+                octopus_acpp_stream_load4(values, words + row * 16);
 #else
                 for (unsigned word = 0; word < 4; ++word) values[word] = words[row * 16 + word];
 #endif
@@ -1529,22 +1567,75 @@ inline unsigned native_groups([[maybe_unused]] const sycl::device& device, [[may
 }
 
 class OctopusSyclNativeSearch {
-  struct Slot {
+  // Both the persistent walk and each pipeline slot can carry one batch while returning the other.
+  struct ResultBanks {
+    Result* dev_results = nullptr;
+    Result* host_results = nullptr;
+
+    void release(sycl::queue* queue) noexcept {
+      free_usm(host_results, queue);
+      free_usm(dev_results, queue);
+    }
+  };
+
+  struct Slot : ResultBanks {
     int8_t* a = nullptr;
     NativeProduct* products = nullptr;
     std::unique_ptr<sycl::queue> queue;
   };
 
+  struct Carry {
+    bool active = false, amd_walk = false, benchmark = false;
+    unsigned generation = 0, active_slots = 0, bank = 0, chunk_index = 0;
+    uint32_t epoch = 0, count = 0, carried_count = 0;
+    uint64_t start = 0, points_version = 0;
+    std::array<uint8_t, HASH_LEN> header{}, target{};
+    std::array<sycl::event, NativeSlots> slot_events{};
+    sycl::event walk_event{};
+  };
+
   int8_t* b_ = nullptr;
 #if defined(MOM_SYCL_HAS_HIP)
   int32_t* walk_c_ = nullptr; // persistent walk: OctopusAmdWmma::walk_words() per workgroup
+  ResultBanks walk_;
+  bool walk_carry_checked_ = false;
 #endif
   std::array<Slot, NativeSlots> slots_{};
   NativeGemmContext gemm_;
   sycl::queue* base_queue_ = nullptr;
   std::pair<uint64_t, unsigned> b_version_{~uint64_t(0), 0u}; // points, layout: bit 0 Toom-3 planes, bit 1 split columns
-  bool ready_ = false;
+  bool ready_ = false, slot_carry_checked_ = false;
   unsigned groups_ = NativeGroups, slot_count_ = NativeSlots;
+  Carry carry_{};
+
+  static void merge_hits(Result& dst, const Result& src) noexcept {
+    const uint32_t take = std::min<uint32_t>(src.count, GPU_MAX_HITS);
+    for (uint32_t i = 0; i < take && dst.count < GPU_MAX_HITS; ++i) {
+      const uint32_t slot = dst.count++;
+      dst.nonce[slot] = src.nonce[i];
+      std::memcpy(dst.hash[slot], src.hash[i], HASH_LEN);
+    }
+  }
+
+  void record_carry(const bool amd_walk, const unsigned generation, const uint32_t epoch,
+                    const uint8_t* const host_header, const uint8_t* const host_target, const uint64_t points_version,
+                    const uint64_t start, const uint32_t count, const uint32_t carried_count, const unsigned bank,
+                    const unsigned active_slots, const unsigned chunk_index, const bool is_benchmark) noexcept {
+    carry_.active = true;
+    carry_.amd_walk = amd_walk;
+    carry_.benchmark = is_benchmark;
+    carry_.generation = generation;
+    carry_.active_slots = active_slots;
+    carry_.bank = bank;
+    carry_.chunk_index = chunk_index;
+    carry_.epoch = epoch;
+    carry_.count = count;
+    carry_.carried_count = carried_count;
+    carry_.start = start;
+    carry_.points_version = points_version;
+    std::memcpy(carry_.header.data(), host_header, HASH_LEN);
+    std::memcpy(carry_.target.data(), host_target, HASH_LEN);
+  }
 
   // Initialize the selected native GEMM resources; unsupported hardware leaves the portable path available.
   bool ensure(sycl::queue& base) {
@@ -1552,7 +1643,7 @@ class OctopusSyclNativeSearch {
     base_queue_ = &base;
     // Interop/JIT exceptions must propagate before the allocation-only fallback boundary.
     if (!gemm_.ensure(base)) return false;
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_SYCL_HAS_HIP)
     groups_ = native_groups(base.get_device(), gemm_.dp4a);
     // The DP4A GEMM and the walk both stream from DRAM on SM 6.1; overlapping batches only adds interference there.
     slot_count_ = gemm_.dp4a ? 1 : NativeSlots;
@@ -1582,6 +1673,40 @@ class OctopusSyclNativeSearch {
     } catch (...) { return false; }
   }
 
+  // Both allocation rollback and final teardown must try every pointer, even
+  // when the runtime rejects one free. Rollback uses the allocating queue.
+  template <typename T> static void free_usm(T*& pointer, sycl::queue* queue) noexcept {
+    if (queue && pointer) {
+      try {
+        sycl::free(pointer, *queue);
+      } catch (...) {}
+    }
+    pointer = nullptr;
+  }
+
+  // Probe once per route. Allocate two banks for each active queue, rolling back the whole set on
+  // failure. With at least one queue, the first device pointer then records success for later calls.
+  template <typename Bank>
+  static bool ensure_carry(sycl::queue& base, bool& checked, Bank* banks, unsigned count) noexcept {
+    if (checked) return banks[0].dev_results != nullptr;
+    checked = true;
+    unsigned allocated = 0;
+    try {
+      for (; allocated < count; ++allocated) {
+        ResultBanks& pair = banks[allocated];
+        pair.dev_results = sycl::malloc_device<Result>(2, base);
+        pair.host_results = sycl::malloc_host<Result>(2, base);
+        if (!pair.dev_results || !pair.host_results) break;
+      }
+    } catch (...) {}
+    if (allocated == count) return true;
+    for (unsigned i = 0; i < count; ++i) {
+      free_usm(banks[i].dev_results, &base);
+      free_usm(banks[i].host_results, &base);
+    }
+    return false;
+  }
+
   // The five-plane persistent walk and its six-plane fallback share the buffer with different encodings.
   void prepare_b(sycl::queue& base, const uint32_t* const points, const uint64_t points_version,
                  const bool toom = false, const bool split = false) {
@@ -1601,45 +1726,85 @@ class OctopusSyclNativeSearch {
 public:
   ~OctopusSyclNativeSearch() { release(); }
 
+  bool has_carry() const noexcept { return carry_.active; }
+
+  bool matches_carry(const unsigned generation, const uint32_t epoch, const uint8_t* const host_header,
+                     const uint8_t* const host_target, const uint64_t start, const uint32_t count, const bool is_test,
+                     const bool is_benchmark, const bool scalar) const noexcept {
+    return carry_.active && !is_test && !scalar && host_header && host_target && carry_.generation == generation &&
+           carry_.epoch == epoch && carry_.start == start && carry_.count == count &&
+           carry_.benchmark == is_benchmark && std::memcmp(carry_.header.data(), host_header, HASH_LEN) == 0 &&
+           std::memcmp(carry_.target.data(), host_target, HASH_LEN) == 0;
+  }
+
+  void drain(const sycl::device& device) {
+    if (!carry_.active) return;
+    Carry pending = std::exchange(carry_, Carry{});
+    try {
+      if (pending.amd_walk) {
+        sycl_wait_and_throw(pending.walk_event, device);
+      } else {
+        for (unsigned slot = 0; slot < pending.active_slots; ++slot)
+          sycl_wait_and_throw(pending.slot_events[slot], device);
+      }
+    } catch (...) {
+      release();
+      throw;
+    }
+  }
+
+  void drain_generation(const unsigned generation, const sycl::device& device) {
+    if (carry_.active && carry_.generation == generation) drain(device);
+  }
+
   // Drain base/slot queues before freeing shared planes and each pipelined slot.
   void release() noexcept {
-    const auto drain = [](auto* const queue) {
+    const auto drain_queue = [](auto* const queue) {
       if (queue) try {
           queue->wait_and_throw();
         } catch (...) {}
     };
-    const auto free_usm = [&](auto*& pointer) {
-      if (base_queue_ && pointer) try {
-          sycl::free(pointer, *base_queue_);
-        } catch (...) {}
-      pointer = nullptr;
-    };
-    for (Slot& slot : slots_) drain(slot.queue.get());
-    drain(base_queue_);
+    carry_ = Carry{};
+    for (Slot& slot : slots_) drain_queue(slot.queue.get());
+    drain_queue(base_queue_);
     for (Slot& slot : slots_) {
-      free_usm(slot.products);
-      free_usm(slot.a);
+      slot.release(base_queue_);
+      free_usm(slot.products, base_queue_);
+      free_usm(slot.a, base_queue_);
       slot.queue.reset();
     }
-    free_usm(b_);
+    free_usm(b_, base_queue_);
 #if defined(MOM_SYCL_HAS_HIP)
-    free_usm(walk_c_);
+    walk_.release(base_queue_);
+    free_usm(walk_c_, base_queue_);
+    walk_carry_checked_ = false;
 #endif
     base_queue_ = nullptr;
     b_version_ = {~uint64_t(0), 0u};
-    ready_ = false;
+    ready_ = slot_carry_checked_ = false;
   }
 
   // Pipeline requested nonce groups through coefficient generation, GEMM, and final DAG mixing.
   bool search(sycl::queue& base, const uint8_t* const header, const uint32_t* const dag, const FastModData page_mod,
               const uint32_t* const points, const uint64_t points_version, const uint64_t start, const uint32_t count,
-              const uint8_t* const target, Result* const result, const bool is_test) try {
+              const uint8_t* const target, Result* const result, const bool is_test, const unsigned generation = 0,
+              const uint32_t epoch = 0, const uint8_t* const host_header = nullptr,
+              const uint8_t* const host_target = nullptr, const bool has_next = false, const uint64_t next_start = 0,
+              const bool is_benchmark = false, Result* const host_result = nullptr) try {
     if (!ensure(base)) {
       release();
       return false;
     }
     // Preparation and search submit work; a failure must abort instead of retrying that queue.
     const unsigned search_count = is_test ? 1u : count;
+    // Defense-in-depth: never adopt a carry if caller/version/range diverges, and drain before touching B.
+    Result& out = host_result ? *host_result : *result;
+    if (carry_.active && (is_test || carry_.points_version != points_version || carry_.start != start ||
+                          carry_.count != search_count)) {
+      drain(base.get_device());
+      *result = Result{};
+    }
+    static const bool carry_enabled = mom_env_flag("MOM_OCTOPUS_CARRY").value_or(true);
 #if defined(MOM_SYCL_HAS_HIP)
     // gfx12, gfx11 and packed-dot GPUs: one persistent kernel walks the DAG for one batch while its WMMAs or dot
     // products evaluate the next batch's polynomials in the walk's load latency. RX 9060 XT Linux: 32.84 -> 36.31 MH/s.
@@ -1647,11 +1812,54 @@ public:
     // 33.2 -> 34.6-36.2 MH/s. MOM_OCTOPUS_AMD_WALK=0 keeps the three-kernel pipeline below.
     static const bool walk = mom_env_flag("MOM_OCTOPUS_AMD_WALK").value_or(true);
     const bool persistent = walk && gemm_.wmma.ensure_walk(page_mod.divisor);
+    if (carry_.active && carry_.amd_walk != persistent) {
+      drain(base.get_device());
+      *result = Result{};
+    }
     prepare_b(base, points, points_version, persistent && gemm_.wmma.walk_toom, persistent && gemm_.wmma.walk_split);
     if (persistent) {
-      sycl_wait_and_throw(
-          octopus_amd_walk(base, gemm_.wmma, header, dag, b_, walk_c_, start, search_count, target, result, is_test),
-          base.get_device());
+#if defined(_WIN32)
+      constexpr unsigned CarryIters = 4u;
+#else
+      constexpr unsigned CarryIters = 2u;
+#endif
+      const uint64_t head_span =
+          static_cast<uint64_t>(CarryIters) * gemm_.wmma.units * OctopusAmdWmma::WalkRows * 32ULL;
+      const bool adopted = carry_.active && carry_.amd_walk;
+      const bool can_carry_next = carry_enabled && !is_test && !gemm_.wmma.walk_split && has_next && host_header &&
+                                  host_target && head_span > 0 &&
+                                  static_cast<uint64_t>(search_count) >= 2 * head_span &&
+                                  ensure_carry(base, walk_carry_checked_, &walk_, 1);
+      if (!adopted && !can_carry_next) {
+        sycl_wait_and_throw(octopus_amd_walk(base, gemm_.wmma, header, dag, b_, walk_c_, start, search_count, target,
+                                             result, is_test ? 1u : 0u, 0),
+                            base.get_device());
+        if (host_result) *host_result = *result;
+        return true;
+      }
+      const unsigned cur = adopted ? carry_.bank : 0u;
+      const uint32_t body_offset = adopted ? carry_.carried_count : 0u;
+      carry_.active = false;
+      [[maybe_unused]] sycl::event zero_cur, body_ev, zero_next;
+      if (!adopted) zero_cur = base.memset(&walk_.dev_results[cur].count, 0, sizeof(uint32_t));
+      const uint32_t body_flags = (adopted ? 2u : 0u) | (can_carry_next ? 4u : 0u);
+      body_ev =
+          octopus_amd_walk(base, gemm_.wmma, header, dag, b_, walk_c_, start + body_offset, search_count - body_offset,
+                           target, &walk_.dev_results[cur], body_flags, can_carry_next ? (next_start & ~31ULL) : 0ULL);
+      const sycl::event wait_ev = base.memcpy(&walk_.host_results[cur], &walk_.dev_results[cur], sizeof(Result));
+      if (can_carry_next) {
+        const unsigned next_bank = cur ^ 1u;
+        const uint64_t next_split = (next_start & ~31ULL) + head_span;
+        const uint32_t next_head_count = static_cast<uint32_t>(next_split - next_start);
+        zero_next = base.memset(&walk_.dev_results[next_bank].count, 0, sizeof(uint32_t));
+        carry_.walk_event = octopus_amd_walk(base, gemm_.wmma, header, dag, b_, walk_c_, next_start, next_head_count,
+                                             target, &walk_.dev_results[next_bank], 2u | 4u, next_split);
+        record_carry(true, generation, epoch, host_header, host_target, points_version, next_start, search_count,
+                     next_head_count, next_bank, 0, 0, is_benchmark);
+      }
+      sycl_wait_and_throw(wait_ev, base.get_device());
+      out.count = 0;
+      merge_hits(out, walk_.host_results[cur]);
       return true;
     }
 #else
@@ -1664,24 +1872,46 @@ public:
       sycl_wait_and_throw(
           native_walk_esimd(*slots_[0].queue, header, dag, page_mod, b_, start, search_count, target, result, is_test),
           base.get_device());
+      if (host_result) *host_result = *result;
       return true;
     }
 #endif
-    unsigned offset = 0, chunk_index = 0;
-    std::array<sycl::event, NativeSlots> completed{};
 #if defined(OCTOPUS_ESIMD)
     const bool alchemist = mom_is_linux_alchemist(base.get_device());
     // Every Intel ESIMD device takes the ESIMD make_a (A770 22.2 -> 1.86 ms per 4M nonces; B580 Linux +0.8 %);
     // MOM_OCTOPUS_ESIMD_MAKE_A=0 restores the per-lane kernel.
     static const bool esimd_make_a = mom_env_flag("MOM_OCTOPUS_ESIMD_MAKE_A").value_or(true);
-#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-    const auto finish = gemm_.coalesced_walk ? native_finish<FinishWalk::Pair> : native_finish<FinishWalk::Default>;
+#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_SYCL_HAS_HIP)
+    const auto finish = !gemm_.coalesced_walk ? native_finish<FinishWalk::Default>
+                        : gemm_.turing        ? native_finish<FinishWalk::Coalesced>
+                                              : native_finish<FinishWalk::Pair>;
 #elif defined(MOM_SYCL_HAS_CUDA)
     const auto finish =
         gemm_.coalesced_walk ? native_finish<FinishWalk::Coalesced> : native_finish<FinishWalk::Default>;
 #else
     const auto finish = native_finish<FinishWalk::Default>;
 #endif
+#if !defined(OCTOPUS_ESIMD)
+#if defined(_WIN32)
+    const unsigned carry_chunks = 2u * slot_count_;
+#else
+    const unsigned carry_chunks = slot_count_;
+#endif
+    const uint64_t chunk_span = static_cast<uint64_t>(groups_) * NativeSubgroup;
+    const bool adopted = carry_.active && !carry_.amd_walk;
+    const bool can_carry_next = carry_enabled && !is_test && has_next && host_header && host_target &&
+                                static_cast<uint64_t>(search_count) >= (carry_chunks + slot_count_) * chunk_span &&
+                                ensure_carry(base, slot_carry_checked_, slots_.data(), slot_count_);
+    const bool use_slot_results = adopted || can_carry_next;
+#else
+    constexpr bool adopted = false, can_carry_next = false, use_slot_results = false;
+#endif
+    const unsigned cur = adopted ? carry_.bank : 0u;
+    unsigned offset = adopted ? carry_.carried_count : 0u;
+    unsigned chunk_index = adopted ? carry_.chunk_index : 0u;
+    const unsigned carried_slots = adopted ? carry_.active_slots : 0u;
+    if (adopted) carry_.active = false;
+    std::array<sycl::event, NativeSlots> completed{};
     while (offset < search_count) {
       const unsigned slot_index = chunk_index % slot_count_;
       Slot& slot = slots_[slot_index];
@@ -1699,16 +1929,50 @@ public:
       completed[slot_index] =
           finish(*slot.queue, header, dag, page_mod, slot.products, batch_start, chunk, target, result, is_test);
 #else
+      if (use_slot_results && !adopted && chunk_index < slot_count_)
+        slot.queue->memset(&slot.dev_results[cur].count, 0, sizeof(uint32_t));
+      Result* const chunk_result = use_slot_results ? &slot.dev_results[cur] : result;
       native_make_a(*slot.queue, header, batch_start, slot.a, groups_);
       native_gemm(*slot.queue, gemm_, slot.a, b_, slot.products, groups_);
       completed[slot_index] = finish(*slot.queue, header, dag, page_mod, slot.products, batch_start, chunk, target,
-                                     result, is_test, groups_);
+                                     chunk_result, is_test, groups_);
 #endif
       offset += chunk;
       ++chunk_index;
     }
-    const unsigned active_slots = std::min<unsigned>(chunk_index, slot_count_);
+    const unsigned active_slots = std::max(carried_slots, std::min<unsigned>(chunk_index, slot_count_));
+#if !defined(OCTOPUS_ESIMD)
+    if (use_slot_results) {
+      for (unsigned slot = 0; slot < active_slots; ++slot)
+        completed[slot] =
+            slots_[slot].queue->memcpy(&slots_[slot].host_results[cur], &slots_[slot].dev_results[cur], sizeof(Result));
+      if (can_carry_next) {
+        const unsigned next_bank = cur ^ 1u;
+        unsigned head_offset = 0;
+        for (unsigned c = 0; c < carry_chunks; ++c) {
+          const unsigned slot_index = c % slot_count_;
+          Slot& slot = slots_[slot_index];
+          if (c < slot_count_) slot.queue->memset(&slot.dev_results[next_bank].count, 0, sizeof(uint32_t));
+          const uint64_t batch_start = next_start + head_offset;
+          const unsigned capacity = groups_ * NativeSubgroup - static_cast<unsigned>(batch_start & 31ULL);
+          const unsigned chunk = std::min(search_count - head_offset, capacity);
+          native_make_a(*slot.queue, header, batch_start, slot.a, groups_);
+          native_gemm(*slot.queue, gemm_, slot.a, b_, slot.products, groups_);
+          carry_.slot_events[slot_index] = finish(*slot.queue, header, dag, page_mod, slot.products, batch_start, chunk,
+                                                  target, &slot.dev_results[next_bank], false, groups_);
+          head_offset += chunk;
+        }
+        record_carry(false, generation, epoch, host_header, host_target, points_version, next_start, search_count,
+                     head_offset, next_bank, std::min(carry_chunks, slot_count_), carry_chunks, is_benchmark);
+      }
+      for (unsigned slot = 0; slot < active_slots; ++slot) sycl_wait_and_throw(completed[slot], base.get_device());
+      out.count = 0;
+      for (unsigned slot = 0; slot < active_slots; ++slot) merge_hits(out, slots_[slot].host_results[cur]);
+      return true;
+    }
+#endif
     for (unsigned slot = 0; slot < active_slots; ++slot) sycl_wait_and_throw(completed[slot], base.get_device());
+    if (host_result) *host_result = *result;
     return true;
   } catch (...) {
     // Slot queues are not tracked by base. Retire every producer before another job can reuse
@@ -1717,3 +1981,111 @@ public:
     throw;
   }
 };
+
+#if defined(MOM_OCTOPUS_G10)
+namespace {
+// Keep this kernel after the existing launches so oneAPI preserves their SPIR-V type names.
+class OctopusSyclNativeGemmG10;
+
+// Four 8-row bands and four 8-column B halves give twice the operand reuse of the 16x16 tile.
+// A single s32 carry per output leaves room for all sixteen accumulators in 256 GRFs.
+struct NativeGemmG10 {
+  const int8_t* a;
+  const int8_t* b;
+  NativeProduct* products;
+  unsigned rotate_step;
+  static constexpr unsigned Tile = 32, Bands = Tile / 8;
+  static_assert(NativeM % Tile == 0 && NativeN % Tile == 0 && NativeK % 32 == 0);
+
+  MOM_SYCL_KERNEL_ARGS_RESTRICT
+  SYCL_ESIMD_KERNEL void operator()(sycl::id<1> id) const {
+    using Dot = octopus_esimd::simd<int32_t, 64>;
+    constexpr unsigned tiles_n = NativeN / Tile;
+    const unsigned tile = static_cast<unsigned>(id[0]);
+    const unsigned row = tile / tiles_n * Tile, column = tile % tiles_n * Tile;
+    const unsigned rotate = tile % tiles_n * rotate_step;
+    Dot sums[Bands][Bands];
+#pragma unroll
+    for (unsigned i = 0; i < Bands; ++i)
+#pragma unroll
+      for (unsigned j = 0; j < Bands; ++j) sums[i][j] = 0;
+
+    for (unsigned p = 0; p < NativeProducts; ++p) {
+      const int8_t* const ap = a + (p * NativeM + row) * NativeK;
+      const int8_t* const bp = b + (p * NativeN + column) * NativeK;
+      // Alchemist synthesizes 64-bit adds with carries. Advance the eight addresses as one vector.
+      octopus_esimd::simd<uintptr_t, 2 * Bands> bases;
+#pragma unroll
+      for (unsigned i = 0; i < Bands; ++i) {
+        bases[i] = reinterpret_cast<uintptr_t>(ap + i * 8 * NativeK);
+        bases[i + Bands] = reinterpret_cast<uintptr_t>(bp + i * 8 * NativeK);
+      }
+#pragma unroll 2
+      for (unsigned step = 0; step < NativeK; step += 32) {
+        const unsigned offset = (step + rotate) % NativeK * 8;
+        const octopus_esimd::simd<uintptr_t, 2 * Bands> addresses = bases + static_cast<uintptr_t>(offset);
+        octopus_esimd::simd<int8_t, 256> left[Bands], right[Bands];
+#pragma unroll
+        for (unsigned j = 0; j < Bands; ++j)
+          right[j] = octopus_esimd::block_load<int8_t, 256>(
+              reinterpret_cast<const int8_t*>(uintptr_t(addresses[j + Bands])));
+#pragma unroll
+        for (unsigned i = 0; i < Bands; ++i)
+          left[i] = octopus_esimd::block_load<int8_t, 256>(
+              reinterpret_cast<const int8_t*>(uintptr_t(addresses[i])));
+#pragma unroll
+        for (unsigned i = 0; i < Bands; ++i)
+#pragma unroll
+          for (unsigned j = 0; j < Bands; ++j)
+            sums[i][j] = octopus_esimd::xmx::dpas<8, 8, int32_t, int32_t, int8_t, int8_t>(
+                sums[i][j], right[j], left[i]);
+      }
+
+      // The plane index is dynamic. A constexpr table keeps the inverses out of the device loop.
+      static constexpr auto carry = [] {
+        std::array<std::pair<uint32_t, int32_t>, NativeProducts> values{};
+        for (unsigned i = 0; i < NativeProducts; ++i)
+          values[i] = {static_cast<uint32_t>(native_carry_ratio(i)), native_carry_scale(i)};
+        return values;
+      }();
+      const auto [ratio, scale] = carry[p];
+#pragma unroll
+      for (unsigned i = 0; i < Bands; ++i)
+#pragma unroll
+        for (unsigned j = 0; j < Bands; ++j) {
+          // As in native_carry_step, take the signed high word and form the bounded residue modulo 2^32.
+          Dot& x = sums[i][j];
+          const auto q = octopus_esimd::convert<uint32_t>((octopus_esimd::convert<int64_t>(x) * scale) >> 32);
+          x = octopus_esimd::convert<int32_t>(octopus_esimd::convert<uint32_t>(x) * ratio - q * MOD);
+        }
+    }
+    constexpr int32_t mod = MOD;
+#pragma unroll
+    for (unsigned i = 0; i < Bands; ++i)
+#pragma unroll
+      for (unsigned j = 0; j < Bands; ++j) {
+        Dot x = sums[i][j];
+        x.merge(x + mod, x < 0);
+        x.merge(x - mod, x >= mod);
+#pragma unroll
+        for (unsigned r = 0; r < 8; ++r)
+          octopus_esimd::block_store<int32_t, 8>(products + (row + i * 8 + r) * NativeN + column + j * 8,
+                                                 x.select<8, 1>(r * 8));
+      }
+  }
+
+  auto get(sycl::ext::oneapi::experimental::properties_tag) const {
+    return sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>};
+  }
+};
+
+// The halves layout packs every eight columns into one contiguous K-major band.
+static sycl::event native_gemm_g10(sycl::queue& queue, const int8_t* a, const int8_t* b, NativeProduct* products,
+                                   unsigned rotate_step) {
+  constexpr size_t tiles = NativeM / NativeGemmG10::Tile * (NativeN / NativeGemmG10::Tile);
+  return queue.submit([&](sycl::handler& handler) {
+    handler.parallel_for<OctopusSyclNativeGemmG10>(sycl::range<1>(tiles), NativeGemmG10{a, b, products, rotate_step});
+  });
+}
+} // namespace
+#endif

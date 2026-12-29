@@ -254,7 +254,7 @@ static sycl::event native_finish_esimd(sycl::queue& queue, const uint8_t* const 
 struct NativeWalkEsimd {
   NativeFinishEsimd<4, true> finish;
   const int8_t* b;
-  unsigned batches; // the first pass has no hashes to walk and the last computes tiles that nobody reads
+  unsigned batches; // the first pass has no hashes to walk and the last no products to compute
 
   static constexpr size_t Hashes = static_cast<size_t>(NativeGroups) * NativeSubgroup;
   static constexpr unsigned WorkGroup = 8 * NativeSubgroup / 8; // a band's hashes, eight per work-item
@@ -319,7 +319,11 @@ struct NativeWalkEsimd {
           NativeFinishEsimd<4, true> previous = finish;
           previous.start = batch == 1 ? finish.start : first;
           previous.count = static_cast<uint32_t>((end < first + Hashes ? end : first + Hashes) - previous.start);
-          previous.hashes(sycl::id<1>(id * 2 + call), native_walk_slm_products(batch - 1), tile);
+          // The last pass has no next batch to compute products for: it only walks.
+          if (batch == batches)
+            previous.hashes(sycl::id<1>(id * 2 + call), native_walk_slm_products(batch - 1),
+                            [](unsigned) SYCL_ESIMD_FUNCTION {});
+          else previous.hashes(sycl::id<1>(id * 2 + call), native_walk_slm_products(batch - 1), tile);
         }
       }
       // The next pass overwrites A and the generation this pass read.

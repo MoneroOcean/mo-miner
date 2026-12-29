@@ -20,7 +20,7 @@
 // - Linux Battlemage can run a persistent search. The staged Intel path uses XMX for the field products
 //   and ESIMD for Keccak and the DAG mix. Width-8 devices use smaller tiles to limit register pressure.
 
-#include <sycl/sycl.hpp>
+#include "../lib-internal.h"
 #if defined(OCTOPUS_ESIMD)
 #include "../intel-dpas.h"
 #if __has_include(<sycl/ext/intel/experimental/grf_size_properties.hpp>)
@@ -29,41 +29,27 @@
 #endif
 #endif
 #if defined(MOM_SYCL_HAS_HIP)
-#include <hip/hip_runtime_api.h>
 #include "../hiprtc-api.h"
 #endif
 
-#include <algorithm>
-#include <array>
 #include <atomic>
-#include <chrono>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
-#include <memory>
-#include <mutex>
-#include <string>
-#include <type_traits>
-#include <utility>
-#include <vector>
 
-#include "../lib-internal.h"
 #include "../nvidia-features.h"
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 #include "../nvidia-dot.h"
 #include "../nvidia-matrix.h"
 #endif
 #include "../pow-hits.h"
+#include "../pow-intensity.h"
 #include "../pow-target.h"
 #include "validation.h"
-#include "../../native/consts.h"
-#include "../../xmrig/3rdparty/libethash/ethash.h"
+#include "../etchash/ethash.h"
 
 namespace mom_octopus {
 
 #include "device.inc"
+// The host restarts the hashrate window on a new epoch by this length.
+static_assert(EPOCH_LENGTH == mom::job_boundary::OCTOPUS_EPOCH_LENGTH);
 
 #include "search.inc"
 
@@ -77,9 +63,9 @@ void octopus_cleanup_states() noexcept { clearPersistentDeviceStates<State>("oct
 using namespace mom_octopus;
 
 // Validate work, serialize per-device resources, and dispatch one batch; only a found share updates outputs.
-int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size, uint8_t* output, uint8_t*,
-            uint64_t* nonce, const uint8_t* target, const uint8_t*, unsigned intensity, bool is_test, bool is_benchmark,
-            const std::string& dev_str) {
+int octopus(unsigned generation, uint32_t height, const uint8_t* input, unsigned input_size, uint8_t* output, uint8_t*,
+            uint64_t* nonce, const uint8_t* target, const uint8_t* next_nonce_le, unsigned intensity, bool is_test,
+            bool is_benchmark, const std::string& dev_str) {
   if (!input || !output || !nonce || input_size < HASH_LEN + sizeof(uint64_t) || !intensity)
     throw std::string("octopus requires input, output, nonce, a 32-byte problem hash with an "
                       "8-byte nonce, and nonzero intensity");
@@ -87,9 +73,28 @@ int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size
   const uint64_t start_nonce = load64_le_dev(input + HASH_LEN);
   if (static_cast<uint64_t>(intensity) - 1 > std::numeric_limits<uint64_t>::max() - start_nonce)
     throw std::string("octopus nonce range exceeds uint64 max");
+  uint64_t next_start_nonce = 0;
+  bool has_next_nonce = false;
+  if (!is_test && next_nonce_le) {
+    next_start_nonce = load64_le_dev(next_nonce_le);
+    has_next_nonce = static_cast<uint64_t>(intensity) - 1 <= std::numeric_limits<uint64_t>::max() - next_start_nonce;
+  }
+  const uint32_t next_epoch = height / EPOCH_LENGTH;
+  // MOM_OCTOPUS_SCALAR keeps the original one-nonce kernel available as a correctness oracle.
+  const bool scalar = mom_env_flag("MOM_OCTOPUS_SCALAR").value_or(false);
   State& state = persistentDeviceState<State>(dev_str);
   std::lock_guard<std::mutex> lock(state.mutex);
-  state.ensure_epoch(height / EPOCH_LENGTH, !is_benchmark, is_test);
+#ifdef MOM_OCTOPUS_HAS_SYCL_NATIVE
+  // Drain any carried head slice before touching epoch, DAG, points, header, or target buffers.
+  if (!state.sycl_native.matches_carry(generation, next_epoch, input, target, start_nonce, intensity, is_test,
+                                       is_benchmark, scalar))
+    state.sycl_native.drain(state.device);
+#else
+  (void)generation;
+  (void)next_start_nonce;
+  (void)has_next_nonce;
+#endif
+  state.ensure_epoch(next_epoch, !is_benchmark, is_test);
   const bool header_changed = state.ensure_points(input);
   const bool target_changed =
       target && (!state.target_ready || std::memcmp(state.target_copy.data(), target, HASH_LEN));
@@ -124,11 +129,17 @@ int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size
       std::memcpy(state.target_copy.data(), target, HASH_LEN);
       state.target_ready = true;
     }
+#ifdef MOM_OCTOPUS_HAS_SYCL_NATIVE
+    // Cross-call carry leaves next-batch kernels active across the return boundary. Never touch
+    // managed USM (state.result) on the host while carried kernels run: Windows CUDA enforces
+    // concurrentManagedAccess == 0 and raises STATUS_IN_PAGE_ERROR (0xC0000006).
+    Result host_result{};
+    if (!state.sycl_native.has_carry()) std::memset(state.result, 0, sizeof(*state.result));
+#else
     std::memset(state.result, 0, sizeof(*state.result));
+#endif
     const FastModData cache_mod = make_fast_mod_data(state.cache_nodes);
     const FastModData page_mod = make_fast_mod_data(dataset_size(state.epoch) / 256);
-    // MOM_OCTOPUS_SCALAR keeps the original one-nonce kernel available as a correctness oracle.
-    const bool scalar = mom_env_flag("MOM_OCTOPUS_SCALAR").value_or(false);
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
     const auto subgroup_sizes = state.device.get_info<sycl::info::device::sub_group_sizes>();
     // Older HIP GPUs can use wave64; their fallback must not launch a wave32-only kernel.
@@ -153,10 +164,14 @@ int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size
     // Native matrix search is opt-in; compiler-policy.js sets MOM_OCTOPUS_SYCL_NATIVE per route.
     if (mom_env_flag("MOM_OCTOPUS_SYCL_NATIVE").value_or(false) && state.full_dag && sycl_native_device && !scalar) {
       if (has_input_copy_event) sycl_wait_and_throw(input_copy_event, state.device);
-      searched =
-          state.sycl_native.search(state.queue, state.header, state.dag, page_mod, state.points, state.points_version,
-                                   start_nonce, intensity, state.target, state.result, is_test);
+      searched = state.sycl_native.search(state.queue, state.header, state.dag, page_mod, state.points,
+                                          state.points_version, start_nonce, intensity, state.target, state.result,
+                                          is_test, generation, next_epoch, input, target, has_next_nonce,
+                                          next_start_nonce, is_benchmark, &host_result);
       if (!searched) std::memset(state.result, 0, sizeof(*state.result));
+    } else if (state.sycl_native.has_carry()) {
+      state.sycl_native.drain(state.device);
+      std::memset(state.result, 0, sizeof(*state.result));
     }
 #endif
     const auto validation_failure =
@@ -194,10 +209,25 @@ int octopus(unsigned, uint32_t height, const uint8_t* input, unsigned input_size
                             state.device);
       }
     }
+#ifdef MOM_OCTOPUS_HAS_SYCL_NATIVE
+    return mom_take_pow_hits(searched ? host_result : *state.result, output, nonce);
+#else
     return mom_take_pow_hits(*state.result, output, nonce);
+#endif
   } catch (...) {
     // A failed upload must not make a same-header retry skip its header or target copy.
     state.points_ready = state.target_ready = false;
     throw;
   }
+}
+
+void octopus_drain(unsigned generation, const std::string& dev_str) {
+#ifdef MOM_OCTOPUS_HAS_SYCL_NATIVE
+  State& state = persistentDeviceState<State>(dev_str);
+  std::lock_guard<std::mutex> lock(state.mutex);
+  state.sycl_native.drain_generation(generation, state.device);
+#else
+  (void)generation;
+  (void)dev_str;
+#endif
 }
