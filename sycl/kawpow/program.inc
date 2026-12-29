@@ -6,12 +6,16 @@ constexpr uint32_t EVRPROGPOW_EPOCH_LENGTH = 12000, EVRPROGPOW_PERIOD_LENGTH = 3
 // MeowPow (Meowcoin): KawPoW with classic-Ethereum DAG sizing but a SHORTER ProgPoW inner loop
 // (REGS 16, CNT_CACHE 6, CNT_MATH 9) and a longer period (6). Same DAG epoch (7500) as KawPoW.
 constexpr uint32_t MEOWPOW_EPOCH_LENGTH = 7500, MEOWPOW_PERIOD_LENGTH = 6;
+// ProgPoW 0.9.2 (Zano's ProgPowZ, Epic Cash's ProgPow): classic Ethereum epochs and sizes, 256 dataset parents.
+constexpr uint32_t PROGPOW_EPOCH_LENGTH = 30000, PROGPOW_PERIOD_LENGTH = 50;
 constexpr uint32_t KAWPOW_LANES = 16, KAWPOW_REGS = 32, KAWPOW_DAG_LOADS = 4, KAWPOW_CACHE_WORDS = 4096;
 constexpr uint32_t KAWPOW_CNT_DAG = 64, KAWPOW_CNT_CACHE = 11, KAWPOW_CNT_MATH = 18;
-// MeowPow's shorter inner loop (the only ProgPoW variant here that changes these): HALF the registers,
-// ~half the cache/math ops. REGS<=KAWPOW_REGS so the shared 32-wide mix[]/KawpowProgram layout fits.
+// MeowPow's shorter inner loop: HALF the registers, ~half the cache/math ops.
 constexpr uint32_t MEOWPOW_REGS = 16, MEOWPOW_CNT_CACHE = 6, MEOWPOW_CNT_MATH = 9;
+// ProgPoW 0.9.2's longer inner loop; it sets the KawpowProgram array sizes. Every shape has REGS <= KAWPOW_REGS.
+constexpr uint32_t PROGPOW_CNT_CACHE = 12, PROGPOW_CNT_MATH = 20;
 constexpr uint32_t KAWPOW_DATA_LOADS = 256 / (sizeof(uint32_t) * KAWPOW_LANES), KAWPOW_DATASET_PARENTS = 512;
+constexpr uint32_t PROGPOW_DATASET_PARENTS = 256;
 constexpr uint32_t NODE_WORDS = 16;
 constexpr uint32_t FNV_PRIME = 0x01000193U, FNV_OFFSET_BASIS = 0x811c9dc5U;
 constexpr uint32_t MAX_KAWPOW_OUTPUTS = 15;
@@ -41,8 +45,7 @@ constexpr uint32_t MEOWCOIN_MEOWPOW[15] = {
 // ethash_get_seedhash + ethash_compute_cache_nodes are reused), but the full DATASET is larger: init 1.5 GiB (vs 1
 // GiB), growth 8 MiB/epoch, num_items = largest prime <= init/128 + epoch*growth/128, then *128 bytes. The DAG-gen
 // kernel and search are otherwise identical -- only the node count (and thus the search modulus) changes.
-constexpr int FIRO_FULL_DATASET_INIT_ITEMS = ((1 << 30) + (1 << 29)) / 128; // 12582912 (1.5 GiB)
-constexpr int FIRO_FULL_DATASET_GROWTH_ITEMS = (1 << 23) / 128;             // 65536 per epoch
+// FIRO_FULL_DATASET_INIT_ITEMS and FIRO_FULL_DATASET_GROWTH_ITEMS are in epoch.h.
 // EvrProgPow uses the SAME chfast/EIP-1057 prime sizing but a 3 GiB init (confirmed against the
 // EvrmoreOrg/cpp-evrprogpow reference: full_dataset_init=(1<<30)*3, growth=1<<23, num_items=
 // largest_prime(init/128 + epoch*growth/128)*128; epoch 0 = 25165813 items = 3.0000 GiB).
@@ -56,28 +59,6 @@ constexpr int MEOW_FULL_DATASET_GROWTH_ITEMS = (1 << 23) / 128; // 65536 per epo
 constexpr int MEOW_LIGHT_CACHE_INIT_ITEMS = (1 << 24) / 64;     // 262144 (16 MiB)
 constexpr int MEOW_LIGHT_CACHE_GROWTH_ITEMS = (1 << 17) / 64;   // 2048 per epoch
 constexpr uint32_t MEOWPOW_DAGCHANGE_EPOCH = 110;
-
-// Trial-divide an odd candidate greater than one; callers remove even candidates.
-static bool firo_is_odd_prime(const int number) {
-  for (int64_t d = 3; d * d <= static_cast<int64_t>(number); d += 2)
-    if (number % d == 0) return false;
-  return true;
-}
-
-// Round consensus item counts down to a prime, returning zero below the valid range.
-static int firo_find_largest_prime(int n) {
-  if (n < 2) return 0;
-  if (n == 2) return 2;
-  if (n % 2 == 0) --n;
-  while (!firo_is_odd_prime(n)) n -= 2;
-  return n;
-}
-
-// EIP-1057 sizes use a prime number of 128-byte dataset or 64-byte cache items.
-static uint64_t chfastBytes(uint32_t epoch, int initial, int growth, unsigned itemBytes) {
-  const int upper = initial + static_cast<int>(epoch) * growth;
-  return static_cast<uint64_t>(firo_find_largest_prime(upper)) * itemBytes;
-}
 
 struct KawpowCacheOp {
   uint32_t src, dst, merge_mode;
@@ -93,18 +74,20 @@ struct KawpowDataOp {
   uint32_t dst, merge_mode, merge_shift;
 };
 
+// One period's program, including its shape. The subgroup search specializes the whole struct using
+// SYCL specialization constants or AdaptiveCpp sycl::specialized so the shape loops can fold too.
+// Only the active prefix of cache[] and math[] is generated (cnt_cache <= cnt_math).
 struct KawpowProgram {
-  KawpowCacheOp cache[KAWPOW_CNT_CACHE];
-  KawpowMathOp math[KAWPOW_CNT_MATH];
+  KawpowCacheOp cache[PROGPOW_CNT_CACHE];
+  KawpowMathOp math[PROGPOW_CNT_MATH];
   KawpowDataOp data[KAWPOW_DATA_LOADS];
+  uint32_t regs, cnt_cache, cnt_math;
 };
 
-// Per-period spec constants for the Intel spec-const path (the CUDA build folds the program via the
-// runtime source JIT instead, but these stay declared for the shared SLM/CPU code below).
+// The subgroup bundle and local-memory kernel use the same specialization constants.
 #if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
 constexpr sycl::specialization_id<KawpowProgram> kawpow_program_id;
 constexpr sycl::specialization_id<FastModData> kawpow_dag_mod_id;
-constexpr sycl::specialization_id<bool> kawpow_cpu_offset_barrier_id;
 #endif
 
 struct KawpowResult {
@@ -116,8 +99,7 @@ struct KawpowResult {
 // alignas(16): the per-loop dag read (device.inc) is the hottest global op (64/nonce); 16-byte
 // alignment lets it lower to one 128-bit vector load (ld.global.v4.u32 / block_load) instead of 4
 // scalar loads. The DAG base is 256B-aligned USM and offsets step whole DagLoads, so it is already
-// 16B-aligned at runtime -- only the declared alignment was blocking the wide load. Size stays 16
-// bytes, so this stays byte-compatible with the jit.inc mirror (which gets the same alignas).
+// 16B-aligned at runtime.
 struct alignas(16) DagLoad {
   uint32_t s[KAWPOW_DAG_LOADS];
 };
@@ -128,15 +110,15 @@ struct Kiss99 {
 };
 
 #include "device.inc"
-#include "jit.inc"
 
 // Per-algo ProgPoW variant: epoch/period divisors (host-side DAG/program selection) plus the keccak
-// seal mode + magic words baked into the kernel. KawPoW and EvrProgPow share SealMode::KAWPOW (magic
-// differs); FiroPow uses SealMode::FIRO (no magic). SealMode is defined in device.inc.
+// seal mode + magic words captured by the kernel. KawPoW, EvrProgPow and MeowPow share SealMode::KAWPOW
+// (magic differs); FiroPow uses SealMode::FIRO and ProgPoW 0.9.2 SealMode::PROGPOW (no magic, all-zero
+// tables). SealMode is defined in device.inc.
 struct KawpowVariant {
   uint32_t epoch_length, period_length;
   SealMode seal;
-  const uint32_t* magic; // 15 words; ignored for SealMode::FIRO
+  const uint32_t* magic; // 15 words; read only for SealMode::KAWPOW
   // Dataset sizing: chfast_init_items == 0 means classic Ethereum sizing (data_sizes.h table, KawPoW);
   // otherwise chfast/EIP-1057 sizing largest_prime(init + epoch*growth)*128 -- FiroPow 1.5 GiB init,
   // EvrProgPow 3 GiB init. Light cache sizing is identical across all three variants.
@@ -148,38 +130,25 @@ struct KawpowVariant {
   // SIZES are computed with a scaled epoch (epoch*4) while the keccak SEED keeps the real epoch. 0
   // disables it (KawPoW/FiroPow/EvrProgPow). MeowPow uses MEOWPOW_DAGCHANGE_EPOCH (110, block 825000).
   uint32_t dagchange_epoch;
-  // Inner-loop ProgPoW shape. KawPoW/FiroPow/EvrProgPow = 32/11/18; MeowPow = 16/6/9. These drive both
-  // make_program() (host) and the search-kernel template instantiation (REGS/CNT_CACHE/CNT_MATH).
+  // Inner-loop ProgPoW shape: KawPoW/FiroPow/EvrProgPow 32/11/18, MeowPow 16/6/9, ProgPoW 0.9.2 32/12/20.
   uint32_t regs, cnt_cache, cnt_math;
+  uint32_t dataset_parents;
+  // Zano numbers its random-math cases from add = 2 (case 0 is clz, 1 popcount); the standard order is
+  // (selector % 11 + math_offset) % 11 with offset 9.
+  uint32_t math_offset;
 };
 
+constexpr uint32_t PROGPOW_NO_MAGIC[15] = {};
+
 constexpr KawpowVariant KAWPOW_VARIANT{
-    KAWPOW_EPOCH_LENGTH, KAWPOW_PERIOD_LENGTH, SealMode::KAWPOW, RAVENCOIN_KAWPOW, 0, 0, 0, 0, 0,
-    KAWPOW_REGS,         KAWPOW_CNT_CACHE,     KAWPOW_CNT_MATH};
-constexpr KawpowVariant FIROPOW_VARIANT{FIROPOW_EPOCH_LENGTH,
-                                        FIROPOW_PERIOD_LENGTH,
-                                        SealMode::FIRO,
-                                        RAVENCOIN_KAWPOW,
-                                        FIRO_FULL_DATASET_INIT_ITEMS,
-                                        FIRO_FULL_DATASET_GROWTH_ITEMS,
-                                        0,
-                                        0,
-                                        0,
-                                        KAWPOW_REGS,
-                                        KAWPOW_CNT_CACHE,
-                                        KAWPOW_CNT_MATH};
-constexpr KawpowVariant EVRPROGPOW_VARIANT{EVRPROGPOW_EPOCH_LENGTH,
-                                           EVRPROGPOW_PERIOD_LENGTH,
-                                           SealMode::KAWPOW,
-                                           EVRMORE_EVRPROGPOW,
-                                           EVR_FULL_DATASET_INIT_ITEMS,
-                                           EVR_FULL_DATASET_GROWTH_ITEMS,
-                                           0,
-                                           0,
-                                           0,
-                                           KAWPOW_REGS,
-                                           KAWPOW_CNT_CACHE,
-                                           KAWPOW_CNT_MATH};
+    KAWPOW_EPOCH_LENGTH, KAWPOW_PERIOD_LENGTH, SealMode::KAWPOW,      RAVENCOIN_KAWPOW, 0, 0, 0, 0, 0,
+    KAWPOW_REGS,         KAWPOW_CNT_CACHE,     KAWPOW_CNT_MATH,       KAWPOW_DATASET_PARENTS, 0};
+constexpr KawpowVariant FIROPOW_VARIANT{
+    FIROPOW_EPOCH_LENGTH, FIROPOW_PERIOD_LENGTH, SealMode::FIRO, RAVENCOIN_KAWPOW, FIRO_FULL_DATASET_INIT_ITEMS,
+    FIRO_FULL_DATASET_GROWTH_ITEMS, 0, 0, 0, KAWPOW_REGS, KAWPOW_CNT_CACHE, KAWPOW_CNT_MATH, KAWPOW_DATASET_PARENTS, 0};
+constexpr KawpowVariant EVRPROGPOW_VARIANT{
+    EVRPROGPOW_EPOCH_LENGTH, EVRPROGPOW_PERIOD_LENGTH, SealMode::KAWPOW, EVRMORE_EVRPROGPOW, EVR_FULL_DATASET_INIT_ITEMS,
+    EVR_FULL_DATASET_GROWTH_ITEMS, 0, 0, 0, KAWPOW_REGS, KAWPOW_CNT_CACHE, KAWPOW_CNT_MATH, KAWPOW_DATASET_PARENTS, 0};
 constexpr KawpowVariant MEOWPOW_VARIANT{MEOWPOW_EPOCH_LENGTH,
                                         MEOWPOW_PERIOD_LENGTH,
                                         SealMode::KAWPOW,
@@ -191,14 +160,25 @@ constexpr KawpowVariant MEOWPOW_VARIANT{MEOWPOW_EPOCH_LENGTH,
                                         MEOWPOW_DAGCHANGE_EPOCH,
                                         MEOWPOW_REGS,
                                         MEOWPOW_CNT_CACHE,
-                                        MEOWPOW_CNT_MATH};
+                                        MEOWPOW_CNT_MATH,
+                                        KAWPOW_DATASET_PARENTS,
+                                        0};
+// Zano and Epic Cash differ only in the math numbering.
+constexpr KawpowVariant PROGPOWZ_VARIANT{
+    PROGPOW_EPOCH_LENGTH, PROGPOW_PERIOD_LENGTH, SealMode::PROGPOW, PROGPOW_NO_MAGIC, 0, 0, 0, 0, 0,
+    KAWPOW_REGS,          PROGPOW_CNT_CACHE,     PROGPOW_CNT_MATH,  PROGPOW_DATASET_PARENTS, 9};
+constexpr KawpowVariant PROGPOW_VARIANT{
+    PROGPOW_EPOCH_LENGTH, PROGPOW_PERIOD_LENGTH, SealMode::PROGPOW, PROGPOW_NO_MAGIC, 0, 0, 0, 0, 0,
+    KAWPOW_REGS,          PROGPOW_CNT_CACHE,     PROGPOW_CNT_MATH,  PROGPOW_DATASET_PARENTS, 0};
 
-// regs/cnt_cache/cnt_math are per-variant (KawPoW 32/11/18; meowpow 16/6/9). They size the dst/src
-// permutation, the kiss99 draw count, and the math src index modulus (REGS*(REGS-1): %992 KawPoW,
-// %240 meowpow). The output arrays stay sized at the 18/11 max; meowpow fills only the active prefix.
-KawpowProgram make_program(const uint64_t period, const uint32_t regs = KAWPOW_REGS,
-                           const uint32_t cnt_cache = KAWPOW_CNT_CACHE, const uint32_t cnt_math = KAWPOW_CNT_MATH) {
+// The shape sizes the dst/src permutation, the kiss99 draw count, and the math src index modulus
+// (REGS*(REGS-1): %992 for 32 registers, %240 for MeowPoW's 16).
+KawpowProgram make_program(const uint64_t period, const KawpowVariant& variant) {
+  const uint32_t regs = variant.regs, cnt_cache = variant.cnt_cache, cnt_math = variant.cnt_math;
   KawpowProgram program{};
+  program.regs = regs;
+  program.cnt_cache = cnt_cache;
+  program.cnt_math = cnt_math;
   uint32_t dst_seq[KAWPOW_REGS], src_seq[KAWPOW_REGS];
 
   for (uint32_t i = 0; i < regs; ++i) {
@@ -239,7 +219,7 @@ KawpowProgram make_program(const uint64_t period, const uint32_t regs = KAWPOW_R
       program.math[math_counter++] = {src1,
                                       src2,
                                       dst_seq[(dst_counter++) % regs],
-                                      math_selector % 11,
+                                      (math_selector % 11 + variant.math_offset) % 11,
                                       merge_selector % 4,
                                       merge_shift(merge_selector)};
     }
@@ -255,4 +235,20 @@ KawpowProgram make_program(const uint64_t period, const uint32_t regs = KAWPOW_R
   return program;
 }
 
-// Named so the per-period specialized bundle can be built ahead of time.
+// Keep the period cache specific to the variant, including the seal even when two variants generate the same
+// program. Program and DAG modulus are specialization constants. The kernel captures the seal at launch.
+// All members are 32-bit words, so the struct has no padding and compares bytewise.
+struct KawpowBundleKey {
+  KawpowProgram program;
+  FastModData dag_mod;
+  SealMode seal;
+  uint32_t magic[15];
+  bool operator==(const KawpowBundleKey& other) const { return std::memcmp(this, &other, sizeof(*this)) == 0; }
+};
+static_assert(sizeof(KawpowBundleKey) == sizeof(uint32_t) * (sizeof(KawpowProgram) / 4 + 4 + 1 + 15));
+
+KawpowBundleKey make_bundle_key(const uint64_t period, const KawpowVariant& variant, const FastModData dag_mod) {
+  KawpowBundleKey key{make_program(period, variant), dag_mod, variant.seal, {}};
+  std::copy_n(variant.magic, 15, key.magic);
+  return key;
+}

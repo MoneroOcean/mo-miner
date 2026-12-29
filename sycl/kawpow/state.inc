@@ -1,4 +1,7 @@
 class KawpowSgKernel;
+#if defined(MOM_KAWPOW_INTEL_LARGE_GRF)
+class KawpowSgLargeGrfKernel;
+#endif
 
 // Admit shuffles only when selected subgroup widths can hold complete 16-lane teams.
 static bool kawpow_subgroup_exchange_supported(const sycl::device& device) {
@@ -26,114 +29,115 @@ static bool kawpow_default_subgroup_exchange(const sycl::device& device) {
   return (build < 30000u || build >= 35000u) && mom_intel_eu_simd_width(device) != 8;
 }
 
+// Linux Alchemist (SIMD8 EUs, 32-byte GRFs) spills 288-352 B and stalls SLM cache reads in the
+// 128-GRF SIMD16 subgroup kernel, while the SIMD8 SLM fallback pays 1,073 work-group barriers per
+// thread and caps Xe-core residency via >16 KiB SLM per 256-item group. With a 256-entry GRF file,
+// the 16 KiB cache-only subgroup kernel fits 4 work-groups (64 SIMD16 threads, full 256-GRF EU
+// capacity) per Xe-core with zero spills. Restrict to ProgPoW 0.9.2 (progpow, progpowz) so the
+// other ProgPoW variants keep their measured paths unchanged.
+static bool kawpow_alchemist_progpow_large_grf([[maybe_unused]] const sycl::device& device) {
+#if defined(MOM_KAWPOW_INTEL_LARGE_GRF)
+  if (!kawpow_subgroup_exchange_supported(device) || !mom_is_linux_alchemist(device)) return false;
+  const uint32_t build = mom_driver_build(device);
+  return build < 30000u || build >= 35000u;
+#else
+  return false;
+#endif
+}
+
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-// The AdaptiveCpp CUDA worker serves NVIDIA below SM 8.0 (and every card of a rig whose lowest card is). Its JIT lowers
-// the stock search with each round's DAG load right before its first use, and on SM 7.x with mix in a 128-byte stack
-// frame. The overlapped form (kawpow_search_dev's OVERLAP, with kawpow.cpp's cold seed and digest words) removes both
-// and pays for the 32/11/18 program of KawPoW, FiroPoW and EvrProgPoW. MeowPoW's 16/6/9 program lost 1.6-12.3% with
-// it, so the gate is the program shape. nvidia-features.h's kawpow_overlap_form admits the architectures (SM 6.1 and
-// SM 7.0 or newer; not an unknown architecture (0) nor AMD devices of a combined CUDA and HIP build).
-// MOM_KAWPOW_ACPP_OVERLAP=0 returns NVIDIA to the stock form, for A/B runs and as a field fallback.
-static bool kawpow_overlap_search(const sycl::device& device, const unsigned regs) {
-  return regs == KAWPOW_REGS && mom_is_cuda(device) &&
-         mom::nvidia::kawpow_overlap_form(mom::nvidia::compute_capability(device)) &&
-         mom_env_flag("MOM_KAWPOW_ACPP_OVERLAP").value_or(true);
+// MOM_KAWPOW_FORM=<bits> (test knob, wins over the defaults and MOM_KAWPOW_ACPP_OVERLAP) sets the form of every
+// program on every NVIDIA card, so one card runs and dumps another architecture's form or any other combination:
+// 1 unrolled fill and lane hash, 2 guarded DAG loads, 4 cold seed and digest words, 8 evict-first DAG loads. A value
+// outside 0-15 fails the search.
+static std::optional<unsigned> kawpow_form_override() {
+  const char* const value = std::getenv("MOM_KAWPOW_FORM");
+  if (!value || !*value) return std::nullopt;
+  unsigned long bits = 0;
+  if (!mom_parse_env_ulong("MOM_KAWPOW_FORM", bits) || bits > 15)
+    throw std::string("MOM_KAWPOW_FORM must be a number from 0 to 15");
+  return static_cast<unsigned>(bits);
 }
 
-// Within the overlapped form, the seed and digest words live in volatile thread-local memory where nvidia-features.h's
-// kawpow_overlap_cold_words admits the architecture (kawpow.cpp search_nonce).
-static bool kawpow_cold_words(const sycl::device& device, const unsigned regs) {
-  return kawpow_overlap_search(device, regs) &&
-         mom::nvidia::kawpow_overlap_cold_words(mom::nvidia::compute_capability(device));
+// On older NVIDIA GPUs the stock search can put mix on the stack and delay the DAG load until its first use.
+// Unroll the 32-register programs and choose load scheduling and seed storage by architecture. MeowPoW's shorter
+// program lost 1.6-12.3% with the guarded form and keeps the stock search. MOM_KAWPOW_ACPP_OVERLAP=0 forces stock.
+static unsigned kawpow_form(const sycl::device& device, const unsigned regs) {
+  if (!mom_is_cuda(device)) return 0;
+  if (const std::optional<unsigned> form = kawpow_form_override()) return *form;
+  const int sm = mom::nvidia::compute_capability(device);
+  if (regs != KAWPOW_REGS || !mom::nvidia::kawpow_overlap_form(sm) ||
+      !mom_env_flag("MOM_KAWPOW_ACPP_OVERLAP").value_or(true))
+    return 0;
+  return KAWPOW_FORM_UNROLL | (mom::nvidia::kawpow_guarded_dag(sm) ? KAWPOW_FORM_GUARD : 0) |
+         (mom::nvidia::kawpow_overlap_cold_words(sm) ? KAWPOW_FORM_COLD : 0) |
+         (mom::nvidia::kawpow_stream_dag(sm) ? KAWPOW_FORM_STREAM : 0);
 }
 
-// Within the overlapped form, each round's DAG entry loads evict-first where nvidia-features.h's kawpow_stream_dag
-// admits the architecture (device.inc kawpow_dag_entry).
-static bool kawpow_stream_dag_load(const sycl::device& device, const unsigned regs) {
-  return kawpow_overlap_search(device, regs) && mom::nvidia::kawpow_stream_dag(mom::nvidia::compute_capability(device));
-}
-
-// MeowPoW's program searches in 256-wide work-groups where nvidia-features.h's meowpow_workgroup_256 admits the
-// architecture; MOM_KAWPOW_WORKGROUP still overrides every program (State::kawpow_workgroup).
-static bool kawpow_meowpow_workgroup_256(const sycl::device& device, const unsigned regs) {
-  return regs == MEOWPOW_REGS && mom_is_cuda(device) &&
-         mom::nvidia::meowpow_workgroup_256(mom::nvidia::compute_capability(device));
+// Stream the DAG except for a prefix sized to three quarters of L2. Compared with streaming every page,
+// KawPoW gained 0.3% on RTX 4060 Ti (32 MiB L2) and was unchanged on RTX 3060 (3 MiB).
+static uint32_t kawpow_l2_keep_pages(const sycl::device& device) {
+  uint32_t mib = 0;
+  const uint64_t bytes = mom_parse_env_u32("MOM_KAWPOW_L2_KEEP_MIB", mib)
+                             ? static_cast<uint64_t>(mib) << 20
+                             : device.get_info<sycl::info::device::global_mem_cache_size>() / 4 * 3;
+  // Each page has 16 lane entries. The device compares their 32-bit offsets against pages * KAWPOW_LANES.
+  return static_cast<uint32_t>(std::min<uint64_t>(bytes / 256, UINT32_MAX / KAWPOW_LANES));
 }
 #endif
 
-class State {
-public:
-  sycl::device device;
-  sycl::queue queue;
-  bool shared_io, shared_dag;
+// Linux CUDA uses 256 threads on compact GPUs (36-CU RTX 5060 Ti gained 5-6%) and 128 on wider GPUs (60-CU L4).
+// Below SM 8.0, 128 won at every width. A V100S limited to 80/40/20 SMs ran 42.44/32.23/18.48 MH/s at 128 against
+// 39.32/25.94/14.08 at 256. MeowPoW keeps its measured 256-thread groups on SM 7.0 and 8.6 regardless of width.
+static unsigned kawpow_default_workgroup(const sycl::device& dev, [[maybe_unused]] const unsigned regs) {
+  if (dev.is_cpu()) return 128;
+#if !defined(_WIN32)
+  if (!mom_is_cuda(dev)) return 256;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  const int sm = mom::nvidia::compute_capability(dev);
+  if (regs == MEOWPOW_REGS && mom::nvidia::meowpow_workgroup_256(sm)) return 256;
+  if (sm < 80) return 128;
+#endif
+  if (dev.get_info<sycl::info::device::max_compute_units>() >= 48) return 128;
+#endif
+  return 256;
+}
+
+struct State : EthashState<KawpowResult> {
   UsmPtr<uint8_t> input;
-  UsmPtr<uint32_t> light_cache;
-  UsmPtr<uint32_t> dag;
-  UsmPtr<KawpowResult> result;
-  uint32_t input_cap = 0;
-  uint64_t light_cache_words = 0, dag_words = 0;
-  uint32_t epoch = UINT32_MAX;
-  uint64_t period = UINT64_MAX;
-  KawpowProgram program{};
-  // Search work-group of the 32/11/18 programs and of MeowPoW's 16/6/9 program.
+  uint32_t dataset_parents = 0;
+  // Search work-groups for the 32-register programs and MeowPoW's 16-register program.
   unsigned workgroup, meowpow_workgroup;
-  bool default_subgroup_exchange;
-  std::mutex mutex;
+  bool default_subgroup_exchange, alchemist_progpow_large_grf;
 
-  // Active ProgPoW seal (set per-call from the variant, under `mutex`). On CUDA it is baked into the
-  // JIT source (kawpow_emit_seal); on Intel/spir64 it rides in via SealParams. A device's State
-  // is shared across the kawpow/firopow/evrprogpow entrypoints, so the seal can change between calls
-  // and participates in the bundle cache key below (a seal change forces a rebuild).
-  SealMode seal = SealMode::KAWPOW;
-  uint32_t magic[15] = {};
-  // Active inner-loop shape (set per-call from the variant, under `mutex`, like seal/magic). MeowPow
-  // (16/6/9) differs from the 32/11/18 of the other variants; it drives make_program() and selects the
-  // search-kernel template instantiation. Participates in the bundle cache key (a shape change rebuilds:
-  // the CUDA JIT bakes a different program; the Intel kernel branches on it but the baked program
-  // changes shape). regs<=KAWPOW_REGS, cnt_cache<=KAWPOW_CNT_CACHE, cnt_math<=KAWPOW_CNT_MATH.
-  uint32_t regs = KAWPOW_REGS, cnt_cache = KAWPOW_CNT_CACHE, cnt_math = KAWPOW_CNT_MATH;
-
-  // Per-period executable bundles (Intel: program/dag spec constants baked in; CUDA: source-JIT'd
-  // kernel). The next period's bundle is built on a worker thread while the current one mines, so
-  // the period switch no longer stalls hashing on the build.
-  std::unique_ptr<MomExecutableKernelBundle> period_bundle;
-  uint64_t period_bundle_period = UINT64_MAX;
-  uint32_t period_bundle_epoch = UINT32_MAX;
-  uint32_t period_bundle_dag_items = 0; // bundles bake the DAG modulus (compact test vs full DAG)
-  SealMode period_bundle_seal = SealMode::KAWPOW;
-  uint32_t period_bundle_magic[15] = {}, period_bundle_regs = KAWPOW_REGS, period_bundle_cnt_cache = KAWPOW_CNT_CACHE;
-  uint32_t period_bundle_cnt_math = KAWPOW_CNT_MATH;
-  std::unique_ptr<MomExecutableKernelBundle> next_bundle;
-  uint64_t next_bundle_period = UINT64_MAX;
-  uint32_t next_bundle_epoch = UINT32_MAX, next_bundle_dag_items = 0;
-  SealMode next_bundle_seal = SealMode::KAWPOW;
-  uint32_t next_bundle_magic[15] = {}, next_bundle_regs = KAWPOW_REGS, next_bundle_cnt_cache = KAWPOW_CNT_CACHE;
-  uint32_t next_bundle_cnt_math = KAWPOW_CNT_MATH;
+  // Prefetch the next subgroup bundle while the current period mines. AdaptiveCpp specializes at launch,
+  // and portable OpenCL uses only local-memory exchange.
+#if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
+  std::unique_ptr<MomExecutableKernelBundle> period_bundle, next_bundle;
+  KawpowBundleKey period_bundle_key{}, next_bundle_key{};
   std::thread prefetch_thread;
+#endif
 
-  // CUDA kawpow path (decided once, then stable for this device's lifetime): the source-JIT folds
-  // the per-period ProgPoW program for full speed, but needs a working runtime kernel_compiler
-  // (libsycl-jit + a CUDA target). If the first build's JIT throws (e.g. an old driver or a host
-  // missing libdevice), fall back permanently to the AOT spec-constant kernel -- correct, just
-  // unfolded (~3x slower). -1 = undecided, 1 = JIT, 0 = spec-const. MOM_KAWPOW_JIT=0/1 forces a path.
-  // Atomic because the prefetch thread reads/writes it while the launch path reads it.
-  std::atomic<int> cuda_use_jit{-1};
-  // DAG pages the CUDA source-JIT search keeps L2-resident (kawpow_l2_keep_pages); fixed per device.
+  // MOM_LOOP_STATS launch times of the current period.
+  uint64_t stats_period = UINT64_MAX, stats_launches = 0, stats_us = 0, stats_wall_start_us = 0;
+  const KawpowVariant* stats_variant = nullptr;
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   uint32_t l2_keep_pages = 0;
+#endif
 
   // Bind allocations and launch policy to one device shared by all variants.
   explicit State(const std::string& dev_str)
-      : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(mom_io_usm_shared(device)), shared_dag(shared_io), workgroup(kawpow_workgroup(device, KAWPOW_REGS)),
+      : EthashState(dev_str), workgroup(kawpow_workgroup(device, KAWPOW_REGS)),
         meowpow_workgroup(kawpow_workgroup(device, MEOWPOW_REGS)),
-        default_subgroup_exchange(kawpow_default_subgroup_exchange(device)) {
+        default_subgroup_exchange(kawpow_default_subgroup_exchange(device)),
+        alchemist_progpow_large_grf(kawpow_alchemist_progpow_large_grf(device)) {
     if (!mom_has_usm_shared(device)) { throw std::string("kawpow SYCL device does not support required allocations"); }
-#if defined(MOM_SYCL_HAS_CUDA)
-    if (mom_is_cuda(device))
-      l2_keep_pages = kawpow_l2_keep_pages(device, mom::nvidia::compute_capability(device) == 120);
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    if (mom_is_cuda(device)) l2_keep_pages = kawpow_l2_keep_pages(device);
 #endif
 
-    if (device.is_gpu() && sycl_is_level_zero_gpu(device) && !default_subgroup_exchange) {
+    if (device.is_gpu() && sycl_is_level_zero_gpu(device) && !default_subgroup_exchange &&
+        !alchemist_progpow_large_grf) {
       std::fprintf(stderr, "kawpow: Intel driver build %u uses stable local-memory exchange\n",
                    mom_driver_build(device));
     }
@@ -141,32 +145,20 @@ public:
 
   // Join background compilation and drain kernels before releasing their state.
   ~State() {
+#if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
     if (prefetch_thread.joinable()) prefetch_thread.join();
-    sycl_cleanup_noexcept("kawpow wait", [&] { queue.wait_and_throw(); });
-    sycl_cleanup_noexcept("kawpow release", [&] { release(); });
+#endif
+    drainForCleanup("kawpow wait");
   }
 
   // Choose the backend search default, then apply its validated override.
-  static unsigned kawpow_workgroup(const sycl::device& dev, [[maybe_unused]] const unsigned regs) {
-    // Windows CUDA, Intel, and HIP use 256 as before. On Linux CUDA, compact GPUs benefit from local 256 (36-CU RTX
-    // 5060 Ti: +5--6%), while wider GPUs have enough resident blocks at local 128 (60-CU L4 winner). Use the portable
-    // compute-unit count rather than a product-name list so future devices choose a reasonable side of the same
-    // occupancy tradeoff. NVIDIA below SM 8.0 (this AdaptiveCpp worker on Linux) prefers 128 at every width: a Tesla
-    // V100S limited by CUDA MPS to 80/40/20 SMs ran 42.44/32.23/18.48 MH/s at 128 against 39.32/25.94/14.08 at 256;
-    // MeowPoW's shorter program is the exception where kawpow_meowpow_workgroup_256 admits the architecture.
-#if defined(_WIN32)
-    const unsigned gpu_default = 256;
-#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-    const unsigned gpu_default = kawpow_meowpow_workgroup_256(dev, regs) ? 256 : 128;
-#else
-    const bool wide_cuda = mom_is_cuda(dev) && dev.get_info<sycl::info::device::max_compute_units>() >= 48;
-    const unsigned gpu_default = wide_cuda ? 128 : 256;
-#endif
-    // Both exchanges use the cache; reserve the exact share[WG] and offsets[WG/16] footprint so
-    // changing to the SLM fallback never inherits a workgroup that only fits the subgroup path.
+  static unsigned kawpow_workgroup(const sycl::device& dev, const unsigned regs) {
+    // Both exchanges use the cache; reserve the exact share[WG] and offsets[WG/16 * KAWPOW_OFFSET_SLOTS] footprint
+    // so changing to the SLM fallback never inherits a workgroup that only fits the subgroup path.
     // intensity.inc admits the same override set when it sizes the batch.
-    return sycl_env_workgroup(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512}, dev.is_cpu() ? 128 : gpu_default,
-                              KAWPOW_CACHE_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), KAWPOW_LANES);
+    return sycl_env_workgroup(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512}, kawpow_default_workgroup(dev, regs),
+                              KAWPOW_CACHE_WORDS * sizeof(uint32_t), sizeof(uint32_t),
+                              KAWPOW_OFFSET_SLOTS * sizeof(uint32_t), KAWPOW_LANES);
   }
 
   // DAG nodes per dispatch, or 0 for one dispatch; MOM_KAWPOW_DAG_CHUNK_NODES overrides.
@@ -181,58 +173,49 @@ public:
     return ethash_dag_chunk_nodes(dev, "MOM_KAWPOW_DAG_CHUNK_NODES", gpu_default);
   }
 
-  // Invalidate DAG/program keys along with their persistent allocations.
-  void release() {
-    // Source-built bundles must die while DPC++'s ProgramManager is still alive. In particular, the
-    // CUDA kernel_compiler registers dynamic device images whose bundle destructor calls
-    // ProgramManager::removeImages(). Keep this explicit (rather than relying on member destruction)
-    // so shutdown never leaves an outstanding prefetch/period image behind the queue allocations.
-    next_bundle.reset();
-    period_bundle.reset();
-    input.reset();
-    light_cache.reset();
-    dag.reset();
-    result.reset();
-    input_cap = 0;
-    light_cache_words = 0;
-    dag_words = 0;
-    epoch = UINT32_MAX;
-    period = UINT64_MAX;
-  }
-
-  // Grow job buffers only after queued consumers finish.
-  void ensure_input(const unsigned input_size) {
-    mom_ensure_pow_io(queue, shared_io, input, input_cap, input_size, nullptr, result,
-                      "Can't allocate kawpow SYCL input buffers");
-  }
-
-  // Variants may change buffer sizes at the same epoch. Even when MeowPow scales the sizes,
-  // the seed uses the unscaled epoch.
-  void ensure_epoch(const uint32_t new_epoch, const uint64_t new_cache_bytes, const uint64_t new_dag_bytes,
-                    const bool should_log) {
-    if (new_epoch >= 2048 || !new_cache_bytes || !new_dag_bytes ||
-        new_cache_bytes % (NODE_WORDS * sizeof(uint32_t)) != 0 ||
-        new_dag_bytes % (NODE_WORDS * sizeof(uint32_t)) != 0) {
-      throw std::string("Bad kawpow epoch");
+  // MOM_LOOP_STATS: at the first launch of each period (or variant), print its time from entry to the end of its wait
+  // beside the mean of the previous period's later launches; the difference is the flip's stall. `wall` is the time
+  // from the end of the previous period's first launch to this entry: above `over` times the mean, time was lost
+  // outside the launches (host work between them, a background build competing for the CPU).
+  void record_launch(const uint64_t period, const KawpowVariant& variant, const uint64_t enter_us,
+                     const uint64_t submit_us, const uint64_t end_us) {
+    if (period == stats_period && &variant == stats_variant) {
+      ++stats_launches;
+      stats_us += end_us - enter_us;
+      return;
     }
+    if (stats_variant && stats_launches)
+      std::fprintf(stderr,
+                   "KAWFLIP t=%llu period=%llu first=%.1fms (to submit %.1f) previous=%.1fms over %llu wall=%.1fms\n",
+                   static_cast<unsigned long long>(time(nullptr)), static_cast<unsigned long long>(period),
+                   (end_us - enter_us) / 1e3, (submit_us - enter_us) / 1e3, stats_us / 1e3 / stats_launches,
+                   static_cast<unsigned long long>(stats_launches), (enter_us - stats_wall_start_us) / 1e3);
+    stats_period = period;
+    stats_variant = &variant;
+    stats_launches = stats_us = 0;
+    stats_wall_start_us = end_us;
+  }
 
-    const uint64_t new_light_cache_words = new_cache_bytes / sizeof(uint32_t);
-    const uint64_t new_dag_words = new_dag_bytes / sizeof(uint32_t);
-    if (!ethash_dag_words_addressable(new_dag_words)) throw std::string("KawPow DAG exceeds 32-bit word addressing");
-    if (epoch == new_epoch && light_cache_words == new_light_cache_words && dag_words == new_dag_words && light_cache &&
-        dag)
+  // Variants may change buffer sizes or dataset parents at the same epoch. Even when MeowPow scales
+  // the sizes, the seed uses the unscaled epoch.
+  void ensure_epoch(const uint32_t new_epoch, const uint64_t new_cache_bytes, const uint64_t new_dag_bytes,
+                    const uint32_t new_parents, const bool should_log) {
+    if (ethash_epoch_ready(*this, new_epoch, dataset_parents == new_parents, new_cache_bytes, new_dag_bytes,
+                           ETHASH_HASH_BYTES, "Bad kawpow epoch", "KawPow DAG exceeds 32-bit word addressing"))
       return;
 
     // Invalidate the old key before an in-place rebuild can fail; it must not remain reusable.
     epoch = UINT32_MAX;
-    const uint64_t elapsed_ms = mom_rebuild_ethash_epoch_dag(
-        queue, device, light_cache, light_cache_words, dag, dag_words, new_cache_bytes, new_dag_bytes, new_epoch,
-        shared_dag, ethash_dag_workgroup(device, "MOM_KAWPOW_DAG_WORKGROUP"), kawpow_dag_chunk_nodes(device),
-        "Can't calculate kawpow light cache", "Can't allocate kawpow DAG buffers", "kawpow cache upload",
-        compute_light_cache, upload_ethash_light_cache, generate_ethash_dag<KAWPOW_DATASET_PARENTS>,
+    const uint64_t elapsed_ms = rebuild_ethash_epoch(
+        *this, new_cache_bytes, new_dag_bytes, new_epoch, ethash_dag_workgroup(device, "MOM_KAWPOW_DAG_WORKGROUP"),
+        kawpow_dag_chunk_nodes(device), "Can't calculate kawpow light cache", "Can't allocate kawpow DAG buffers",
+        "kawpow cache upload",
+        new_parents == PROGPOW_DATASET_PARENTS ? generate_ethash_dag<PROGPOW_DATASET_PARENTS>
+                                               : generate_ethash_dag<KAWPOW_DATASET_PARENTS>,
         [](bool, uint64_t) {});
 
     epoch = new_epoch;
+    dataset_parents = new_parents;
     if (should_log) {
       char elapsed[32];
       mom_format_duration_ms(elapsed, sizeof(elapsed), elapsed_ms);
@@ -240,164 +223,44 @@ public:
     }
   }
 
-  // Regenerate the deterministic program when period or variant shape changes.
-  void ensure_period(const uint64_t new_period) {
-    // The program shape (regs/cnt_*) can change with the algo even at an unchanged period, so rebuild
-    // when either changes. period_shape tracks the shape the cached program was generated with.
-    if (period == new_period && program_shape_regs == regs && program_shape_cnt_cache == cnt_cache &&
-        program_shape_cnt_math == cnt_math)
-      return;
-    program = make_program(new_period, regs, cnt_cache, cnt_math);
-    period = new_period;
-    program_shape_regs = regs;
-    program_shape_cnt_cache = cnt_cache;
-    program_shape_cnt_math = cnt_math;
-  }
-  uint32_t program_shape_regs = KAWPOW_REGS, program_shape_cnt_cache = KAWPOW_CNT_CACHE;
-  uint32_t program_shape_cnt_math = KAWPOW_CNT_MATH;
-
-  // build_seal / build_magic / build_regs+cnt are passed by value (not read from the members) so the
-  // prefetch thread, which calls this off the state mutex, never races kawpow_core writing state.*. Only
-  // the source-JIT path bakes the seal/shape; the Intel spec-const path gets seal+shape via SealParams at
-  // launch (and the per-shape make_program already bakes the right program into the spec constant).
-  std::unique_ptr<MomExecutableKernelBundle>
-  build_period_bundle(const uint64_t new_period, const FastModData dag_mod, const SealMode build_seal,
-                      const uint32_t build_magic[15], const uint32_t build_regs, const uint32_t build_cnt_cache,
-                      const uint32_t build_cnt_math) {
-#if defined(MOM_SYCL_ADAPTIVECPP) || defined(MOM_SYCL_PORTABLE_OPENCL)
-    (void)new_period;
-    (void)dag_mod;
-    (void)build_seal;
-    (void)build_magic;
-    (void)build_regs;
-    (void)build_cnt_cache;
-    (void)build_cnt_math;
-    return std::make_unique<MomExecutableKernelBundle>();
-#else
-#if defined(MOM_SYCL_HAS_CUDA)
-    // CUDA: the source-JIT folds the per-period program to straight-line const ops (full speed); the
-    // AOT spec-constant kernel below is correct but ~3x slower because spec constants do NOT fold on
-    // the nvptx backend. Default to JIT; fall back to spec-const if the runtime kernel_compiler is
-    // unavailable (see cuda_use_jit). MOM_KAWPOW_JIT=0/1 forces a path (1 = JIT, no fallback).
-    if (mom_is_cuda(device)) {
-      if (cuda_use_jit.load() < 0) {
-        if (const std::optional<bool> forced = mom_env_flag("MOM_KAWPOW_JIT")) cuda_use_jit.store(*forced ? 1 : 0);
-      }
-      if (cuda_use_jit.load() != 0) { // 1 (committed JIT) or -1 (undecided -> try JIT)
-        try {
-          // Compile the search kernel from SYCL source with the period program baked in as a const struct (folds the
-          // random-math interpreter). Device body is sycl/kawpow/device.inc. The per-algo keccak seal (mode + magic) is
-          // also baked in (kawpow_emit_seal) so firopow / evrprogpow compute the correct seal on CUDA; emitted after
-          // kawpow_device_src() (defines SealMode) and before the WRAPPER (reads JIT_SEAL/JIT_MAGIC).
-          namespace syclex = sycl::ext::oneapi::experimental;
-          const std::string kernel_name = kawpow_jit_kernel_name(
-              new_period, dag_mod, build_seal, build_magic, build_regs, build_cnt_cache, build_cnt_math, l2_keep_pages);
-          const std::string src =
-              kawpow_emit_l2_keep(l2_keep_pages) + KAWPOW_JIT_PRELUDE + kawpow_device_src() +
-              kawpow_emit_baked(make_program(new_period, build_regs, build_cnt_cache, build_cnt_math), dag_mod) +
-              kawpow_emit_seal(build_seal, build_magic) +
-              kawpow_emit_shape(build_regs, build_cnt_cache, build_cnt_math) + kawpow_named_jit_wrapper(kernel_name);
-          auto kb_src =
-              syclex::create_kernel_bundle_from_source(queue.get_context(), syclex::source_language::sycl, src);
-          // Build for THIS device explicitly: without the device list the kernel_compiler targets a
-          // generic nvptx default (sm_75 -> CUDA_ERROR_NO_BINARY on newer GPUs / needs sm_75 libdevice).
-          // Passing the device makes it compile for the device's actual arch (e.g. sm_89 on an L4).
-          const std::vector<sycl::device> jit_devs{device};
-          auto exe = syclex::build(kb_src, jit_devs);
-          cuda_use_jit.store(1);
-          return std::make_unique<sycl::kernel_bundle<sycl::bundle_state::executable>>(std::move(exe));
-        } catch (const std::exception& e) {
-          // Committed to JIT (user forced it, or an earlier period already JIT'd): a failure now is a
-          // real error. Undecided (first build probing): fall back permanently to spec-const.
-          if (cuda_use_jit.load() == 1) throw;
-          fprintf(stderr,
-                  "kawpow: CUDA source-JIT unavailable (%s); using the slower AOT "
-                  "spec-constant kernel\n",
-                  e.what());
-          cuda_use_jit.store(0);
-        }
-      }
-      // cuda_use_jit == 0: fall through to the spec-constant build below.
-    }
+#if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
+  // The key holds everything the bundle bakes in. The prefetch thread calls this off the state mutex
+  // with its own copy of the key.
+  std::unique_ptr<MomExecutableKernelBundle> build_period_bundle(const KawpowBundleKey& key) {
+    const sycl::kernel_id kernel_id =
+#if defined(MOM_KAWPOW_INTEL_LARGE_GRF)
+        (alchemist_progpow_large_grf && key.seal == SealMode::PROGPOW) ? sycl::get_kernel_id<KawpowSgLargeGrfKernel>() :
 #endif
-    // Intel/spir64: SYCL-2020 specialization constants fold the per-period program at JIT time.
-    auto input = sycl::get_kernel_bundle<sycl::bundle_state::input>(queue.get_context(), {device},
-                                                                    {sycl::get_kernel_id<KawpowSgKernel>()});
-    input.set_specialization_constant<kawpow_program_id>(
-        make_program(new_period, build_regs, build_cnt_cache, build_cnt_math));
-    input.set_specialization_constant<kawpow_dag_mod_id>(dag_mod);
-    return std::make_unique<sycl::kernel_bundle<sycl::bundle_state::executable>>(sycl::build(input));
-#endif
+                                                                       sycl::get_kernel_id<KawpowSgKernel>();
+    auto input = sycl::get_kernel_bundle<sycl::bundle_state::input>(queue.get_context(), {device}, {kernel_id});
+    input.set_specialization_constant<kawpow_program_id>(key.program);
+    input.set_specialization_constant<kawpow_dag_mod_id>(key.dag_mod);
+    return std::make_unique<MomExecutableKernelBundle>(sycl::build(input));
   }
 
-  // The seal AND the inner-loop shape participate in the cache key: a device's State is shared
-  // across the kawpow/firopow/evrprogpow/meowpow entrypoints, so an algo switch can change the seal or
-  // shape even when period/epoch are unchanged -- it must force a rebuild. `b*` are the current call's.
-  static bool bundle_key_eq(const SealMode a, const uint32_t am[15], const uint32_t ar, const uint32_t ac,
-                            const uint32_t amth, const SealMode b, const uint32_t bm[15], const uint32_t br,
-                            const uint32_t bc, const uint32_t bmth) {
-    if (a != b || ar != br || ac != bc || amth != bmth) return false;
-    for (unsigned i = 0; i < 15; ++i)
-      if (am[i] != bm[i]) return false;
-    return true;
-  }
-
-  // Reuse or await the matching executable, then prefetch the following period.
-  void ensure_period_bundle(const uint64_t new_period, const uint32_t new_epoch, const FastModData dag_mod,
+  // Reuse or await the matching executable, then prefetch the following period. A device's State is shared by every
+  // ProgPoW variant, so an algorithm switch at an unchanged period must rebuild: the content key guarantees it.
+  void ensure_period_bundle(const uint64_t period, const KawpowVariant& variant, const KawpowBundleKey& key,
                             const bool prefetch_next) {
-    const bool current_matches =
-        period_bundle && period_bundle_period == new_period && period_bundle_epoch == new_epoch &&
-        period_bundle_dag_items == dag_mod.divisor &&
-        bundle_key_eq(period_bundle_seal, period_bundle_magic, period_bundle_regs, period_bundle_cnt_cache,
-                      period_bundle_cnt_math, seal, magic, regs, cnt_cache, cnt_math);
-    if (current_matches) {
+    if (period_bundle && period_bundle_key == key) {
       // A mining job following a benchmark may reuse the benchmark's current bundle. Start the
       // normal next-period prefetch then, without rebuilding the current period.
       if (!prefetch_next || prefetch_thread.joinable() || next_bundle) return;
     } else {
       if (prefetch_thread.joinable()) prefetch_thread.join();
-      if (next_bundle && next_bundle_period == new_period && next_bundle_epoch == new_epoch &&
-          next_bundle_dag_items == dag_mod.divisor &&
-          bundle_key_eq(next_bundle_seal, next_bundle_magic, next_bundle_regs, next_bundle_cnt_cache,
-                        next_bundle_cnt_math, seal, magic, regs, cnt_cache, cnt_math)) {
-        period_bundle = std::move(next_bundle);
-      } else {
-        period_bundle = build_period_bundle(new_period, dag_mod, seal, magic, regs, cnt_cache, cnt_math);
-      }
-      period_bundle_period = new_period;
-      period_bundle_epoch = new_epoch;
-      period_bundle_dag_items = dag_mod.divisor;
-      period_bundle_seal = seal;
-      for (unsigned i = 0; i < 15; ++i) period_bundle_magic[i] = magic[i];
-      period_bundle_regs = regs;
-      period_bundle_cnt_cache = cnt_cache;
-      period_bundle_cnt_math = cnt_math;
-
+      period_bundle = next_bundle && next_bundle_key == key ? std::move(next_bundle) : build_period_bundle(key);
+      period_bundle_key = key;
       next_bundle.reset();
     }
 
     if (!prefetch_next) return;
 
-    next_bundle_period = new_period + 1;
-    next_bundle_epoch = new_epoch;
-    next_bundle_dag_items = dag_mod.divisor;
-    next_bundle_seal = seal;
-    for (unsigned i = 0; i < 15; ++i) next_bundle_magic[i] = magic[i];
-    next_bundle_regs = regs;
-    next_bundle_cnt_cache = cnt_cache;
-    next_bundle_cnt_math = cnt_math;
-    // Capture seal/magic/shape by value so the prefetch build is race-free w.r.t. a concurrent algo
-    // switch writing state.* on the next call (FiroPow rebuilds every block, so this runs).
-    SealMode pf_seal = seal;
-    std::array<uint32_t, 15> pf_magic;
-    for (unsigned i = 0; i < 15; ++i) pf_magic[i] = magic[i];
-    const uint32_t pf_regs = regs, pf_cnt_cache = cnt_cache, pf_cnt_math = cnt_math;
-    prefetch_thread = std::thread(
-        [this, next_period = new_period + 1, dag_mod, pf_seal, pf_magic, pf_regs, pf_cnt_cache, pf_cnt_math] {
+    next_bundle_key = make_bundle_key(period + 1, variant, key.dag_mod);
+    prefetch_thread = std::thread([this, next_key = next_bundle_key] {
       try {
-        next_bundle =
-            build_period_bundle(next_period, dag_mod, pf_seal, pf_magic.data(), pf_regs, pf_cnt_cache, pf_cnt_math);
+        next_bundle = build_period_bundle(next_key);
       } catch (...) { next_bundle.reset(); }
     });
   }
+#endif
 };

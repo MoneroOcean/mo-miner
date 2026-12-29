@@ -2,39 +2,25 @@
 
 // SYCL KawPow implementation based on XMRig's KawPow reference and OpenCL runner structure.
 
-#include <sycl/sycl.hpp>
+#include "../lib-internal.h"
 
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <chrono>
-#include <cstddef>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <iterator>
-#include <ctime>
-#include <fstream>
-#include <limits>
-#include <memory>
-#include <mutex>
-#include <sstream>
-#include <thread>
-#include <vector>
-
-#if defined(_MSC_VER)
-#include <intrin.h>
+#if defined(__linux__) && !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(__NVPTX__) && \
+    !defined(__AMDGCN__) && !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL) &&           \
+    __has_include(<sycl/ext/intel/experimental/grf_size_properties.hpp>)
+#include <sycl/ext/intel/experimental/grf_size_properties.hpp>
+#define MOM_KAWPOW_INTEL_LARGE_GRF 1
 #endif
 
-#include "../lib-internal.h"
+#include <ctime>
+#include <iterator>
+
 #include "../nvidia-features.h"
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && defined(__acpp_if_target_sscp)
 #include "../nvidia-matrix.h"
 #endif
 #include "../../native/consts.h"
 #include "../../native/job-boundary.h"
-#include "../../xmrig/3rdparty/libethash/ethash.h"
-#include "../../xmrig/3rdparty/libethash/data_sizes.h"
+#include "../etchash/ethash.h"
 
 #include "epoch.h"
 
@@ -43,7 +29,17 @@ namespace mom_kawpow {
 #include "program.inc"
 #include "../keccak-f1600-pair.inc"
 #include "../ethash-dag.inc"
+#include "../ethash-epoch.inc"
 #include "state.inc"
+
+// The host restarts the hashrate window on a new Epic epoch by this length.
+static_assert(PROGPOW_EPOCH_LENGTH == mom::job_boundary::PROGPOW_EPOCH_LENGTH);
+
+// EIP-1057 sizes use a prime number of 128-byte dataset or 64-byte cache items.
+static uint64_t chfastBytes(uint32_t epoch, int initial, int growth, unsigned itemBytes) {
+  const int upper = initial + static_cast<int>(epoch) * growth;
+  return upper < 2 ? 0 : ethash_find_largest_prime(static_cast<uint64_t>(upper)) * itemBytes;
+}
 
 // The portable correctness fixture still builds and searches a real ProgPoW cache/DAG, but keeps
 // the allocation bounded on CPUs and integrated GPUs. It is intentionally opt-in and test-only.
@@ -83,21 +79,11 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
 
   State& state = persistentDeviceState<State>(dev_str);
   std::lock_guard<std::mutex> state_lock(state.mutex);
-  // Publish this call's seal into the state (under the mutex) so build_period_bundle bakes it into the
-  // runtime-JIT source and the bundle cache key reflects it. A device shared across algos can switch seal.
-  state.seal = seal_params.seal;
-  std::copy_n(seal_params.magic, std::size(seal_params.magic), state.magic);
-  // Publish this call's inner-loop shape (32/11/18 for KawPoW/FiroPow/EvrProgPow; 16/6/9 for MeowPow)
-  // so make_program(), the bundle cache key, the source-JIT shape bake, and the Intel kernel's runtime
-  // template dispatch below all see the active variant's shape.
-  state.regs = variant.regs;
-  state.cnt_cache = variant.cnt_cache;
-  state.cnt_math = variant.cnt_math;
-  state.ensure_input(input_size);
+  mom_ensure_pow_io(state, input_size, nullptr, "Can't allocate kawpow SYCL input buffers");
 
-  const uint32_t epoch =
-      variant.seal == SealMode::FIRO ? firopow_epoch(block_height) : block_height / variant.epoch_length;
-  const uint64_t period = block_height / variant.period_length;
+  const uint32_t height = block_height;
+  const uint32_t epoch = variant.seal == SealMode::FIRO ? firopow_epoch(height) : height / variant.epoch_length;
+  const uint64_t period = height / variant.period_length;
   // Variants with explicit chfast sizing use their own dataset growth; otherwise use the
   // classic Ethereum table. MeowPow also overrides the cache sizing below.
   if (epoch >= 2048) throw std::string("Bad kawpow epoch");
@@ -111,32 +97,29 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
       compact_test ? KAWPOW_PORTABLE_TEST_DAG_BYTES
                    : (variant.chfast_init_items
                           ? chfastBytes(size_epoch, variant.chfast_init_items, variant.chfast_growth_items, 128)
-                          : dag_sizes[epoch]);
+                          : ethash_calculate_datasize(epoch));
   // MeowPow scales the light cache with the DAG. Other variants use the classic cache size table.
   const uint64_t cache_bytes =
       compact_test
           ? KAWPOW_PORTABLE_TEST_CACHE_BYTES
           : (variant.chfast_cache_init_items
                  ? chfastBytes(size_epoch, variant.chfast_cache_init_items, variant.chfast_cache_growth_items, 64)
-                 : cache_sizes[epoch]);
+                 : ethash_calculate_cachesize(epoch));
   [[maybe_unused]] const uint64_t t_state = loop_stats ? mom_now_us() : 0;
-  state.ensure_epoch(epoch, cache_bytes, dag_bytes, !is_benchmark);
+  state.ensure_epoch(epoch, cache_bytes, dag_bytes, variant.dataset_parents, !is_benchmark);
   [[maybe_unused]] const uint64_t t_epoch = loop_stats ? mom_now_us() : 0;
-  state.ensure_period(period);
 
   uint64_t start_nonce = 0;
   std::memcpy(&start_nonce, input + 32, sizeof(start_nonce));
   const uint32_t search_intensity = intensity;
-  // The Intel (spec-const) kernels can't bake REGS/CNT_* at JIT time the way the CUDA path does, so they
-  // pick the active inner-loop shape at runtime. There are exactly two ProgPoW shapes: MeowPow's 16/6/9
-  // and everyone else's 32/11/18. (variant.regs is published into state.regs above.)
-  const bool meowpow_shape = (variant.regs == MEOWPOW_REGS);
-  const unsigned local_size = meowpow_shape ? state.meowpow_workgroup : state.workgroup;
+  const unsigned local_size = variant.regs == MEOWPOW_REGS ? state.meowpow_workgroup : state.workgroup;
   if (!mom::job_boundary::padded_u32_range_fits(search_intensity, local_size))
     throw std::string("KawPow intensity is too large");
   const size_t global_size = mom_round_up_size(std::max(search_intensity, local_size), local_size);
   const uint32_t dag_elements = static_cast<uint32_t>(dag_bytes / 256);
   const FastModData dag_mod = make_fast_mod_data(dag_elements);
+  // Regenerated on every call (microseconds): the program depends on the variant as well as the period.
+  const KawpowBundleKey key = make_bundle_key(period, variant, dag_mod);
   MomSyclHostTransferGuard host_transfers(state.queue, "kawpow host transfers");
 
   mom_usm_upload(state.queue, state.input, input, input_size, state.shared_io);
@@ -151,17 +134,21 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
   // slm overrides it; subgroup exchange still requires a complete ProgPoW team.
 #if !defined(MOM_SYCL_PORTABLE_OPENCL)
   const char* const exchange_env = std::getenv("MOM_KAWPOW_EXCHANGE");
-  bool use_sg = state.default_subgroup_exchange;
-  if (exchange_env && std::strcmp(exchange_env, "sg") == 0) use_sg = kawpow_subgroup_exchange_supported(state.device);
-  else if (exchange_env && std::strcmp(exchange_env, "slm") == 0) use_sg = false;
+  const bool force_slm = exchange_env && std::strcmp(exchange_env, "slm") == 0;
+  const bool force_sg = exchange_env && std::strcmp(exchange_env, "sg") == 0;
+  [[maybe_unused]] const bool large_grf_sg =
+      state.alchemist_progpow_large_grf && variant.seal == SealMode::PROGPOW && !force_slm;
+  bool use_sg = state.default_subgroup_exchange || large_grf_sg;
+  if (force_sg) use_sg = kawpow_subgroup_exchange_supported(state.device);
+  else if (force_slm) use_sg = false;
 #endif
 
   // All lanes must fill the cache and participate in the search, including the padded tail.
   // Only the result store is restricted to active nonces.
   using LocalDag = sycl::local_accessor<uint32_t, 1>;
-  const auto search_nonce = [=](sycl::nd_item<1> item, auto exchange, uint32_t lane_id, const LocalDag& c_dag,
-                                const KawpowProgram& program, FastModData modulus, bool short_program,
-                                auto... form) {
+  const auto search_nonce = [=]<bool FixedProgpowSeal = false>(sycl::nd_item<1> item, auto exchange, uint32_t lane_id,
+                                                               const LocalDag& c_dag, const KawpowProgram& program,
+                                                               FastModData modulus, auto... form) {
     for (uint32_t word = item.get_local_id(0) * KAWPOW_DAG_LOADS; word < KAWPOW_CACHE_WORDS;
          word += item.get_local_range(0) * KAWPOW_DAG_LOADS) {
       const DagLoad load = d_dag_load[word / KAWPOW_DAG_LOADS];
@@ -173,35 +160,29 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
     const uint32_t gid = item.get_global_id(0);
     const uint64_t nonce = start_nonce + gid;
     uint32_t state2[8], digest[8], final_state[25];
-    kawpow_initial_dev(d_input, static_cast<uint32_t>(nonce), static_cast<uint32_t>(nonce >> 32), seal_params.seal,
-                       seal_params.magic, state2);
-    if (short_program) {
-      kawpow_search_dev<decltype(exchange), LocalDag, MEOWPOW_REGS, MEOWPOW_CNT_CACHE, MEOWPOW_CNT_MATH>(
-          exchange, lane_id, state2, c_dag, d_dag_load, program, modulus, digest);
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-    } else if ((form.enabled || ...)) {
-      // The intensity is nonzero (checked on entry), so the guards' `never` is false; the kernel cannot prove it.
-      const KawpowOverlap overlap{true, (form.stream_dag || ...), search_intensity == 0, (form.cold || ...)};
-      if ((form.cold || ...)) {
-        // The search reads each seed word and writes each digest word once per lane hash, never inside the round
-        // loop. Volatile thread-local copies keep these 16 words out of registers across that loop, as in the DPC++
-        // source-JIT kernel. volatile only fixes where the words live, so the result is exact: every value is stored
-        // and read back unchanged, and each lane stores its eight digest words once (at h0 == lane_id) before the
-        // copy-out below reads them.
-        volatile uint32_t cold_state2[8], cold_digest[8];
-        for (unsigned i = 0; i < 8; ++i) cold_state2[i] = state2[i];
-        kawpow_search_dev<decltype(exchange), LocalDag, KAWPOW_REGS, KAWPOW_CNT_CACHE, KAWPOW_CNT_MATH, true>(
-            exchange, lane_id, cold_state2, c_dag, d_dag_load, program, modulus, cold_digest, overlap);
-        for (unsigned i = 0; i < 8; ++i) digest[i] = cold_digest[i];
-      } else {
-        kawpow_search_dev<decltype(exchange), LocalDag, KAWPOW_REGS, KAWPOW_CNT_CACHE, KAWPOW_CNT_MATH, true>(
-            exchange, lane_id, state2, c_dag, d_dag_load, program, modulus, digest, overlap);
-      }
-#endif
+    if constexpr (FixedProgpowSeal) {
+      kawpow_initial_dev(d_input, static_cast<uint32_t>(nonce), static_cast<uint32_t>(nonce >> 32), SealMode::PROGPOW,
+                         nullptr, state2);
     } else {
+      kawpow_initial_dev(d_input, static_cast<uint32_t>(nonce), static_cast<uint32_t>(nonce >> 32), seal_params.seal,
+                         seal_params.magic, state2);
+    }
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    if constexpr (sizeof...(form) == 1) {
+      // The intensity is nonzero (checked on entry), so the guards' `never` is false; the kernel cannot prove it.
+      const KawpowForm search_form{(form.unroll || ...), (form.stream_dag || ...), search_intensity == 0,
+                                   (form.cold || ...), (form.guard || ...), (0U + ... + form.keep_pages)};
+      kawpow_search_form(exchange, lane_id, state2, c_dag, d_dag_load, program, modulus, digest, search_form);
+    } else
+#endif
+    {
       kawpow_search_dev(exchange, lane_id, state2, c_dag, d_dag_load, program, modulus, digest);
     }
-    kawpow_final_dev(state2, digest, seal_params.seal, seal_params.magic, final_state);
+    if constexpr (FixedProgpowSeal) {
+      kawpow_final_dev(d_input, state2, digest, SealMode::PROGPOW, nullptr, final_state);
+    } else {
+      kawpow_final_dev(d_input, state2, digest, seal_params.seal, seal_params.magic, final_state);
+    }
     if ((is_test && gid == 0) || (gid < search_intensity && target && kawpow_meets_target_words(final_state, target)))
       store_kawpow_result(d_result, nonce, final_state, digest);
   };
@@ -211,77 +192,84 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
     // Sub-group (warp-shuffle) exchange path. KawpowSgExchange is sub-group-size-agnostic (its
     // `& ~(LANES-1)` base runs two 16-lane ProgPoW groups inside a 32-wide warp), so the same kernel
     // runs at sub-group=16 on Intel and natively at warp=32 on CUDA (reqd_sub_group_size dropped here).
-    // The per-period ProgPoW program is folded to constants: Intel via SYCL-2020 specialization
-    // constants + kernel_bundle; CUDA via a runtime source-compiled kernel (jit.inc).
     const uint64_t t_io = loop_stats ? mom_now_us() : 0;
-    // A benchmark never crosses a ProgPoW period. Avoid compiling the unused next-period CUDA
-    // kernel: the worker otherwise waits for that background compile during shutdown.
-    state.ensure_period_bundle(period, epoch, dag_mod, !is_benchmark);
+#if !defined(MOM_SYCL_ADAPTIVECPP)
+    // Benchmarks stay in one period. Skip the unused prefetch and the wait for it at shutdown.
+    state.ensure_period_bundle(period, variant, key, !is_benchmark);
+#endif
     const uint64_t t_bundle = loop_stats ? mom_now_us() : 0;
-    sycl::event search_event;
-#if defined(MOM_SYCL_HAS_CUDA)
-    // Must match build_period_bundle's choice: launch the JIT kernel iff that path was selected.
-    if (mom_is_cuda(state.device) && state.cuda_use_jit.load() == 1) {
-      // Launch the source-JIT'd kernel: program/dag-mod are baked into the bundle, so the only kernel
-      // args are the per-call buffers/scalars; work-group local memory comes from work_group_static.
-      const std::string jit_kernel_name = kawpow_jit_kernel_name(period, dag_mod, state.seal, state.magic, state.regs,
-                                                                 state.cnt_cache, state.cnt_math, state.l2_keep_pages);
-      sycl::kernel jit_kernel = state.period_bundle->ext_oneapi_get_kernel(jit_kernel_name);
-      search_event = q.submit([&](sycl::handler& h) {
-        h.set_args(d_input, d_dag_load, d_result, search_intensity, start_nonce, target, static_cast<int>(is_test));
-        h.parallel_for(sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)), jit_kernel);
-      });
-    } else
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    const unsigned form_bits = kawpow_form(state.device, variant.regs); // outside the submit: a bad knob throws
 #endif
-    {
-      search_event = q.submit([&](sycl::handler& h) {
-        const auto c_dag = sycl::local_accessor<uint32_t, 1>(sycl::range<1>(KAWPOW_CACHE_WORDS), h);
+    sycl::event search_event = q.submit([&](sycl::handler& h) {
+      const auto c_dag = sycl::local_accessor<uint32_t, 1>(sycl::range<1>(KAWPOW_CACHE_WORDS), h);
 #if defined(MOM_SYCL_ADAPTIVECPP)
-        // AdaptiveCpp's generic SSCP image stays architecture-neutral, but its JIT can still treat
-        // selected kernel captures as compile-time constants. The ProgPoW instruction stream changes
-        // only once per period, so specialize it (and the matching fast modulus/shape) to let the
-        // AMDGPU backend erase the interpreter exactly as a source-generated kernel would. The
-        // specialized value participates in AdaptiveCpp's persistent kernel-cache key.
-        const sycl::specialized<KawpowProgram> adaptive_program{state.program};
-        const sycl::specialized<FastModData> adaptive_dag_mod{dag_mod};
-        const sycl::specialized<bool> adaptive_meowpow_shape{meowpow_shape};
+      // Specialize the program and modulus once per period so the CUDA and HIP backends can fold the interpreter.
+      const sycl::specialized<KawpowProgram> adaptive_program{key.program};
+      const sycl::specialized<FastModData> adaptive_dag_mod{dag_mod};
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-        const sycl::specialized<bool> adaptive_overlap{kawpow_overlap_search(state.device, variant.regs)};
-        const sycl::specialized<bool> adaptive_stream_dag{kawpow_stream_dag_load(state.device, variant.regs)};
-        const sycl::specialized<bool> adaptive_cold{kawpow_cold_words(state.device, variant.regs)};
+      const sycl::specialized<bool> adaptive_unroll{(form_bits & KAWPOW_FORM_UNROLL) != 0};
+      const sycl::specialized<bool> adaptive_stream_dag{(form_bits & KAWPOW_FORM_STREAM) != 0};
+      const sycl::specialized<bool> adaptive_cold{(form_bits & KAWPOW_FORM_COLD) != 0};
+      const sycl::specialized<bool> adaptive_guard{(form_bits & KAWPOW_FORM_GUARD) != 0};
+      const sycl::specialized<uint32_t> adaptive_keep_pages{
+          (form_bits & KAWPOW_FORM_STREAM) != 0 ? state.l2_keep_pages : 0U};
 #endif
-        h.parallel_for<KawpowSgKernel>(sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)),
-                                       [=](sycl::nd_item<1> item) MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const KawpowProgram program = adaptive_program;
-          const FastModData dag_mod = adaptive_dag_mod;
-          const bool specialized_meowpow_shape = adaptive_meowpow_shape;
+      h.parallel_for<KawpowSgKernel>(sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)),
+                                     [=](sycl::nd_item<1> item) MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT {
+        const KawpowProgram program = adaptive_program;
+        const FastModData dag_mod = adaptive_dag_mod;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-          const KawpowOverlap form{adaptive_overlap, adaptive_stream_dag, false, adaptive_cold};
+        // Preserve capture order for the measured search forms.
+        const KawpowForm form{adaptive_unroll, adaptive_stream_dag, false, adaptive_cold, adaptive_guard,
+                              adaptive_keep_pages};
 #endif
 #else
-        h.use_kernel_bundle(*state.period_bundle);
+      h.use_kernel_bundle(*state.period_bundle);
+#if defined(MOM_KAWPOW_INTEL_LARGE_GRF)
+      if (large_grf_sg) {
+        h.parallel_for<KawpowSgLargeGrfKernel>(
+            sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)),
+            sycl::ext::oneapi::experimental::properties{sycl::ext::intel::experimental::grf_size<256>},
+            [=](sycl::nd_item<1> item, sycl::kernel_handler kh) MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT {
+          const KawpowProgram program = kh.get_specialization_constant<kawpow_program_id>();
+          const FastModData dag_mod = kh.get_specialization_constant<kawpow_dag_mod_id>();
+          const auto sg = item.get_sub_group();
+          const uint32_t lane = sg.get_local_id()[0];
+          search_nonce.template operator()<true>(item, KawpowSgTeamExchange{sg}, lane & (KAWPOW_LANES - 1u), c_dag,
+                                                 program, dag_mod);
+        });
+      } else
+#endif
+      {
         h.parallel_for<KawpowSgKernel>(sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)),
                                        [=](sycl::nd_item<1> item, sycl::kernel_handler kh)
                                            MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT {
           const KawpowProgram program = kh.get_specialization_constant<kawpow_program_id>();
           const FastModData dag_mod = kh.get_specialization_constant<kawpow_dag_mod_id>();
-          const bool specialized_meowpow_shape = meowpow_shape;
-#endif
           const auto sg = item.get_sub_group();
           const uint32_t lane = sg.get_local_id()[0];
           const KawpowSgExchange exchange{sg, lane & ~(KAWPOW_LANES - 1u)};
-          // Only the AdaptiveCpp CUDA worker passes a form; the others keep the stock search's exact device code.
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-          search_nonce(item, exchange, lane & (KAWPOW_LANES - 1u), c_dag, program, dag_mod, specialized_meowpow_shape,
-                       form);
-#else
-          search_nonce(item, exchange, lane & (KAWPOW_LANES - 1u), c_dag, program, dag_mod, specialized_meowpow_shape);
-#endif
+          search_nonce(item, exchange, lane & (KAWPOW_LANES - 1u), c_dag, program, dag_mod);
         });
+      }
+    });
+#endif
+#if defined(MOM_SYCL_ADAPTIVECPP)
+        const auto sg = item.get_sub_group();
+        const uint32_t lane = sg.get_local_id()[0];
+        const KawpowSgExchange exchange{sg, lane & ~(KAWPOW_LANES - 1u)};
+        // Only the AdaptiveCpp CUDA worker passes a form; the others keep the stock search's exact device code.
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+        search_nonce(item, exchange, lane & (KAWPOW_LANES - 1u), c_dag, program, dag_mod, form);
+#else
+        search_nonce(item, exchange, lane & (KAWPOW_LANES - 1u), c_dag, program, dag_mod);
+#endif
       });
-    }
+    });
+#endif
+    const uint64_t t_submit = loop_stats ? mom_now_us() : 0;
     if (loop_stats) {
-      const uint64_t t_submit = mom_now_us();
       const uint64_t pre_us = t_submit - t_enter;
       if (pre_us > 50000)
         fprintf(stderr,
@@ -292,37 +280,36 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
                 (t_submit - t_bundle) / 1e3);
     }
     sycl_wait_and_throw(search_event, state.device);
+    if (loop_stats) state.record_launch(period, variant, t_enter, t_submit, mom_now_us());
   } else
 #endif
   {
     sycl_wait_and_throw(q.submit([&](sycl::handler& h) {
       const auto share = sycl::local_accessor<uint32_t, 1>(sycl::range<1>(local_size), h);
-      const auto offsets = sycl::local_accessor<uint32_t, 1>(sycl::range<1>(local_size / KAWPOW_LANES), h);
+      const auto offsets =
+          sycl::local_accessor<uint32_t, 1>(sycl::range<1>(local_size / KAWPOW_LANES * KAWPOW_OFFSET_SLOTS), h);
       const auto c_dag = sycl::local_accessor<uint32_t, 1>(sycl::range<1>(KAWPOW_CACHE_WORDS), h);
 #if defined(MOM_SYCL_ADAPTIVECPP) || defined(MOM_SYCL_PORTABLE_OPENCL)
-      const KawpowProgram adaptive_program = state.program;
+      const KawpowProgram adaptive_program = key.program;
       const FastModData adaptive_dag_mod = dag_mod;
-      const bool adaptive_cpu_offset_barrier = state.device.is_cpu();
       h.parallel_for(sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)),
                      [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
         const KawpowProgram program = adaptive_program;
         const FastModData dag_mod = adaptive_dag_mod;
-        const bool cpu_offset_barrier = adaptive_cpu_offset_barrier;
 #else
-      h.set_specialization_constant<kawpow_program_id>(state.program);
+      h.set_specialization_constant<kawpow_program_id>(key.program);
       h.set_specialization_constant<kawpow_dag_mod_id>(dag_mod);
-      h.set_specialization_constant<kawpow_cpu_offset_barrier_id>(state.device.is_cpu());
       h.parallel_for(sycl::nd_range<1>(sycl::range<1>(global_size), sycl::range<1>(local_size)),
                      [=](sycl::nd_item<1> item, sycl::kernel_handler kh) MOM_SYCL_KERNEL_ARGS_RESTRICT {
         const KawpowProgram program = kh.get_specialization_constant<kawpow_program_id>();
         const FastModData dag_mod = kh.get_specialization_constant<kawpow_dag_mod_id>();
-        const bool cpu_offset_barrier = kh.get_specialization_constant<kawpow_cpu_offset_barrier_id>();
 #endif
         const uint32_t lid = item.get_local_id(0);
         const uint32_t lane = lid & (KAWPOW_LANES - 1);
         const uint32_t group = lid / KAWPOW_LANES;
-        const KawpowSlmExchange exchange{item, &share[group * KAWPOW_LANES], &offsets[group], lane, cpu_offset_barrier};
-        search_nonce(item, exchange, lane, c_dag, program, dag_mod, meowpow_shape);
+        const KawpowSlmExchange exchange{item, &share[group * KAWPOW_LANES], &offsets[group * KAWPOW_OFFSET_SLOTS],
+                                         lane};
+        search_nonce(item, exchange, lane, c_dag, program, dag_mod);
       });
     }),
                         state.device);
@@ -342,37 +329,21 @@ static int kawpow_core(const KawpowVariant& variant, const uint32_t block_height
   return hits;
 }
 
-// ABI entrypoints (gpu_progpow_hash_fun). The fn-pointer signature does not carry the algo name, so
-// each ProgPoW variant is a DISTINCT exported function that bakes its own epoch/period/seal/magic.
-// Dispatch Ravencoin consensus sizing and seal through the common runner.
-int kawpow(const unsigned job_id, const uint32_t block_height, const uint8_t* const input, const unsigned input_size,
-           uint8_t* const output, uint8_t* const mix_hash, uint64_t* const pnonce, const uint64_t target,
-           const unsigned intensity, const bool is_test, const bool is_benchmark, const std::string& dev_str) {
-  return kawpow_core(KAWPOW_VARIANT, block_height, input, input_size, output, mix_hash, pnonce, target, intensity,
-                     is_test, is_benchmark, dev_str);
-}
+// The ABI carries no variant tag. Export a separate, type-checked forwarding
+// function for each variant and keep the parameter order in one place.
+#define MOM_PROGPOW_ENTRY(name, variant)                                                                              \
+  int name(unsigned, uint32_t height, const uint8_t* input, unsigned input_size, uint8_t* output, uint8_t* mix_hash,  \
+           uint64_t* pnonce, uint64_t target, unsigned intensity, bool is_test, bool is_benchmark,                    \
+           const std::string& dev_str) {                                                                              \
+    return kawpow_core(variant, height, input, input_size, output, mix_hash, pnonce, target, intensity, is_test,       \
+                       is_benchmark, dev_str);                                                                        \
+  }
 
-// Dispatch Firo sizing and its untagged seal through the common runner.
-int firopow(const unsigned job_id, const uint32_t block_height, const uint8_t* const input, const unsigned input_size,
-            uint8_t* const output, uint8_t* const mix_hash, uint64_t* const pnonce, const uint64_t target,
-            const unsigned intensity, const bool is_test, const bool is_benchmark, const std::string& dev_str) {
-  return kawpow_core(FIROPOW_VARIANT, block_height, input, input_size, output, mix_hash, pnonce, target, intensity,
-                     is_test, is_benchmark, dev_str);
-}
+MOM_PROGPOW_ENTRY(kawpow, KAWPOW_VARIANT)
+MOM_PROGPOW_ENTRY(firopow, FIROPOW_VARIANT)
+MOM_PROGPOW_ENTRY(evrprogpow, EVRPROGPOW_VARIANT)
+MOM_PROGPOW_ENTRY(meowpow, MEOWPOW_VARIANT)
+MOM_PROGPOW_ENTRY(progpowz, PROGPOWZ_VARIANT)
+MOM_PROGPOW_ENTRY(progpow, PROGPOW_VARIANT)
 
-// Dispatch Evrmore sizing and seal magic through the common runner.
-int evrprogpow(const unsigned job_id, const uint32_t block_height, const uint8_t* const input,
-               const unsigned input_size, uint8_t* const output, uint8_t* const mix_hash, uint64_t* const pnonce,
-               const uint64_t target, const unsigned intensity, const bool is_test, const bool is_benchmark,
-               const std::string& dev_str) {
-  return kawpow_core(EVRPROGPOW_VARIANT, block_height, input, input_size, output, mix_hash, pnonce, target, intensity,
-                     is_test, is_benchmark, dev_str);
-}
-
-// Dispatch Meowcoin's shorter program and fork-scaled DAG/cache sizing.
-int meowpow(const unsigned job_id, const uint32_t block_height, const uint8_t* const input, const unsigned input_size,
-            uint8_t* const output, uint8_t* const mix_hash, uint64_t* const pnonce, const uint64_t target,
-            const unsigned intensity, const bool is_test, const bool is_benchmark, const std::string& dev_str) {
-  return kawpow_core(MEOWPOW_VARIANT, block_height, input, input_size, output, mix_hash, pnonce, target, intensity,
-                     is_test, is_benchmark, dev_str);
-}
+#undef MOM_PROGPOW_ENTRY
