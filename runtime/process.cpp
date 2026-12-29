@@ -75,12 +75,10 @@ void installProcess(Runtime& rt, int argc, const char* const* argv) {
 #else
   info.setProperty(rt, "platform", "linux");
 #endif
-#if defined(__aarch64__) || defined(_M_ARM64)
-  info.setProperty(rt, "arch", "arm64");
-#elif defined(__x86_64__) || defined(_M_X64)
+#if defined(__x86_64__) || defined(_M_X64)
   info.setProperty(rt, "arch", "x64");
 #else
-#error Native process architecture needs an explicit Node-compatible name.
+#error MoM builds for x86-64 only.
 #endif
   info.setProperty(rt, "pid", static_cast<double>(uv_os_getpid()));
   info.setProperty(rt, "ppid", static_cast<double>(uv_os_getppid()));

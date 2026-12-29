@@ -24,11 +24,10 @@
       "native/job.cpp",
 
       "xmrig/crypto/common/VirtualMemory.cpp",
-      "xmrig/crypto/common/HugePagesInfo.cpp",
       "xmrig/base/crypto/keccak.cpp",
       "xmrig/base/crypto/sha3.cpp",
       "xmrig/backend/cpu/Cpu.cpp",
-      "xmrig/3rdparty/libethash/ethash_internal.c",
+      "native/ethash.cpp",
 
       "xmrig/crypto/cn/CnCtx.cpp",
       "xmrig/crypto/cn/CnHash.cpp",
@@ -54,39 +53,28 @@
       "xmrig/crypto/randomx/virtual_machine.cpp",
       "xmrig/crypto/randomx/vm_compiled_light.cpp",
       "xmrig/crypto/randomx/blake2/blake2b.c",
-      "xmrig/crypto/randomx/panthera/KangarooTwelve.c",
-      "xmrig/crypto/randomx/panthera/KeccakP-1600-reference.c",
-      "xmrig/crypto/randomx/panthera/KeccakSpongeWidth1600.c",
-      "xmrig/crypto/randomx/panthera/sha256.c",
-      "xmrig/crypto/randomx/panthera/yespower-opt.c",
+      "native/panthera/yespower-opt.c",
 
       "xmrig/crypto/ghostrider/sph_blake.c",
       "xmrig/crypto/ghostrider/sph_bmw.c",
       "xmrig/crypto/ghostrider/sph_cubehash.c",
       "xmrig/crypto/ghostrider/sph_echo.c",
       "xmrig/crypto/ghostrider/sph_fugue.c",
-      "xmrig/crypto/ghostrider/sph_groestl.c",
+      "xmrig/crypto/ghostrider/sph_groestl.cpp",
       "xmrig/crypto/ghostrider/sph_hamsi.c",
-      "xmrig/crypto/ghostrider/sph_hamsi_helper.c",
+      "xmrig/crypto/ghostrider/sph_hamsi_table.cpp",
       "xmrig/crypto/ghostrider/sph_jh.c",
       "xmrig/crypto/ghostrider/sph_keccak.c",
       "xmrig/crypto/ghostrider/sph_luffa.c",
-      "xmrig/crypto/ghostrider/sph_sha2.c",
       "xmrig/crypto/ghostrider/sph_shabal.c",
       "xmrig/crypto/ghostrider/sph_shavite.c",
       "xmrig/crypto/ghostrider/sph_simd.c",
       "xmrig/crypto/ghostrider/sph_skein.c",
-      "xmrig/crypto/ghostrider/sph_whirlpool.c",
+      "xmrig/crypto/ghostrider/sph_whirlpool.cpp",
       "xmrig/crypto/ghostrider/ghostrider.cpp",
 
       "xmrig/3rdparty/argon2/lib/argon2.c",
-      "xmrig/3rdparty/argon2/lib/core.c",
-      "xmrig/3rdparty/argon2/lib/encoding.c",
-      "xmrig/3rdparty/argon2/lib/genkat.c",
-      "xmrig/3rdparty/argon2/lib/impl-select.c",
-      "xmrig/3rdparty/argon2/lib/blake2/blake2.c",
-
-      "xmrig/3rdparty/fmt/format.cc"
+      "xmrig/3rdparty/argon2/lib/core.c"
     ],
     "mom_core_windows_sources": [
       "xmrig/crypto/common/VirtualMemory_win.cpp",
@@ -96,25 +84,28 @@
       "xmrig/crypto/rx/RxFix_win.cpp",
       "xmrig/crypto/randomx/jit_compiler_x86.cpp",
       "xmrig/crypto/randomx/jit_compiler_x86_static.asm",
-      "xmrig/crypto/cn/r/CryptonightR_gen.cpp",
-      "xmrig/crypto/cn/asm/win64/cn_main_loop.asm",
-      "xmrig/crypto/cn/asm/win64/CryptonightR_template.asm",
-      "xmrig/3rdparty/argon2/arch/generic/lib/argon2-arch.c"
+      "xmrig/crypto/cn/asm/win64/cn_main_loop.asm"
+    ],
+    # x86-64 only: cpu-feature.sh refuses another target_arch.
+    "mom_core_linux_sources": [
+      "xmrig/crypto/common/VirtualMemory_unix.cpp",
+      "xmrig/backend/cpu/platform/BasicCpuInfo.cpp",
+      "xmrig/hw/msr/Msr.cpp",
+      "xmrig/hw/msr/Msr_linux.cpp",
+      "xmrig/crypto/rx/RxFix_linux.cpp",
+      "xmrig/crypto/cn/asm/cn_main_loop.S",
+      "xmrig/crypto/randomx/jit_compiler_x86_static.S",
+      "xmrig/crypto/randomx/jit_compiler_x86.cpp"
     ],
     "mom_argon2_include_dirs": [
       "xmrig",
       "xmrig/3rdparty/argon2/include",
       "xmrig/3rdparty/argon2/lib"
     ],
-    "mom_core_include_dirs": [ ".", "<@(mom_argon2_include_dirs)" ],
+    "mom_core_include_dirs": [ ".", "native/xmrig-shim", "<@(mom_argon2_include_dirs)" ],
     "mom_core_defines": [
       "NDEBUG",
       "HAVE_ROTR",
-      "XMRIG_ALGO_CN_LITE",
-      "XMRIG_ALGO_CN_HEAVY",
-      "XMRIG_ALGO_CN_PICO",
-      "XMRIG_ALGO_CN_FEMTO",
-      "XMRIG_ALGO_ARGON2",
       "XMRIG_ALGO_GHOSTRIDER"
     ],
     "mom_core_windows_defines": [
@@ -197,7 +188,7 @@
                 # speeds the C++ glue / argon2 / hash helpers (validated by the full cpu hash-vector suite).
                 # /Qipo links through node-gyp's link.exe because the Intel C++ toolset routes the IPO link
                 # via xilink (LLVM -flto would NOT -- link.exe can't consume bitcode). Measured perf-neutral
-                # on this code (cn/0 -0.1%, ghostrider -0.3%, within run-to-run noise -- the hot loops are
+                # on this code (ghostrider -0.3%, within run-to-run noise -- the hot loops are
                 # JIT/ASM, which IPO can't touch); kept for maximal optimization. -funroll-loops is dropped
                 # (icx-cl clang-cl mode ignores that GNU spelling; clang/icx unroll at -O3). NB the Linux
                 # combined build cannot LTO (icx-bitcode + nightly-clang -fsycl object link has no plugin,
@@ -225,45 +216,8 @@
             }
           }
         }, {
-          "sources": [
-            "xmrig/crypto/common/VirtualMemory_unix.cpp",
-            "xmrig/crypto/cn/r/CryptonightR_gen.cpp"
-          ],
-          "conditions": [
-            [ "target_arch=='x64'", {
-              "sources": [
-                "xmrig/backend/cpu/platform/BasicCpuInfo.cpp",
-                "xmrig/hw/msr/Msr.cpp",
-                "xmrig/hw/msr/Msr_linux.cpp",
-                "xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-arch.c",
-                "xmrig/crypto/rx/RxFix_linux.cpp",
-                "xmrig/crypto/cn/asm/cn_main_loop.S",
-                "xmrig/crypto/cn/asm/CryptonightR_template.S",
-                "xmrig/crypto/randomx/jit_compiler_x86_static.S",
-                "xmrig/crypto/randomx/jit_compiler_x86.cpp"
-              ]
-            }, {
-              "sources": [
-                "xmrig/backend/cpu/platform/BasicCpuInfo_arm.cpp",
-                "xmrig/3rdparty/argon2/arch/generic/lib/argon2-arch.c",
-                "xmrig/crypto/randomx/jit_compiler_a64_static.S",
-                "xmrig/crypto/randomx/jit_compiler_a64.cpp"
-              ],
-              "conditions": [
-                [ "OS=='linux' and target_arch=='arm64'", {
-                  "sources": [
-                    "xmrig/backend/cpu/platform/BasicCpuInfo_arm_unix.cpp",
-                    "xmrig/backend/cpu/platform/lscpu_arm.cpp",
-                    "xmrig/base/tools/String.cpp"
-                  ],
-                  "defines": [
-                    "XMRIG_ARM=8",
-                    "XMRIG_OS_UNIX"
-                  ]
-                } ]
-              ]
-            } ]
-          ],
+          # scripts/build-native-core.js builds the release Core from this branch and the per-ISA targets.
+          "sources": [ "<@(mom_core_linux_sources)" ],
           "cflags+": [
             "<!@(./scripts/cpu-cflags.sh)",
             "<!@(./scripts/cpu-feature.sh defines <(target_arch))",
@@ -302,13 +256,8 @@
             } ]
           ]
         } ],
-        [ "OS!='win' and target_arch=='x64'", {
+        [ "OS!='win'", {
           "dependencies": [
-            "argon2_x86_sse2",
-            "argon2_x86_ssse3",
-            "argon2_x86_xop",
-            "argon2_x86_avx2",
-            "argon2_x86_avx512f",
             "randomx_blake2b_sse41",
             "randomx_blake2b_avx2"
           ]
@@ -421,6 +370,7 @@
         "sycl/xelishashv3/xelishashv3.cpp",
         "sycl/nexapow/nexapow.cpp",
         "sycl/nexapow/validation.cpp",
+        "sycl/qpow/qpow.cpp",
         "sycl/verthash/verthash.cpp",
         "sycl/zhash/zhash.cpp",
         "sycl/equihash192-7/equihash192-7.cpp",
@@ -457,8 +407,8 @@
             }
           },
           "sources": [
-            # The main addon already supplies libethash symbols for the static Unix link;
-            # the shared Windows SYCL DLL needs its local shim.
+            # The main addon already supplies ethash seed/cache symbols for the static Unix link;
+            # the shared Windows SYCL DLL needs its local copy.
             "sycl/etchash/ethash.cpp",
             "sycl/c29/blake2b.cpp",
             "xmrig/crypto/randomx/blake2/blake2b.c",
@@ -505,20 +455,19 @@
           "conditions": [
             [ "mom_sycl_impl=='dpcpp-cuda'", {
               # NVIDIA-only via the intel/llvm DPC++ CUDA backend (AOT to nvptx). MOM_SYCL_HAS_CUDA
-              # compiles the CUDA-capable host paths (pearlhash mma.sync search_cuda, kawpow source JIT);
+              # compiles the CUDA-capable host paths (pearlhash mma.sync search_cuda);
               # device-specific code is gated per compilation pass on the compiler's __NVPTX__.
-              # -ffp-contract=off keeps the cn/gpu FP recurrence deterministic; -fsycl-embed-ir for the
-              # kawpow runtime kernel-compiler. Multi-arch AOT, NVIDIA-wide (Ampere/Ada/Hopper). No ESIMD.
+              # -ffp-contract=off keeps the cn/gpu FP recurrence deterministic. Multi-arch AOT, NVIDIA-wide (Ampere/Ada/Hopper). No ESIMD.
               "cflags_cc!": [ "-std=gnu++20" ],
               "cflags+": [
-                "-std=c++20 -O3 -ffp-contract=off -fsycl -fsycl-embed-ir -fsycl-targets=<(mom_cuda_arch) -DNDEBUG -DMOM_SYCL_HAS_CUDA -DMOM_NEXAPOW_SYCL_NATIVE_FIELD -DMOM_OCTOPUS_HAS_SYCL_NATIVE"
+                "-std=c++20 -O3 -ffp-contract=off -fsycl -fsycl-targets=<(mom_cuda_arch) -DNDEBUG -DMOM_SYCL_HAS_CUDA -DMOM_NEXAPOW_SYCL_NATIVE_FIELD -DMOM_OCTOPUS_HAS_SYCL_NATIVE"
               ]
             } ],
             [ "mom_sycl_impl=='dpcpp-combined'", {
               # Combined Intel+NVIDIA: one mom.node carrying both spir64 + nvptx device images. The
               # cxx-combined.sh wrapper compiles these TUs with the intel/llvm nightly clang and adds
               # -fsycl-targets=spir64,<cuda archs>; the flags here are the shared ones. MOM_SYCL_HAS_CUDA
-              # compiles the CUDA host paths (pearlhash mma.sync, kawpow JIT); __NVPTX__ gates device code
+              # compiles the CUDA host paths (pearlhash mma.sync); __NVPTX__ gates device code
               # per pass. Intel pearlhash keeps its full-speed ESIMD path, but ESIMD can't share a
               # -fsycl-targets with nvptx, so it is compiled spir64-only in the separate pearlhash/esimd.cpp
               # TU (the wrapper gives that file -fsycl-targets=spir64) and linked into the same binary;
@@ -528,7 +477,7 @@
               "sources": [ "sycl/pearlhash/esimd.cpp", "sycl/pearlhash/v4-search.cpp" ],
               "cflags_cc!": [ "-std=gnu++20" ],
               "cflags+": [
-                "-std=c++20 -O3 -ffp-contract=off -fsycl -fsycl-embed-ir -DNDEBUG -DMOM_SYCL_HAS_CUDA -DMOM_PEARLHASH_HAS_ESIMD -DMOM_PEARLHASH_HAS_V4 -DMOM_NEXAPOW_SYCL_NATIVE_FIELD -DMOM_OCTOPUS_HAS_SYCL_NATIVE"
+                "-std=c++20 -O3 -ffp-contract=off -fsycl -DNDEBUG -DMOM_SYCL_HAS_CUDA -DMOM_PEARLHASH_HAS_ESIMD -DMOM_PEARLHASH_HAS_V4 -DMOM_NEXAPOW_SYCL_NATIVE_FIELD -DMOM_OCTOPUS_HAS_SYCL_NATIVE"
               ]
             } ],
             [ "mom_sycl_impl=='dpcpp-opencl'", {
@@ -567,75 +516,10 @@
       ]
     },
     {
-      "target_name": "argon2_x86_sse2",
-      "type": "none",
-      "conditions": [
-        [ "OS!='win' and target_arch=='x64'", {
-          "type": "static_library",
-          "sources": [ "xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-sse2.c" ],
-          "include_dirs": [ "<@(mom_argon2_include_dirs)" ],
-          "defines": [ "HAVE_ROTR", "HAVE_SSE2" ],
-          "cflags+": [ "-O3", "-fno-lto", "-msse2" ]
-        } ]
-      ]
-    },
-    {
-      "target_name": "argon2_x86_ssse3",
-      "type": "none",
-      "conditions": [
-        [ "OS!='win' and target_arch=='x64'", {
-          "type": "static_library",
-          "sources": [ "xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-ssse3.c" ],
-          "include_dirs": [ "<@(mom_argon2_include_dirs)" ],
-          "defines": [ "HAVE_ROTR", "HAVE_SSSE3" ],
-          "cflags+": [ "-O3", "-fno-lto", "-mssse3" ]
-        } ]
-      ]
-    },
-    {
-      "target_name": "argon2_x86_xop",
-      "type": "none",
-      "conditions": [
-        [ "OS!='win' and target_arch=='x64'", {
-          "type": "static_library",
-          "sources": [ "xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-xop.c" ],
-          "include_dirs": [ "<@(mom_argon2_include_dirs)" ],
-          "defines": [ "HAVE_ROTR", "HAVE_XOP" ],
-          "cflags+": [ "-O3", "-fno-lto", "-mxop" ]
-        } ]
-      ]
-    },
-    {
-      "target_name": "argon2_x86_avx2",
-      "type": "none",
-      "conditions": [
-        [ "OS!='win' and target_arch=='x64'", {
-          "type": "static_library",
-          "sources": [ "xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-avx2.c" ],
-          "include_dirs": [ "<@(mom_argon2_include_dirs)" ],
-          "defines": [ "HAVE_ROTR", "HAVE_AVX2" ],
-          "cflags+": [ "-O3", "-fno-lto", "-mavx2" ]
-        } ]
-      ]
-    },
-    {
-      "target_name": "argon2_x86_avx512f",
-      "type": "none",
-      "conditions": [
-        [ "OS!='win' and target_arch=='x64'", {
-          "type": "static_library",
-          "sources": [ "xmrig/3rdparty/argon2/arch/x86_64/lib/argon2-avx512f.c" ],
-          "include_dirs": [ "<@(mom_argon2_include_dirs)" ],
-          "defines": [ "HAVE_ROTR", "HAVE_AVX512F" ],
-          "cflags+": [ "-O3", "-fno-lto", "-mavx512f" ]
-        } ]
-      ]
-    },
-    {
       "target_name": "randomx_blake2b_sse41",
       "type": "none",
       "conditions": [
-        [ "OS!='win' and target_arch=='x64'", {
+        [ "OS!='win'", {
           "type": "static_library",
           "sources": [ "xmrig/crypto/randomx/blake2/blake2b_sse41.c" ],
           "include_dirs": [ "xmrig" ],
@@ -647,7 +531,7 @@
       "target_name": "randomx_blake2b_avx2",
       "type": "none",
       "conditions": [
-        [ "OS!='win' and target_arch=='x64'", {
+        [ "OS!='win'", {
           "type": "static_library",
           "sources": [ "xmrig/crypto/randomx/blake2/avx2/blake2b_avx2.c" ],
           "include_dirs": [ "xmrig" ],

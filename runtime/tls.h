@@ -1,24 +1,14 @@
 #pragma once
 
+#include "tls-verify.h"
 #include <openssl/ssl.h>
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <vector>
-#include <utility>
 
 namespace mom::runtime {
 // Shared initialization must precede RAND/EVP as well as TLS; never load host config/providers.
 void initializeCrypto();
-// Node's IPv6 zone syntax after hostname[zone] == '%': one nonempty run of ASCII alnum, '-', '.'
-// or ':'. Both net.isIP and TLS identity use it, so a malformed scope can never turn a DNS/IPv4
-// name into an IP literal or certificate IP identity.
-bool validIpv6Scope(const std::string& hostname, size_t zone);
-class TlsError final : public std::runtime_error {
-public:
-  std::string code;
-  TlsError(std::string code, std::string message) : std::runtime_error(std::move(message)), code(std::move(code)) {}
-};
 
 // Memory BIOs keep TLS independent of OS sockets. The event loop alone owns encryption state;
 // ciphertext and plaintext must never share an output path or escape before peer verification.

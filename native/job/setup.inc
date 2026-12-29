@@ -1,10 +1,3 @@
-// Adapt GhostRider to the CPU hash-function ABI (height is unused).
-void ghostrider(const uint8_t* input, const size_t input_size, uint8_t* const output, cryptonight_ctx** const ctx,
-                const uint64_t /*height*/
-) {
-  xmrig::ghostrider::hash_octa(input, input_size, output, ctx, nullptr);
-}
-
 // Initialise one slice of the RandomX dataset. xmrig's AVX2 dataset code processes items in groups
 // of five, so a slice whose length is not a multiple of five is split: the bulk in whole groups,
 // then the final five items (overlapping already-written ones, which is harmless).
@@ -33,26 +26,26 @@ static randomx_flags get_rx_vm_flags(const std::string& algo, const bool is_rx_j
   return static_cast<randomx_flags>(rx_flags);
 }
 
-// Embed this worker's first single-blob batch start, base + m_shape.thread_id * m_batch, and return the next batch start.
+// Embed this worker's first single-blob batch start, base + m_shape.batch_offset, and return the next batch start.
 // Throws when the first batch leaves the counter range or the pool-owned (NiceHash) prefix bits while mining.
 template <typename UInt> UInt Core::first_blob_batch(const UInt base, const bool big_endian) {
   const UInt mask = static_cast<UInt>(m_shape.nicehash_mask);
-  UInt first = static_cast<UInt>(base + static_cast<UInt>(m_shape.thread_id) * m_batch), last = 0;
-  if (m_target && (!mom::job_boundary::nonce_with_offset<UInt>(base, m_shape.thread_id, m_batch, mask, first) ||
+  UInt first = static_cast<UInt>(base + static_cast<UInt>(m_shape.batch_offset)), last = 0;
+  if (m_target && (!mom::job_boundary::nonce_with_offset<UInt>(base, m_shape.batch_offset, 1, mask, first) ||
                    !mom::job_boundary::nonce_with_offset<UInt>(first, m_batch - 1, 1, mask, last)))
     throw std::string("Initial worker nonce range overflows");
   return prepare_blob_batch(first, big_endian);
 }
 
 // Lay out this worker's first generic multi-lane batch: lane i stores the big-endian nonce first + i * m_nonce_step,
-// where first = base + m_shape.thread_id * nonce_unit keeps the NiceHash prefix bits of the job blob `input`. Returns the
+// where first = base + m_shape.thread_id * nonce_unit keeps the NiceHash prefix bits of the job blob. Returns the
 // next batch start; throws when the first batch already leaves the worker's range while mining.
-template <typename UInt> UInt Core::first_lane_batch(const UInt base, uint8_t* const input, const unsigned nonce_unit) {
+template <typename UInt> UInt Core::first_lane_batch(const UInt base, const unsigned nonce_unit) {
   const UInt mask = static_cast<UInt>(m_shape.nicehash_mask);
   UInt first = static_cast<UInt>(base + static_cast<UInt>(m_shape.thread_id) * nonce_unit);
   if (m_target && !mom::job_boundary::nonce_with_offset<UInt>(base, m_shape.thread_id, nonce_unit, 0, first))
     throw std::string("Initial worker nonce overflows");
-  if (mask) first |= mom::job_boundary::load_nonce<UInt>(nonce_address(input), true) & mask;
+  if (mask) first |= mom::job_boundary::load_nonce<UInt>(nonce_address(), true) & mask;
   UInt last = 0;
   if (m_target && !mom::job_boundary::nonce_with_offset<UInt>(first, m_batch - 1, m_nonce_step, mask, last))
     throw std::string("Initial worker nonce range overflows");
@@ -60,7 +53,7 @@ template <typename UInt> UInt Core::first_lane_batch(const UInt base, uint8_t* c
 }
 
 struct Core::ParsedJob {
-  std::string dev_str, dev_name, algo_str, input_hex, seed_hex, backend;
+  std::string dev_name, algo_str, input_hex, seed_hex, backend;
   JobShape shape;
   unsigned batch = 1, mem_size = 0, nonce_unit = 1, seed_len = HASH_LEN;
   uint64_t nonce = 0, nonce_prefix = 0;
@@ -68,7 +61,7 @@ struct Core::ParsedJob {
   FN fn{};
   const RandomX_ConfigurationBase* rx_config = nullptr;
   uint8_t seed[MAX_BLOB_LEN]{}, input[MAX_BLOB_LEN]{};
-  bool is_set_nonce = true, has_gpu_algo = false, external_nonce = false, single_blob = false;
+  bool is_set_nonce = true, external_nonce = false, single_blob = false;
 };
 
 static bool valid_gpu_backend(const std::string_view backend) {
@@ -77,11 +70,10 @@ static bool valid_gpu_backend(const std::string_view backend) {
 }
 
 Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageValues& v) {
-  if (!v.contains("dev")) throw std::string("Missing dev job key");
-  if (!v.contains("algo")) throw std::string("Missing algo job key");
-  if (!v.contains("blob_hex")) throw std::string("Missing blob_hex job key");
+  for (const auto* key : {"dev", "algo", "blob_hex"})
+    if (!v.contains(key)) throw std::string("Missing ") + key + " job key";
 
-  const auto parse_uint = [](const std::string& value, const unsigned base, const uint64_t max, const char* const key) {
+  const auto parse_uint = [](const std::string_view value, const unsigned base, const uint64_t max, const char* const key) {
     uint64_t parsed = 0;
     if (!mom::job_boundary::parse_unsigned(value, parsed, base, base == 16) || parsed > max)
       throw std::string("Invalid unsigned job key: ") + key;
@@ -98,7 +90,6 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
   ParsedJob job;
   auto& shape = job.shape;
   job.is_set_nonce = mode != JobMode::test;
-  job.dev_str = v.at("dev");
   job.algo_str = v.at("algo");
   job.input_hex = v.at("blob_hex");
   job.seed_hex = optional_value(v, "seed_hex");
@@ -118,24 +109,30 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
 
   // GPU launch depth is an explicit job field. CPU keeps cpu*B because B selects a
   // compiled multi-way CPU hash function rather than an algorithm tuning profile.
-  std::string_view dev_name_view = job.dev_str, dev_batch_view;
-  const bool has_dev_batch = job.dev_str.find('*') != std::string::npos;
-  if (has_dev_batch && !mom::job_boundary::split_once(job.dev_str, '*', dev_name_view, dev_batch_view))
+  const std::string_view dev = v.at("dev");
+  std::string_view dev_name_view = dev, dev_batch_view;
+  const bool has_dev_batch = dev.find('*') != std::string::npos;
+  if (has_dev_batch && !mom::job_boundary::split_once(dev, '*', dev_name_view, dev_batch_view))
     throw std::string("Invalid dev specification");
   if (dev_name_view.empty()) throw std::string("Invalid dev specification");
   job.dev_name.assign(dev_name_view);
-  if (job.dev_name.starts_with("gpu") && has_dev_batch)
-    throw std::string("GPU intensity must use the explicit job intensity field");
-  job.batch =
-      job.dev_name.starts_with("gpu")
-          ? opt_uint("intensity", 1)
-          : (has_dev_batch ? static_cast<unsigned>(parse_uint(std::string(dev_batch_view), 10,
-                                                              std::numeric_limits<unsigned>::max(), "dev batch"))
-                           : 1);
+  if (job.dev_name.starts_with("gpu")) {
+    if (has_dev_batch) throw std::string("GPU intensity must use the explicit job intensity field");
+    job.batch = opt_uint("intensity", 1);
+  } else if (has_dev_batch) {
+    job.batch = static_cast<unsigned>(parse_uint(dev_batch_view, 10, std::numeric_limits<unsigned>::max(), "dev batch"));
+  }
 
-  const auto* const gpu_algo = job.dev_name == "cpu" ? nullptr : &algo_lookup(gpu_algos, job.algo_str);
-  job.has_gpu_algo = gpu_algo != nullptr;
-  job.dev = gpu_algo ? gpu_algo->dev : (rx_cpu_name2config.contains(job.algo_str) ? DEV::RX_CPU : DEV::CPU);
+  const auto cpu = job.dev_name == "cpu" ? cpu_algos.find(job.algo_str) : cpu_algos.end();
+  if (job.dev_name != "cpu") {
+    const auto gpu = gpu_algos.find(job.algo_str);
+    if (gpu == gpu_algos.end()) throw std::string("Unsupported algo");
+    job.dev = gpu->second.dev;
+    job.fn = gpu->second.fn;
+  } else if (cpu != cpu_algos.end() && cpu->second.config) {
+    job.dev = DEV::RX_CPU;
+    job.rx_config = cpu->second.config;
+  }
   if (job.dev == DEV::PEARLHASH_GPU) {
     if (v.contains("nonce_stride")) {
       const uint64_t stride =
@@ -151,10 +148,8 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
       throw std::string("PearlHash seed partition overflows uint32_t");
   }
   // NiceHash reserves physical nonce byte 3; BE generic counters therefore advance in increments of 256.
-  job.nonce_unit = shape.nonce_bytes == 4 && shape.nicehash_mask == 0xff &&
-                           (job.dev == DEV::CPU || job.dev == DEV::RX_CPU || job.dev == DEV::CN_GPU)
-                       ? 256
-                       : 1;
+  if (shape.nonce_bytes == 4 && shape.nicehash_mask == 0xff && (is_cpu_dev(job.dev) || job.dev == DEV::CN_GPU))
+    job.nonce_unit = 256;
 
   if (job.batch == 0) throw std::string("Batch size must be positive");
   if (shape.thread_num == 0 || shape.thread_id >= shape.thread_num)
@@ -197,7 +192,8 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
       throw job.algo_str + " requires an 8-byte nonce at offset " + std::to_string(offset);
   };
   if (is_nonce_at_32_gpu_dev(job.dev) || job.dev == DEV::BEAMHASH3_GPU) require_nonce64(32);
-  if (job.dev == DEV::MISC_GPU && job.algo_str != "nexapow") require_nonce64(job.algo_str == "xelishashv3" ? 40 : 72);
+  if (job.dev == DEV::MISC_GPU && job.algo_str != "nexapow")
+    require_nonce64(job.algo_str == "xelishashv3" ? 40 : job.algo_str == "qpow" ? 64 : 72);
   if (job.dev == DEV::VERTHASH_GPU && (shape.nonce_bytes != 4 || shape.nonce_offset != 76))
     throw std::string("verthash requires a 4-byte nonce at offset 76");
   // Zcash-family headers carry a 32-byte nonce at offset 108. Advance an 8-byte counter after any
@@ -206,34 +202,20 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
       (shape.nonce_bytes != 8 || shape.nonce_offset < 108 || shape.nonce_offset > 132))
     throw std::string(job.algo_str + " requires an 8-byte counter inside its 32-byte nonce");
 
-  switch (job.dev) {
-  case DEV::CPU: {
-    const auto algo = algo_lookup(cpu_name2algo, job.algo_str);
-    if (algo == xmrig::Algorithm::GHOSTRIDER_RTM) {
-      if (job.batch != 8) throw std::string("Bad CPU batch");
-      job.fn.cpu = ghostrider;
-    } else {
-      if (job.batch > MAX_CN_CPU_WAYS) throw std::string("Bad CPU batch");
-      job.fn.cpu = xmrig::CnHash::fn(algo, cpu_params2variant[job.batch - 1][xmrig::Cpu::info()->hasAES() ? 0 : 1],
-                                     xmrig::Assembly::AUTO);
-      if (!job.fn.cpu) throw std::string("Unsupported CPU algorithm/batch combination");
-    }
-    break;
+  if (is_cpu_dev(job.dev)) {
+    // Keep the CPU lookup error after the generic job checks. GhostRider's eight-blob batch is
+    // a local device setting, so a bad batch must not cause the controller to reject the pool.
+    if (cpu == cpu_algos.end()) throw std::string("Unsupported algo");
+    job.mem_size = xmrig::Algorithm::l3(cpu->second.id);
+    if (job.dev == DEV::CPU && job.batch != 8) throw std::runtime_error("Bad CPU batch");
   }
-  case DEV::RX_CPU:
+  if (job.dev == DEV::RX_CPU || (job.dev == DEV::ETHASH_FAMILY_GPU && !job.seed_hex.empty())) {
     if (job.seed_hex.empty()) throw std::string("No seed_hex job key");
-    if ((job.seed_hex.size() & 1) || job.seed_hex.size() > MAX_BLOB_LEN * 2) throw std::string("Bad seed length");
-    job.seed_len = static_cast<unsigned>(job.seed_hex.size() / 2);
+    const auto length = job.seed_hex.size();
+    if ((length & 1) || length > MAX_BLOB_LEN * 2 || (job.dev == DEV::ETHASH_FAMILY_GPU && length != HASH_LEN * 2))
+      throw std::string("Bad seed length");
+    job.seed_len = static_cast<unsigned>(length / 2);
     if (!mom::job_boundary::decode_hex(job.seed_hex, job.seed)) throw std::string("Bad seed hex");
-    job.rx_config = algo_lookup(rx_cpu_name2config, job.algo_str);
-    break;
-  case DEV::ETHASH_FAMILY_GPU:
-    if (!job.seed_hex.empty()) {
-      if (job.seed_hex.size() != HASH_LEN * 2) throw std::string("Bad seed length");
-      if (!mom::job_boundary::decode_hex(job.seed_hex, job.seed)) throw std::string("Bad seed hex");
-    }
-    [[fallthrough]];
-  default: job.fn = gpu_algo->fn; break;
   }
 
   const std::size_t input_hex_size = job.input_hex.size();
@@ -255,6 +237,7 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
     case DEV::MISC_GPU:
       if (job.algo_str == "nexapow")
         return shape.nonce_bytes == 8 && mom::job_boundary::valid_nexapow_layout(shape.input_len, shape.nonce_offset);
+      if (job.algo_str == "qpow") return shape.input_len == 72u;
       return shape.input_len == (job.algo_str == "xelishashv3" ? 112u : 80u);
     case DEV::BEAMHASH3_GPU: return mom::job_boundary::valid_beamhash3_input(shape.input_len);
     case DEV::PEARLHASH_GPU: return shape.input_len == (shape.pearlhash_cert_version == 4 ? 184u : 76u); // V4: + parent
@@ -276,7 +259,7 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
       (shape.nonce_bytes != 8 || !mom::job_boundary::valid_karlsenhashv2_layout(shape.input_len, shape.nonce_offset)))
     throw std::string("karlsenhashv2 requires an 80-byte header with nonce at offset 72");
 
-  // Test-only CPU/CN jobs hash arbitrary bytes and C29 solves the supplied header; C30 and PearlHash
+  // Test-only CPU and cn/gpu jobs hash arbitrary bytes and C29 solves the supplied header; C30 and PearlHash
   // keep counters outside the blob. Other routes embed their counter in the validated header.
   job.external_nonce = job.dev == DEV::C30_GPU || job.dev == DEV::PEARLHASH_GPU;
   job.single_blob = is_small_blob_gpu_dev(job.dev);
@@ -289,25 +272,44 @@ Core::ParsedJob Core::parse_and_validate_job(const JobMode mode, const MessageVa
     const uint32_t blob_nonce = mom::job_boundary::load_nonce<uint32_t>(job.input + shape.nonce_offset, true);
     job.nonce = (job.nonce & ~uint64_t{0xff}) | (blob_nonce & 0xff);
   }
+  // Single-blob searches and RandomX threads take counters [batch_offset, batch_offset + batch) of every round of
+  // batch_stride. The controller sums the preceding workers' batches into the offset and all of them into the stride,
+  // so workers with unequal batches never search the same counters. The defaults assume equal batches and fit, as
+  // the batch size check above ensures.
+  if ((job.single_blob && !job.external_nonce) || job.dev == DEV::RX_CPU) {
+    shape.batch_offset = opt_uint("batch_offset", shape.thread_id * job.batch);
+    shape.batch_stride = opt_uint("batch_stride", shape.thread_num * job.batch);
+    if (shape.batch_stride < job.batch || shape.batch_offset > shape.batch_stride - job.batch ||
+        shape.batch_stride > std::numeric_limits<unsigned>::max() / job.nonce_unit)
+      throw std::string("Invalid worker batch slice");
+  }
   if (job.dev == DEV::RX_CPU && job.is_set_nonce) {
     uint32_t first_initial_nonce = 0, last_initial_nonce = 0;
-    if (!mom::job_boundary::nonce_with_offset<uint32_t>(static_cast<uint32_t>(job.nonce),
-                                                        static_cast<uint64_t>(shape.thread_id) * job.batch,
+    if (!mom::job_boundary::nonce_with_offset<uint32_t>(static_cast<uint32_t>(job.nonce), shape.batch_offset,
                                                         job.nonce_unit, 0, first_initial_nonce) ||
         !mom::job_boundary::nonce_with_offset<uint32_t>(first_initial_nonce, job.batch - 1, job.nonce_unit, 0,
                                                         last_initial_nonce))
       throw std::string("Initial RandomX worker nonce overflows");
   }
 
-  job.mem_size = gpu_algo ? 0 : xmrig::Algorithm(cpu_name2algo.at(job.algo_str)).l3();
   job.nonce_prefix = job.nonce & shape.nicehash_mask;
   return job;
 }
 
-bool Core::same_job_shape(const JobMode mode, const ParsedJob& job) const noexcept {
+bool Core::same_job_shape(const JobMode mode, const ParsedJob& job, const bool rate_domain) const noexcept {
+  JobShape shape = job.shape;
+  // A new block's height, and the random seed start of each PearlHash header, leave the compute configuration and so
+  // the hashrate window unchanged unless the height starts a new table size or DAG epoch of a route without a seed;
+  // only reuse of the computation itself needs them equal.
+  if (rate_domain) {
+    if (mom::job_boundary::height_epoch(job.algo_str, shape.height) ==
+        mom::job_boundary::height_epoch(m_algo_str, m_shape.height))
+      shape.height = m_shape.height;
+    shape.pearlhash_seed_start = m_shape.pearlhash_seed_start;
+  }
   return mode != JobMode::test && m_job_mode == mode && m_batch == job.batch && m_mem_size == job.mem_size &&
          m_seed_hex == job.seed_hex && m_algo_str == job.algo_str && m_dev == job.dev && m_dev_str == job.dev_name &&
-         m_backend == job.backend && m_shape == job.shape;
+         m_backend == job.backend && m_shape == shape;
 }
 
 void Core::clear_mining_state() {
@@ -403,8 +405,8 @@ void Core::setup_job_buffers(const ParsedJob& job) {
   if (!m_gpu_aux) {
     if (job.dev == DEV::C29_GPU || job.dev == DEV::C30_GPU) m_gpu_aux = alloc_mem(42 * sizeof(uint32_t));
     else if (is_equihash_gpu_dev(job.dev)) m_gpu_aux = alloc_mem(EQUIHASH_SOL_BUFFER_LEN);
-    else if (is_ethash_dag_gpu_dev(job.dev) && job.algo_str != "octopus")
-      m_gpu_aux = alloc_mem(GPU_MAX_HITS * HASH_LEN);
+    else if ((is_ethash_dag_gpu_dev(job.dev) && job.algo_str != "octopus") || job.algo_str == "qpow")
+      m_gpu_aux = alloc_mem(GPU_MAX_HITS * HASH_LEN); // mix hashes, or the second half of QPoW's 64-byte hashes
   }
   if (job.dev == DEV::CPU && !m_ctx) {
     m_ctx = new cryptonight_ctx* [job.batch] {};
@@ -422,8 +424,7 @@ void Core::start_rx_workers(const ParsedJob& job) {
   const bool is_rx_v2 = job.algo_str == "rx/2";
   const unsigned input_len = m_shape.input_len, nonce_offset = m_shape.nonce_offset, thread_count = m_batch;
   const uint32_t nicehash_mask = static_cast<uint32_t>(m_shape.nicehash_mask);
-  const uint32_t nonce_step =
-      static_cast<uint32_t>(static_cast<uint64_t>(job.shape.thread_num) * m_batch * job.nonce_unit);
+  const uint32_t nonce_step = static_cast<uint32_t>(job.shape.batch_stride * job.nonce_unit);
   const uint64_t target = m_target;
   const std::string pool_id = m_pool_id, job_id = m_job_id, job_token = m_job_token;
   const bool is_mining = m_job_mode == JobMode::mine, is_test = m_job_mode == JobMode::test;
@@ -432,8 +433,8 @@ void Core::start_rx_workers(const ParsedJob& job) {
   try {
     for (unsigned batch_id = 0; batch_id != m_batch; ++batch_id) {
       randomx_vm* const vm = m_vms[batch_id].get();
-      const auto initial_nonce = static_cast<uint32_t>(
-          job.nonce + (static_cast<uint64_t>(job.shape.thread_id) * m_batch + batch_id) * job.nonce_unit);
+      const auto initial_nonce =
+          static_cast<uint32_t>(job.nonce + (job.shape.batch_offset + batch_id) * job.nonce_unit);
       m_rx_threads.emplace_back([this, job_input, job_ref, is_rx_v2, input_len, nonce_offset, nicehash_mask, nonce_step,
                                  target, pool_id, job_id, job_token, is_mining, is_test, vm, initial_nonce,
                                  exhausted_threads, thread_count]() {
@@ -522,11 +523,11 @@ void Core::init_job_nonces(const ParsedJob& job) {
     return;
   }
 
-  m_nonce_step = job.shape.thread_num * (job.single_blob ? m_batch : job.nonce_unit);
+  m_nonce_step = job.single_blob ? job.shape.batch_stride : job.shape.thread_num * job.nonce_unit;
   if (!job.is_set_nonce) return;
   const bool big_endian = mom::job_boundary::nonce_big_endian(job.algo_str, m_shape.input_len);
   const auto first_batch = [&](auto base) {
-    return job.single_blob ? first_blob_batch(base, big_endian) : first_lane_batch(base, m_input, job.nonce_unit);
+    return job.single_blob ? first_blob_batch(base, big_endian) : first_lane_batch(base, job.nonce_unit);
   };
   if (m_shape.nonce_bytes == 4) m_nonce32 = first_batch(static_cast<uint32_t>(job.nonce));
   else m_nonce64 = first_batch(job.nonce);
@@ -535,16 +536,18 @@ void Core::init_job_nonces(const ParsedJob& job) {
 // Validate a job/bench/test message and switch the worker to it. Key and layout validation runs before any state
 // changes, so such a rejection keeps the previous job running.
 void Core::set_job(const JobMode mode, const MessageValues& v, std::function<void(void)> fn_extra_setup) {
-  const ParsedJob job = parse_and_validate_job(mode, v);
+  const ParsedJob job = refuse_job_on_error([&] { return parse_and_validate_job(mode, v); });
   const bool is_algo_changed = m_algo_str != job.algo_str;
   const bool same_shape = same_job_shape(mode, job);
-  const bool same_hashrate_domain = same_shape && (m_has_fn || job.dev == DEV::RX_CPU);
+  const bool same_hashrate_domain = same_job_shape(mode, job, true) && (m_has_fn || job.dev == DEV::RX_CPU);
   const bool same_compute_input =
       same_shape && m_has_fn && job.input_hex == m_input_hex && m_nonce_prefix == job.nonce_prefix;
   if (m_dev == DEV::RX_CPU) { stop_rx_threads(); }
   if (same_compute_input) {
-    // A new Karlsen token can replace identical work. Keep the nonce cursor but retire its generation.
-    if (m_dev == DEV::KARLSENHASHV2_GPU) {
+    // A new Karlsen or Octopus token/retarget can replace identical work. Keep the nonce cursor but retire its
+    // generation so carried slices never adopt hits filtered against an earlier target.
+    const bool has_preview = m_dev == DEV::KARLSENHASHV2_GPU || m_algo_str == "octopus";
+    if (has_preview) {
       m_has_fn = false;
       next_job_ref();
     }
@@ -552,7 +555,7 @@ void Core::set_job(const JobMode mode, const MessageValues& v, std::function<voi
     m_job_mode = mode;
     if (mode != JobMode::mine) clear_mining_state();
     fn_extra_setup();
-    if (m_dev == DEV::KARLSENHASHV2_GPU) m_has_fn = true;
+    if (has_preview) m_has_fn = true;
     return;
   }
 
@@ -562,10 +565,10 @@ void Core::set_job(const JobMode mode, const MessageValues& v, std::function<voi
   if (m_batch != job.batch || m_mem_size != job.mem_size || m_seed_hex != job.seed_hex || is_algo_changed ||
       m_dev != job.dev) {
     if (m_dev == DEV::RX_CPU && job.dev == DEV::RX_CPU && m_seed_hex != job.seed_hex) m_vms.clear();
-    free_memory(m_batch != job.batch || m_dev != job.dev || (job.has_gpu_algo && is_algo_changed),
+    free_memory(m_batch != job.batch || m_dev != job.dev || (!is_cpu_dev(job.dev) && is_algo_changed),
                 m_mem_size != job.mem_size, m_dev == DEV::RX_CPU && (job.dev != DEV::RX_CPU || is_algo_changed));
     try {
-      if (!job.has_gpu_algo && !m_lpads) m_lpads = alloc_huge_mem(allocation_size(job.batch, job.mem_size));
+      if (is_cpu_dev(job.dev) && !m_lpads) m_lpads = alloc_huge_mem(allocation_size(job.batch, job.mem_size));
       if (job.dev == DEV::RX_CPU) setup_rx_resources(job, is_algo_changed);
       else setup_job_buffers(job);
       m_batch = job.batch;
@@ -591,7 +594,7 @@ void Core::set_job(const JobMode mode, const MessageValues& v, std::function<voi
     start_rx_workers(job);
     return;
   }
-  init_job_nonces(job);
+  refuse_job_on_error([&] { init_job_nonces(job); });
   m_fn = job.fn;
   m_has_fn = true;
 }

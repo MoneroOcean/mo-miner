@@ -3,41 +3,32 @@
 #pragma once
 
 #include "async-worker.h"
+#include "exception-policy.h"
 #include "job-boundary.h"
 #include "crypto/common/VirtualMemory.h"
-#include "crypto/cn/CnHash.h"
 #include "crypto/randomx/randomx.h"
 #include "consts.h"
 #include "../sycl/lib.h"
 
+#include <functional>
 #include <memory>
 #include <thread>
 #include <vector>
 
-// GPU call shapes are the maintained entry declarations in sycl/lib.h; each alias names one entry
-// of its family, and every other member must keep the same signature to fill the FN slot.
-using gpu_cn_hash_fun = decltype(&::cn_gpu);
-using gpu_cuckaroo_solve_fun = decltype(&::c29);
-using gpu_progpow_hash_fun = decltype(&::kawpow);
-// Etchash returns a mix hash and accepts an epoch seed. Other algorithms sharing this call
-// shape can leave either buffer unused.
-using gpu_hash_with_mix_and_seed_fun = decltype(&::etchash);
-using gpu_autolykos2_hash_fun = decltype(&::autolykos2);
-// PearlHash extends the Autolykos2 call shape with backend, matrix, and certificate controls.
-// pseed carries the search seed; a hit exposes its PlainProof and trusted-share claim together.
-using gpu_pearlhash_hash_fun = decltype(&::pearlhash);
-// Zcash-family and Beam Equihash solvers share this call shape. Each solver owns its header
-// layout, uses pnonce as the current counter, and writes proofs into solution_out.
-using gpu_equihash_solve_fun = decltype(&::zhash);
+// Each GPU algorithm supplies one entry point. Infer the signature from a member of the
+// corresponding family in sycl/lib.h so other members must agree at compile time.
 struct FN {
-  xmrig::cn_hash_fun cpu{};
-  gpu_cn_hash_fun gpu_cn{};
-  gpu_cuckaroo_solve_fun gpu_cuckaroo{};
-  gpu_progpow_hash_fun gpu_progpow{};
-  gpu_hash_with_mix_and_seed_fun gpu_hash{};
-  gpu_autolykos2_hash_fun gpu_autolykos2{};
-  gpu_pearlhash_hash_fun gpu_pearlhash{};
-  gpu_equihash_solve_fun gpu_equihash{};
+  decltype(&::cn_gpu) gpu_cn{};
+  decltype(&::c29) gpu_cuckaroo{};
+  decltype(&::kawpow) gpu_progpow{};
+  // Etchash returns a mix hash and accepts an epoch seed. Other algorithms can leave either buffer unused.
+  decltype(&::etchash) gpu_hash{};
+  decltype(&::autolykos2) gpu_autolykos2{};
+  // PearlHash extends the Autolykos2 call shape with backend, matrix, and certificate controls.
+  decltype(&::pearlhash) gpu_pearlhash{};
+  // Zcash-family and Beam solvers use pnonce as the current counter and write proofs into solution_out.
+  decltype(&::zhash) gpu_equihash{};
+  unsigned solution_size{};
 };
 
 enum class JobMode {
@@ -46,23 +37,13 @@ enum class JobMode {
   test,
 };
 
-// "<context>: <detail>" for the exception being handled (call only from a catch block). Commands
-// throw std::string; SYCL, allocation and system failures derive from std::exception.
-inline std::string describe_current_exception(const char* const context) {
-  try {
-    throw;
-  } catch (const std::string& error) {
-    return std::string(context) + ": " + error;
-  } catch (const std::exception& error) { return std::string(context) + ": " + error.what(); } catch (...) {
-    return context;
-  }
-}
-
 struct RandomXVmDeleter {
   void operator()(randomx_vm* const vm) const noexcept {
     if (vm) { randomx_destroy_vm(vm); }
   }
 };
+
+inline bool is_cpu_dev(const DEV dev) { return dev == DEV::CPU || dev == DEV::RX_CPU; }
 
 // These routes use the Ethash DAG construction and 32-byte header hash followed by the nonce.
 inline bool is_ethash_dag_gpu_dev(const DEV dev) { return dev == DEV::PROGPOW_GPU || dev == DEV::ETHASH_FAMILY_GPU; }
@@ -76,25 +57,6 @@ inline bool is_hit_list_gpu_dev(const DEV dev) {
 // Equihash solvers return proofs out-of-band instead of running a conventional hash loop.
 inline bool is_equihash_gpu_dev(const DEV dev) { return dev == DEV::ZCASH_EQUIHASH_GPU || dev == DEV::BEAMHASH3_GPU; }
 
-struct EquihashSpec {
-  const char* algo;
-  unsigned solution_size;
-  bool compact_size_prefix;
-};
-
-// Submission proof size and CompactSize framing for each supported Equihash algorithm.
-inline const EquihashSpec* equihash_spec(const std::string_view algo) {
-  static constexpr EquihashSpec table[] = {
-      {"equihash192_7", 400, true},
-      {"zhash", 100, true},
-      {"zelhash", 52, true},
-      {"beamhash3", 104, false},
-  };
-  for (const auto& entry : table) {
-    if (entry.algo == algo) return &entry;
-  }
-  return nullptr;
-}
 // GPU pow devices that allocate a single small input blob + small output (not a per-batch buffer).
 // Equihash also has an out-of-band proof buffer.
 inline bool is_small_blob_gpu_dev(const DEV dev) {
@@ -116,7 +78,7 @@ class Core : public AsyncWorker {
   struct JobShape {
     unsigned height = 0, input_len = 0, nonce_bytes = 4, nonce_offset = 39, thread_id = 0, thread_num = 1,
              cuckaroo_proof_size = 32, pearlhash_n = 131072, pearlhash_k = 4096, pearlhash_rank = 256,
-             pearlhash_cert_version = 3;
+             pearlhash_cert_version = 3, batch_offset = 0, batch_stride = 0;
     uint32_t pearlhash_seed_stride = 1, pearlhash_seed_start = 0;
     uint64_t nicehash_mask = 0;
 
@@ -141,10 +103,9 @@ class Core : public AsyncWorker {
       if (thread.joinable()) { thread.join(); }
     }
   }
-  inline uint8_t* nonce_address(uint8_t* const input, const unsigned batch = 0) const {
-    return input + (batch * m_shape.input_len) + m_shape.nonce_offset;
+  inline uint8_t* nonce_address(const unsigned batch = 0) const {
+    return m_input + (batch * m_shape.input_len) + m_shape.nonce_offset;
   }
-  inline uint8_t* nonce_address(const unsigned batch = 0) const { return nonce_address(m_input, batch); }
 
   // last nonce reached on the current device; pearlhash keeps its 64-bit search seed in m_nonce64
   inline uint64_t last_nonce() const {
@@ -191,6 +152,7 @@ class Core : public AsyncWorker {
   static std::string bin2hex(const uint8_t* data, size_t size);
   void send_msg(const std::string& key, MessageValues values);
   void send_error(const std::string& str, bool device_failed = false);
+  void send_job_refusal(const std::string& str, const std::string& job_token);
   void send_result(uint64_t nonce, const uint8_t* hash, MessageValues fields = {});
   void send_cycle_result(uint64_t nonce);
   void send_last_nonce(uint64_t nonce, unsigned noncebytes, const std::string& pool_id, const std::string& job_id,
@@ -200,14 +162,14 @@ class Core : public AsyncWorker {
   void advance_blob_nonce();
   template <typename UInt> void finish_lane_batch(UInt& nonce, int dev_sols, uint64_t dev_nonce);
   template <typename UInt> UInt first_blob_batch(UInt base, bool big_endian);
-  template <typename UInt> UInt first_lane_batch(UInt base, uint8_t* input, unsigned nonce_unit);
+  template <typename UInt> UInt first_lane_batch(UInt base, unsigned nonce_unit);
   void stop_rx_threads() noexcept;
   void free_memory(const bool layout_changed = true, const bool is_mem_size_changed = true,
                    const bool is_free_rx = true);
   void clear_fn(bool reset_hashrate = true);
   struct ParsedJob;
   static ParsedJob parse_and_validate_job(JobMode mode, const MessageValues& v);
-  bool same_job_shape(JobMode mode, const ParsedJob& job) const noexcept;
+  bool same_job_shape(JobMode mode, const ParsedJob& job, bool rate_domain = false) const noexcept;
   void clear_mining_state();
   void apply_job_metadata(JobMode mode, const ParsedJob& job);
   void setup_rx_resources(const ParsedJob& job, bool is_algo_changed);

@@ -153,7 +153,7 @@ index 0000000..30edb6f
 +
 +}}} // namespace hipsycl::rt::cuda_driver
 diff --git a/src/compiler/llvm-to-backend/CMakeLists.txt b/src/compiler/llvm-to-backend/CMakeLists.txt
-index b312e60..f963cbb 100644
+index b312e60..185b1fb 100644
 --- a/src/compiler/llvm-to-backend/CMakeLists.txt
 +++ b/src/compiler/llvm-to-backend/CMakeLists.txt
 @@ -20,7 +20,7 @@ function(create_llvm_based_library)
@@ -259,7 +259,7 @@ index b312e60..f963cbb 100644
 +    if(ACPP_STATIC_RUNTIME)
 +      find_package(LLD ${LLVM_PACKAGE_VERSION} EXACT REQUIRED CONFIG)
 +      target_include_directories(llvm-to-amdgpu SYSTEM PRIVATE ${LLD_INCLUDE_DIRS})
-+      llvm_config(llvm-to-amdgpu amdgpucodegen)
++      llvm_config(llvm-to-amdgpu amdgpucodegen amdgpuasmparser)
 +      target_link_libraries(llvm-to-amdgpu PRIVATE lldELF lldCommon clangBasic)
 +      set(amdgpu_builtins "${ACPP_BINARY_ROOT}/src/libkernel/sscp/amdgpu/libkernel-sscp-amdgpu-amdhsa-full.bc")
 +      file(GLOB amdgpu_libraries CONFIGURE_DEPENDS "${ROCM_DEVICE_LIBS_PATH}/*.bc")
@@ -444,7 +444,7 @@ index 50cee58..3759aae 100644
  
  void LLVMToBackendTranslator::specializeKernelArgument(const std::string &KernelName, int ParamIndex,
 diff --git a/src/compiler/llvm-to-backend/amdgpu/LLVMToAmdgpu.cpp b/src/compiler/llvm-to-backend/amdgpu/LLVMToAmdgpu.cpp
-index 6376dcc..a23d3d4 100644
+index 6376dcc..5cc9ead 100644
 --- a/src/compiler/llvm-to-backend/amdgpu/LLVMToAmdgpu.cpp
 +++ b/src/compiler/llvm-to-backend/amdgpu/LLVMToAmdgpu.cpp
 @@ -41,6 +41,18 @@
@@ -522,7 +522,7 @@ index 6376dcc..a23d3d4 100644
    HIPSYCL_DEBUG_INFO << "LLVMToAmdgpu: Invoking hipRTC...\n";
  
    std::string ModuleString;
-@@ -511,6 +536,132 @@ bool LLVMToAmdgpuTranslator::hiprtcJitLink(const std::string &Bitcode, std::stri
+@@ -511,6 +536,133 @@ bool LLVMToAmdgpuTranslator::hiprtcJitLink(const std::string &Bitcode, std::stri
  }
  
  bool LLVMToAmdgpuTranslator::clangJitLink(llvm::Module& FlavoredModule, std::string& Out) {
@@ -566,6 +566,7 @@ index 6376dcc..a23d3d4 100644
 +  std::call_once(initialized, [] {
 +    LLVMInitializeAMDGPUTargetInfo(); LLVMInitializeAMDGPUTarget();
 +    LLVMInitializeAMDGPUTargetMC(); LLVMInitializeAMDGPUAsmPrinter();
++    LLVMInitializeAMDGPUAsmParser();
 +  });
 +  std::string error;
 +  const auto *target = llvm::TargetRegistry::lookupTarget(triple.str(), error);
@@ -655,7 +656,7 @@ index 6376dcc..a23d3d4 100644
    
    auto addBitcodeFile = [&](const std::string &BCFileName) -> bool {
      auto ReadResult = llvm::MemoryBuffer::getFile(BCFileName, false);
-@@ -612,6 +763,7 @@ bool LLVMToAmdgpuTranslator::clangJitLink(llvm::Module& FlavoredModule, std::str
+@@ -612,6 +764,7 @@ bool LLVMToAmdgpuTranslator::clangJitLink(llvm::Module& FlavoredModule, std::str
    Out = ReadResult->get()->getBuffer();
  
    return true;
@@ -663,7 +664,7 @@ index 6376dcc..a23d3d4 100644
  }
  
  bool LLVMToAmdgpuTranslator::isKernelAfterFlavoring(llvm::Function& F) {
-@@ -670,7 +822,11 @@ int LLVMToAmdgpuTranslator::getWavefrontSize() const {
+@@ -670,7 +823,11 @@ int LLVMToAmdgpuTranslator::getWavefrontSize() const {
  
  std::unique_ptr<LLVMToBackendTranslator>
  createLLVMToAmdgpuTranslator(const std::vector<std::string> &KernelNames) {

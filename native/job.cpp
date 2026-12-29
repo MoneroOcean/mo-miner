@@ -7,7 +7,7 @@
 #include "backend/cpu/Cpu.h"
 #include "crypto/cn/CnCtx.h"
 #include "crypto/cn/CryptoNight.h"
-#include "crypto/ghostrider/ghostrider.h"
+#include "base/crypto/Algorithm.h"
 #include "crypto/randomx/configuration.h"
 #include "crypto/randomx/aes_hash.hpp"
 #include <algorithm>
@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <stdexcept>
 #include <thread>
 
 const constexpr unsigned MAX_BLOB_LEN = 512;
@@ -62,8 +63,8 @@ void Core::get_algo_params(const MessageValues& v) {
   const unsigned cpu_l3cache = topology("cpu_l3cache");
   const auto cpu = mom::cpu::normalize_cpu_topology(cpu_sockets, cpu_threads, cpu_l3cache);
   MessageValues result;
-  for (const auto& [name, id] : cpu_name2algo)
-    result[name] = mom::cpu::cpu_algo_devs(name, MAX_CN_CPU_WAYS, cpu, xmrig::Algorithm(id).l3());
+  for (const auto& [name, algo] : cpu_algos)
+    result[name] = mom::cpu::cpu_algo_devs(name, cpu, xmrig::Algorithm::l3(algo.id));
 
   // CPU-only Windows workers must not delay-load the optional SYCL DLL.
   if (!mom_native_env_enabled("MOM_SKIP_SYCL_ALGO_PARAMS")) {

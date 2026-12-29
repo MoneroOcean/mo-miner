@@ -7,7 +7,7 @@ const { ByteStream } = require("./byte-stream");
 class Socket extends ByteStream {
   /** @param {{host: string, port: number, autoSelectFamilyAttemptTimeout?: number | null}} options */
   constructor(options) {
-    super("Socket", { readable: true, writable: true, pending: true });
+    super("Socket", { readable: true, writable: true });
     this.connecting = true;
     const requestedTimeout = options.autoSelectFamilyAttemptTimeout;
     if (requestedTimeout !== undefined && requestedTimeout !== null &&

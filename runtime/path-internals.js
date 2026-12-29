@@ -2,25 +2,22 @@
 
 // Compile Node's maintained pure-JS path implementation, not a second C++ path algorithm. Only
 // its small internal bootstrap surface is adapted. No Node engine or module loader is linked.
-/** @param {Function} method */
-const uncurry = (method) => Function.prototype.call.bind(method);
-const primordials = {
-  ArrayPrototypeIncludes: uncurry(Array.prototype.includes),
-  ArrayPrototypeJoin: uncurry(Array.prototype.join),
-  ArrayPrototypePush: uncurry(Array.prototype.push),
-  ArrayPrototypeSlice: uncurry(Array.prototype.slice),
-  FunctionPrototypeBind: uncurry(Function.prototype.bind),
-  StringPrototypeCharCodeAt: uncurry(String.prototype.charCodeAt),
-  StringPrototypeIncludes: uncurry(String.prototype.includes),
-  StringPrototypeIndexOf: uncurry(String.prototype.indexOf),
-  StringPrototypeLastIndexOf: uncurry(String.prototype.lastIndexOf),
-  StringPrototypeRepeat: uncurry(String.prototype.repeat),
-  StringPrototypeReplace: uncurry(String.prototype.replace),
-  StringPrototypeSlice: uncurry(String.prototype.slice),
-  StringPrototypeSplit: uncurry(String.prototype.split),
-  StringPrototypeToLowerCase: uncurry(String.prototype.toLowerCase),
-  StringPrototypeToUpperCase: uncurry(String.prototype.toUpperCase),
-};
+// Bind only the methods used by the reviewed path source. The names follow Node's
+// primordial convention, e.g. String.prototype.slice becomes StringPrototypeSlice.
+/** @template {string} K @param {string} name @param {Record<K, Function>} prototype @param {K[]} methods */
+function bindMethods(name, prototype, methods) {
+  return methods.map((method) => {
+    const key = name + "Prototype" + method.charAt(0).toUpperCase() + method.slice(1);
+    return [ key, Function.prototype.call.bind(prototype[method]) ];
+  });
+}
+
+const primordials = Object.fromEntries([
+  ...bindMethods("Array", Array.prototype, [ "includes", "join", "push", "slice" ]),
+  ...bindMethods("Function", Function.prototype, [ "bind" ]),
+  ...bindMethods("String", String.prototype, [ "charCodeAt", "includes", "indexOf", "lastIndexOf", "repeat",
+    "replace", "slice", "split", "toLowerCase", "toUpperCase" ]),
+]);
 
 /** @param {unknown} value @param {string} name */
 function invalidType(value, name) {

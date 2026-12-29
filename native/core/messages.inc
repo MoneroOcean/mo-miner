@@ -3,28 +3,26 @@
 void (*rx_blake2b_compress)(blake2b_state* S, const uint8_t* block) = rx_blake2b_compress_integer;
 int (*rx_blake2b)(void* out, size_t outlen, const void* in, size_t inlen) = rx_blake2b_default;
 
-struct MsrValue {
-  uint64_t value, mask;
-  MsrValue() {}
-  MsrValue(const uint64_t value, const uint64_t mask = ~0) : value(value), mask(mask) {}
-};
-typedef std::map<uint32_t, MsrValue> MsrItems;
-static const MsrItems msr_mod_zen4_zen5 = {{0xC0011020, MsrValue(0x0004400000000000ULL)},
-                                           {0xC0011021, MsrValue(0x0004000000000040ULL, ~0x20ULL)},
-                                           {0xC0011022, MsrValue(0x8680000401570000ULL)},
-                                           {0xC001102b, MsrValue(0x2040cc10ULL)}};
-static const std::map<xmrig::ICpuInfo::MsrMod, MsrItems> msr_mods = {
-    {xmrig::ICpuInfo::MSR_MOD_RYZEN_17H, MsrItems{{0xC0011020, MsrValue(0ULL)},
-                                                  {0xC0011021, MsrValue(0x40ULL, ~0x20ULL)},
-                                                  {0xC0011022, MsrValue(0x1510000ULL)},
-                                                  {0xC001102b, MsrValue(0x2000cc16ULL)}}},
-    {xmrig::ICpuInfo::MSR_MOD_RYZEN_19H, MsrItems{{0xC0011020, MsrValue(0x0004480000000000ULL)},
-                                                  {0xC0011021, MsrValue(0x001c000200000040ULL, ~0x20ULL)},
-                                                  {0xC0011022, MsrValue(0xc000000401570000ULL)},
-                                                  {0xC001102b, MsrValue(0x2000cc10ULL)}}},
+// Keep each model's register allowlist in ascending read/write order.
+static const xmrig::MsrItems msr_mod_zen4_zen5 = {
+    {0xC0011020, 0x0004400000000000ULL},
+    {0xC0011021, 0x0004000000000040ULL, ~0x20ULL},
+    {0xC0011022, 0x8680000401570000ULL},
+    {0xC001102b, 0x2040cc10ULL}};
+static const std::map<xmrig::ICpuInfo::MsrMod, xmrig::MsrItems> msr_mods = {
+    {xmrig::ICpuInfo::MSR_MOD_RYZEN_17H,
+     {{0xC0011020, 0ULL},
+      {0xC0011021, 0x40ULL, ~0x20ULL},
+      {0xC0011022, 0x1510000ULL},
+      {0xC001102b, 0x2000cc16ULL}}},
+    {xmrig::ICpuInfo::MSR_MOD_RYZEN_19H,
+     {{0xC0011020, 0x0004480000000000ULL},
+      {0xC0011021, 0x001c000200000040ULL, ~0x20ULL},
+      {0xC0011022, 0xc000000401570000ULL},
+      {0xC001102b, 0x2000cc10ULL}}},
     {xmrig::ICpuInfo::MSR_MOD_RYZEN_19H_ZEN4, msr_mod_zen4_zen5},
     {xmrig::ICpuInfo::MSR_MOD_RYZEN_1AH_ZEN5, msr_mod_zen4_zen5},
-    {xmrig::ICpuInfo::MSR_MOD_INTEL, MsrItems{{0x1a4, MsrValue(0xf)}}}};
+    {xmrig::ICpuInfo::MSR_MOD_INTEL, {{0x1a4, 0xf}}}};
 
 // Lower-case hex of `size` bytes, as the controller expects for hashes, proofs and test rows.
 std::string Core::bin2hex(const uint8_t* const data, const size_t size) {
@@ -52,6 +50,13 @@ void Core::send_error(const std::string& str, const bool device_failed) {
   MessageValues values{{"message", str}};
   if (device_failed) values["device_failed"] = "1";
   send_msg("error", std::move(values));
+}
+
+// A refused job names its token, so the controller fails the pool that sent it instead of mining nothing for it. A job
+// without one (a test or benchmark) gets a plain error.
+void Core::send_job_refusal(const std::string& str, const std::string& job_token) {
+  if (job_token.empty()) return send_error(str);
+  send_msg("error", {{"message", str}, {"job_rejected", "1"}, {"job_token", job_token}});
 }
 
 // Format a nonce as fixed-width little-endian-display hex: 8 digits for 4-byte nonces, else 16.
@@ -95,7 +100,7 @@ bool Core::send_gpu_hits(const int hits, const uint64_t* const nonces) {
   const bool valid = mom::job_boundary::for_each_gpu_hit(hits, GPU_MAX_HITS, [&](unsigned i) {
     if (!m_target) return;
     MessageValues fields;
-    if (mix_hash) fields["mix_hash"] = bin2hex(mix_hash + i * HASH_LEN, HASH_LEN);
+    if (mix_hash) fields["mix_hash"] = bin2hex(mix_hash + i * HASH_LEN, HASH_LEN); // QPoW: the hash's second half
     send_result(nonces[i], m_output + i * HASH_LEN, std::move(fields));
   });
   if (!valid) send_error("Invalid " + m_algo_str + " GPU hit count " + std::to_string(hits));
@@ -136,12 +141,10 @@ void Core::send_equihash_results(const uint64_t nonce, const unsigned solution_s
 void Core::send_last_nonce(const uint64_t nonce, const unsigned noncebytes, const std::string& pool_id,
                            const std::string& job_id, const std::string& job_token) {
   if (pool_id.empty() || job_token.empty()) { return; }
-  MessageValues result;
-  result["nonce"] = nonce_to_hex(nonce, noncebytes);
-  result["pool_id"] = pool_id;
-  result["job_id"] = job_id;
-  result["job_token"] = job_token;
-  send_msg("last_nonce", std::move(result));
+  send_msg("last_nonce", {{"nonce", nonce_to_hex(nonce, noncebytes)},
+                          {"pool_id", pool_id},
+                          {"job_id", job_id},
+                          {"job_token", job_token}});
 }
 
 void Core::stop_rx_threads() noexcept {
@@ -169,14 +172,8 @@ void Core::free_memory(const bool layout_changed, const bool is_mem_size_changed
     delete[] std::exchange(m_ctx, nullptr);
   }
   if (is_free_rx) {
-    if (m_rx_dataset) {
-      randomx_release_dataset(m_rx_dataset);
-      m_rx_dataset = nullptr;
-    }
-    if (m_rx_cache) {
-      randomx_release_cache(m_rx_cache);
-      m_rx_cache = nullptr;
-    }
+    if (m_rx_dataset) randomx_release_dataset(std::exchange(m_rx_dataset, nullptr));
+    if (m_rx_cache) randomx_release_cache(std::exchange(m_rx_cache, nullptr));
     delete std::exchange(m_rx_dataset_mem, nullptr);
     delete std::exchange(m_rx_cache_mem, nullptr);
   }

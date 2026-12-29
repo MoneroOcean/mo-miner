@@ -97,8 +97,7 @@ void activateImages(ImageProfileSlot profile, const char* key) {
   image.failed = false;
 }
 } // namespace
-// Only static offload-wrapper imports are remapped. Runtime-compiled SYCL JIT images keep
-// the original registration API and the already-selected process's ordinary SYCL runtime.
+// Remap static offload-wrapper imports so only the selected profile registers images.
 #define MOM_IMAGE_GATE(name, profile)                                                         \
   extern "C" void mom_native_register_##name(void* image) { rememberImages(profile, image); } \
   extern "C" void mom_native_unregister_##name(void* image) { forgetImages(profile, image); }

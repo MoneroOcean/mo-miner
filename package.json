@@ -30,7 +30,7 @@
     "lint": "eslint .",
     "test": "npm run check && node tests/run-hash.js",
     "test:perf": "node tests/run-perf.js",
-    "test:deploy": "node scripts/test-deploy.js",
+    "test:release-gpu": "node scripts/check-release-gpu.js",
     "typecheck": "tsc --project jsconfig.json"
   },
   "scriptDescriptions": {
@@ -40,7 +40,7 @@
     "lint": "Check JavaScript code quality and formatting with ESLint.",
     "test": "Run check, then correctness tests. Pass a suite after npm's `--` (npm test -- logic): all (default), logic, host (Linux), cpu, engineering, gpu, gpu-discrete, gpu-integrated, gpu-multi, gpu-portable-cpu, gpu-fishhash-batch, gpu-pearlhash-fixed-b. No pool mining.",
     "test:perf": "Measure available CPU/GPU performance; optionally select an algorithm or `gpu`. Does not enforce README rates.",
-    "test:deploy": "Build and check Engineering archives, not standalone native releases: Linux containers/optional Windows VM on Linux, native Windows on Windows. Includes GPU correctness and README performance/CPU-load limits.",
+    "test:release-gpu": "GPU release gate: run one vendor's correctness vectors and README rates on a published release archive (ARCHIVE vendor [algorithm...]).",
     "typecheck": "Check strict JavaScript/JSDoc types without generating files."
   },
   "keywords": [
@@ -65,6 +65,7 @@
     "walahash",
     "xelishashv3",
     "nexapow",
+    "qpow",
     "verthash",
     "equihash192_7",
     "zelhash",
@@ -85,6 +86,7 @@
     "@eslint/js": "10.0.1",
     "@stylistic/eslint-plugin": "5.10.0",
     "@types/node": "24.19.2",
+    "acorn": "8.19.0",
     "buffer": "6.0.3",
     "core-js-pure": "3.51.0",
     "esbuild": "0.28.1",

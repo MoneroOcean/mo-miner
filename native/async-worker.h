@@ -112,12 +112,11 @@ class AsyncWorker {
   std::unique_ptr<WorkerEvents> m_events;
   std::thread m_thread;
   std::atomic<bool> m_started{false};
-  std::atomic<bool> m_stopped{false};
   std::atomic<bool> m_accepting{true};
 
-  void terminal(WorkerEvent::Type type, std::string message = {}) noexcept {
+  template <typename... Args> void publish(Args&&... args) noexcept {
     try {
-      m_events->publish(WorkerEvent(type, std::move(message)));
+      m_events->publish(WorkerEvent(std::forward<Args>(args)...));
     } catch (...) {}
   }
 
@@ -129,13 +128,12 @@ class AsyncWorker {
       Execute();
       debug_async_worker("AsyncWorker Execute returned");
       m_accepting = false;
-      terminal(WorkerEvent::Type::complete);
+      publish(WorkerEvent::Type::complete);
     } catch (...) {
       m_accepting = false;
       handle_worker_exception("Compute worker exception",
-                              [&](const char* const message) { terminal(WorkerEvent::Type::error, message); });
+                              [&](const char* const message) { publish(WorkerEvent::Type::error, message); });
     }
-    m_stopped = true;
     m_events->finish();
   }
 
@@ -152,7 +150,6 @@ class AsyncWorker {
     } catch (...) {
       if (opened) {
         m_accepting = false;
-        m_stopped = true;
         m_events->finish();
       } else {
         m_started = false;
@@ -167,18 +164,14 @@ protected:
   // Derived destructors must stop while their resources are still alive; the base destructor
   // repeats this idempotently. Never release an event channel underneath its compute thread.
   void stop() {
-    if (m_started && !m_stopped && m_accepting.exchange(false)) { fromNode.write(Message("close", {})); }
+    if (m_started && m_accepting.exchange(false)) { fromNode.write(Message("close", {})); }
     if (m_thread.joinable()) { m_thread.join(); }
   }
 
   // Runs on the posting (loop) thread with the first message, before the compute thread exists:
   // the only point where process-wide setup such as an environment write cannot race it.
   virtual void prepare(const Message&) {}
-  void sendToNode(Message message) {
-    try {
-      m_events->publish(WorkerEvent(std::move(message)));
-    } catch (...) {}
-  }
+  void sendToNode(Message message) { publish(std::move(message)); }
   virtual void Execute() = 0;
 
 public:

@@ -1,5 +1,6 @@
-#include "services.h"
 #include "bindings.h"
+#include "services.h"
+#define MOM_RUNTIME_INCLUDE_UV_IP
 #include "tls.h"
 #include "nvidia-metadata.h"
 #include <openssl/err.h>
@@ -16,29 +17,6 @@
 
 namespace mom::runtime {
 namespace {
-// Synchronous libuv requests still allocate result storage, which must be cleaned on every exit.
-struct FsRequest {
-  uv_fs_t request{};
-  ~FsRequest() { uv_fs_req_cleanup(&request); }
-};
-
-// Own the descriptor through native/JS/allocation failures. Explicit close reports errors once;
-// cleanup never closes a recycled descriptor after a failed close or throws while unwinding.
-struct FileDescriptor {
-  int fd;
-  explicit FileDescriptor(int value) : fd(value) {}
-  FileDescriptor(const FileDescriptor&) = delete;
-  FileDescriptor& operator=(const FileDescriptor&) = delete;
-  int close() noexcept {
-    const int value = fd;
-    fd = -1;
-    if (value < 0) { return 0; }
-    FsRequest request;
-    return uv_fs_close(nullptr, &request.request, value, nullptr);
-  }
-  ~FileDescriptor() { (void)close(); }
-};
-
 // JS exposes uint32 modes. Pass only actual permission bits to the signed OS interface, never
 // overflow a conversion (or rely on a Node-version-specific native assertion for extreme values).
 int fileMode(Runtime& rt, const Value& value) {
@@ -55,16 +33,11 @@ std::string filename(Runtime& rt, const Value& value) {
   return name;
 }
 
-int nativeIsIP(const std::string& host) {
-  // This is a literal classifier, not DNS. Keep the bridge input bounded while retaining Node's
-  // scope syntax (ASCII alnum, '-', '.', ':') without probing whether an interface exists.
-  constexpr size_t kMaxIpLiteralLength = 4096;
-  if (host.empty() || host.size() > kMaxIpLiteralLength || host.find('\0') != std::string::npos) { return 0; }
-  char address[16]{};
-  if (uv_inet_pton(AF_INET, host.c_str(), address) == 0) { return 4; }
-  const auto zone = host.find('%');
-  if (zone != std::string::npos && !validIpv6Scope(host, zone)) { return 0; }
-  return uv_inet_pton(AF_INET6, host.substr(0, zone).c_str(), address) == 0 ? 6 : 0;
+// Both write APIs validate the length before narrowing it. Only writeFile retries a partial write.
+auto writeBytes(int fd, const uint8_t* data, unsigned size) {
+  auto buffer = uv_buf_init(reinterpret_cast<char*>(const_cast<uint8_t*>(data)), size);
+  FsRequest write;
+  return uv_fs_write(nullptr, &write.request, fd, &buffer, 1, -1, nullptr);
 }
 
 // A host function can outlive a property lookup's receiver. Keep hash state alive in method
@@ -210,23 +183,14 @@ void installServices(Runtime& rt) {
       return byteBuffer(rt, std::vector<uint8_t>(bytes.begin(), bytes.end()));
     }
 #endif
-    FsRequest open;
-    const int fd = uv_fs_open(nullptr, &open.request, path.c_str(), O_RDONLY, 0, nullptr);
-    checkSystem(rt, fd, "open", path);
-    FileDescriptor file(fd);
+    FileDescriptor file(path.c_str(), O_RDONLY);
+    checkSystem(rt, file.fd, "open", path);
     std::vector<uint8_t> bytes;
-    for (;;) {
-      char block[65536];
-      uv_buf_t buffer = uv_buf_init(block, sizeof(block));
-      FsRequest read;
-      const auto size = uv_fs_read(nullptr, &read.request, fd, &buffer, 1, -1, nullptr);
-      checkSystem(rt, static_cast<int>(size), "read", path);
-      if (!size) { break; }
-      if (bytes.size() > 0x7fffffff - static_cast<size_t>(size)) {
-        throw JSError(rt, "File exceeds native Buffer capacity");
-      }
+    const int status = file.readChunks<65536>([&](const char* block, size_t size) {
+      if (size > 0x7fffffff - bytes.size()) { throw JSError(rt, "File exceeds native Buffer capacity"); }
       bytes.insert(bytes.end(), block, block + size);
-    }
+    });
+    checkSystem(rt, status, "read", path);
     return byteBuffer(rt, std::move(bytes));
   });
   binding(rt, "__momWriteFile", 4, [](Runtime& rt, const Value* args) -> Value {
@@ -239,16 +203,10 @@ void installServices(Runtime& rt) {
     // Resolve every JS getter/range/mode before a destructive open. Retain the ArrayBuffer handle
     // throughout synchronous writes; zero-length data still creates/truncates the requested file.
     const auto* data = bytes.data(rt);
-    FsRequest open;
-    const int fd = uv_fs_open(nullptr, &open.request, path.c_str(),
-                              O_WRONLY | O_CREAT | O_TRUNC | (exclusive ? O_EXCL : 0), mode, nullptr);
-    checkSystem(rt, fd, "open", path);
-    FileDescriptor file(fd);
+    FileDescriptor file(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | (exclusive ? O_EXCL : 0), mode);
+    checkSystem(rt, file.fd, "open", path);
     for (size_t offset = 0; offset < bytes.size;) {
-      auto buffer = uv_buf_init(reinterpret_cast<char*>(const_cast<uint8_t*>(data + offset)),
-                                static_cast<unsigned>(bytes.size - offset));
-      FsRequest write;
-      const auto written = uv_fs_write(nullptr, &write.request, fd, &buffer, 1, -1, nullptr);
+      const auto written = writeBytes(file.fd, data + offset, static_cast<unsigned>(bytes.size - offset));
       if (written <= 0) { checkSystem(rt, written ? static_cast<int>(written) : UV_EIO, "write", path); }
       if (static_cast<size_t>(written) > bytes.size - offset) { throw JSError(rt, "Invalid file write size"); }
       offset += static_cast<size_t>(written);
@@ -288,10 +246,7 @@ void installServices(Runtime& rt) {
     const auto fd = args[0].asNumber();
     const auto bytes = byteView(rt, args[1]);
     if (!integerInRange(fd, 0, INT_MAX) || bytes.size > UINT_MAX) { throw JSError(rt, "Invalid synchronous write"); }
-    auto buffer =
-        uv_buf_init(reinterpret_cast<char*>(const_cast<uint8_t*>(bytes.data(rt))), static_cast<unsigned>(bytes.size));
-    FsRequest write;
-    const auto written = uv_fs_write(nullptr, &write.request, static_cast<int>(fd), &buffer, 1, -1, nullptr);
+    const auto written = writeBytes(static_cast<int>(fd), bytes.data(rt), static_cast<unsigned>(bytes.size));
     if (written < 0) { checkSystem(rt, static_cast<int>(written), "write"); }
     return Value(static_cast<double>(written));
   });

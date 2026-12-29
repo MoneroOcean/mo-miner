@@ -4,14 +4,13 @@
 #include "hashrate-sampling.h"
 #include "../sycl/lib.h" // pearlhash_claim()
 
-#include "3rdparty/fmt/core.h"
 #include "backend/cpu/Cpu.h"
 #include "crypto/cn/CnCtx.h"
+#include "crypto/ghostrider/ghostrider.h"
 #include "crypto/randomx/blake2/blake2.h"
 #include "crypto/randomx/blake2/avx2/blake2b.h"
 #include "crypto/rx/RxFix.h"
 #include "hw/msr/Msr.h"
-#include "3rdparty/argon2.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -46,8 +45,8 @@ static napi_value init_module(napi_env env, napi_value exports) {
   try {
     napi_value result = AsyncWorkerWrapper::Init(env, exports);
     // Run after every compute worker/TSFN has drained but before Node unloads this addon or the SYCL
-    // runtime. DPC++ source-JIT images have module destructors of their own, while AdaptiveCpp CUDA
-    // otherwise reaches cudaErrorCudartUnloading (error 4) from late queue/allocator destruction.
+    // runtime. Late AdaptiveCpp CUDA queue or allocator destruction can trigger
+    // cudaErrorCudartUnloading (error 4).
     // Ordered algorithm cleanup here avoids depending on cross-DLL C++ static order.
     NodeWorkerEvents::check(env, napi_add_env_cleanup_hook(env, cleanup_sycl_runtime, nullptr));
     return result;

@@ -2,6 +2,7 @@
 #include "tls.h"
 #include "bindings.h"
 #include "process.h"
+#include "services.h"
 #include "environment.h"
 #include "jsi/jsi.h"
 #include <uv.h>
@@ -17,7 +18,6 @@
 #include <map>
 #include <memory>
 #include <string>
-#include <type_traits>
 #include <variant>
 #include <vector>
 #include <array>
@@ -40,6 +40,8 @@ struct SHConsoleContext {
   std::unique_ptr<Function> rejectionCheckpoint;
   mom::runtime::WorkerFactory workerFactory;
   SHConsoleContext(Runtime& runtime, mom::runtime::WorkerFactory factory) : runtime(runtime), workerFactory(factory) {}
+
+  bool canDispatch() const { return !closing && failure.empty(); }
 };
 
 namespace mom::runtime::detail {
@@ -80,27 +82,32 @@ struct WorkerState {
 
 struct TimerResource {
   uv_timer_t timer{};
+  auto* watcher() { return &timer; }
 };
 
 struct ImmediateResource {
   uv_check_t check{};
   uv_idle_t idle{};
   bool idleInitialized = false;
+  auto* watcher() { return &check; }
 };
 
 struct SignalResource {
   uv_signal_t signal{};
+  auto* watcher() { return &signal; }
 };
 
 struct ProcessResource {
   uv_process_t process{};
   bool running = false, terminating = false;
-  std::array<uint32_t, 3> pipes{};
+  uint32_t stdinId = 0;
+  auto* watcher() { return &process; }
 };
 
 struct WorkerResource {
   uv_async_t async{};
   std::unique_ptr<WorkerState> state;
+  auto* watcher() { return &async; }
 };
 
 struct StreamState {
@@ -113,6 +120,7 @@ struct StreamState {
 struct PipeResource : StreamState {
   uv_pipe_t pipe{};
   std::string channel;
+  auto* watcher() { return &pipe; }
 };
 
 struct TcpResource : StreamState {
@@ -129,6 +137,7 @@ struct TcpResource : StreamState {
   uint64_t connectGeneration = 0;
   size_t nextConnectAddress = 0;
   std::vector<ConnectAddress> connectAddresses;
+  auto* watcher() { return &tcp; }
 
   // Stop the per-address connect timer; harmless when it is idle.
   void stopConnectTimer() {
@@ -158,25 +167,13 @@ struct Resource {
   template <typename T> T* ifAs() { return std::get_if<T>(&data); }
   template <typename T> T& as() { return std::get<T>(data); }
 
+  bool canDispatch() const { return !closing && owner.canDispatch(); }
+  bool isOutput() const { return id == owner.outputs[0] || id == owner.outputs[1]; }
+
+  // Registration, ref/unref and close all use the same primary watcher, even on
+  // resources with a second libuv handle (TCP timeouts and immediates).
   uv_handle_t* handle() {
-    return std::visit([](auto& state) -> uv_handle_t* {
-      using T = std::decay_t<decltype(state)>;
-      if constexpr (std::is_same_v<T, TimerResource>) {
-        return reinterpret_cast<uv_handle_t*>(&state.timer);
-      } else if constexpr (std::is_same_v<T, ImmediateResource>) {
-        return reinterpret_cast<uv_handle_t*>(&state.check);
-      } else if constexpr (std::is_same_v<T, SignalResource>) {
-        return reinterpret_cast<uv_handle_t*>(&state.signal);
-      } else if constexpr (std::is_same_v<T, ProcessResource>) {
-        return reinterpret_cast<uv_handle_t*>(&state.process);
-      } else if constexpr (std::is_same_v<T, WorkerResource>) {
-        return reinterpret_cast<uv_handle_t*>(&state.async);
-      } else if constexpr (std::is_same_v<T, PipeResource>) {
-        return reinterpret_cast<uv_handle_t*>(&state.pipe);
-      } else {
-        return reinterpret_cast<uv_handle_t*>(&state.tcp);
-      }
-    }, data);
+    return std::visit([](auto& state) { return reinterpret_cast<uv_handle_t*>(state.watcher()); }, data);
   }
 
   StreamState* streamState() {
@@ -184,11 +181,7 @@ struct Resource {
     return ifAs<TcpResource>();
   }
 
-  uv_stream_t* stream() {
-    if (auto* pipe = ifAs<PipeResource>()) { return reinterpret_cast<uv_stream_t*>(&pipe->pipe); }
-    if (auto* tcp = ifAs<TcpResource>()) { return reinterpret_cast<uv_stream_t*>(&tcp->tcp); }
-    return nullptr;
-  }
+  uv_stream_t* stream() { return streamState() ? reinterpret_cast<uv_stream_t*>(handle()) : nullptr; }
 };
 
 // libuv read allocator: one 64-KiB heap chunk per read, owned by the read callback.
@@ -208,7 +201,7 @@ Object ioError(Runtime& rt, int status) {
 // No C++/JS exception may cross a libuv C callback. Stop normal dispatch and let shutdown drain
 // pending I/O, preserving both libuv storage and JSI references until their respective owners end.
 template <typename Action> void guarded(SHConsoleContext& owner, Action action) {
-  if (owner.closing || !owner.failure.empty()) { return; }
+  if (!owner.canDispatch()) { return; }
   struct DepthGuard {
     unsigned& depth;
     explicit DepthGuard(unsigned& depth) : depth(depth) { ++depth; }
@@ -219,22 +212,20 @@ template <typename Action> void guarded(SHConsoleContext& owner, Action action) 
     // Node drains nextTick callbacks before language microtasks; ticks created by microtasks run
     // after that microtask batch, before returning to native I/O. Only flush at depth 1 so
     // nested native callbacks never interrupt an enclosing C++ loop or recurse through the queue.
-    if (owner.guardedDepth == 1) {
-      do {
-        if (owner.closing || !owner.failure.empty()) { break; }
-        while (!owner.nextTicks.empty() && !owner.closing && owner.failure.empty()) {
-          auto tick = std::move(owner.nextTicks.front());
-          owner.nextTicks.pop_front();
-          tick();
-        }
-        if (owner.closing || !owner.failure.empty()) { break; }
-        owner.runtime.drainMicrotasks();
-        // A rejection handled by this turn's ticks/microtasks is not unhandled. Notification
-        // listeners may enqueue more work; drain it before considering the next rejection batch.
-      } while (!owner.closing && owner.failure.empty() &&
-               (!owner.nextTicks.empty() ||
-                (owner.rejectionCheckpoint && owner.rejectionCheckpoint->call(owner.runtime).asBool())));
-    }
+    if (owner.guardedDepth != 1) { return; }
+    do {
+      while (owner.canDispatch() && !owner.nextTicks.empty()) {
+        auto tick = std::move(owner.nextTicks.front());
+        owner.nextTicks.pop_front();
+        tick();
+      }
+      if (!owner.canDispatch()) { return; }
+      owner.runtime.drainMicrotasks();
+      // A rejection handled by this turn's ticks/microtasks is not unhandled. Notification
+      // listeners may enqueue more work; drain it before considering the next rejection batch.
+    } while (owner.canDispatch() &&
+             (!owner.nextTicks.empty() ||
+              (owner.rejectionCheckpoint && owner.rejectionCheckpoint->call(owner.runtime).asBool())));
   } catch (const std::exception& error) {
     owner.failure = error.what();
     uv_stop(&owner.loop);
@@ -263,9 +254,7 @@ void resumeWorkers(SHConsoleContext& owner);
 void finishClose(Resource& resource) {
   // An output failure removes backpressure too. A completed producer may have no further events
   // to wake its paused consumer, so cancellation must resume delivery just like a successful write.
-  if (resource.id == resource.owner.outputs[0] || resource.id == resource.owner.outputs[1]) {
-    resumeWorkers(resource.owner);
-  }
+  if (resource.isOutput()) { resumeWorkers(resource.owner); }
   if (auto* worker = resource.ifAs<WorkerResource>(); worker && worker->state) {
     {
       const std::lock_guard lock(worker->state->mutex);
@@ -373,7 +362,7 @@ void drainWorker(Resource& resource) {
     auto& worker = resource.as<WorkerResource>();
     auto& state = *worker.state;
     unsigned delivered = 0;
-    while (delivered++ < 64 && !resource.closing && resource.owner.failure.empty() && !outputBlocked(resource.owner)) {
+    while (delivered++ < 64 && resource.canDispatch() && !outputBlocked(resource.owner)) {
       std::unique_lock lock(state.mutex);
       if (state.events.empty()) { break; }
       auto queued = std::move(state.events.front());
@@ -403,12 +392,10 @@ void drainWorker(Resource& resource) {
       done = state.done && !pending;
       failed = state.failed;
     }
-    if (failed && !resource.closing && resource.owner.failure.empty()) {
-      state.error.call(rt, errorObject(rt, "Native worker event queue failed"));
-    }
+    if (failed && resource.canDispatch()) { state.error.call(rt, errorObject(rt, "Native worker event queue failed")); }
     if ((done || failed) && !resource.closing) {
       close(resource);
-    } else if (pending && !resource.closing && resource.owner.failure.empty() && !outputBlocked(resource.owner)) {
+    } else if (pending && resource.canDispatch() && !outputBlocked(resource.owner)) {
       // Bound each JS dispatch turn too: a fast producer must not starve timers/other devices.
       uv_async_send(&worker.async);
     }
@@ -559,25 +546,25 @@ template <typename T> std::shared_ptr<Resource> reserve(SHConsoleContext& owner,
   return resource;
 }
 
-template <typename T, typename Init>
-std::shared_ptr<Resource> allocate(SHConsoleContext& owner, const Value& callback, Init init) {
+// Only initialise the primary watcher here. Once linked into libuv, a failure
+// setting up any secondary watcher must close the primary via closeOnFailure().
+template <typename T, typename Init, typename... Args>
+std::shared_ptr<Resource> allocate(SHConsoleContext& owner, const Value& callback, Init init, Args... args) {
   auto resource = reserve<T>(owner, callback);
-  const int status = init(*resource, std::get<T>(resource->data));
+  auto* watcher = resource->template as<T>().watcher();
+  const int status = init(&owner.loop, watcher, args...);
   if (status) {
-    if (auto* tcp = std::get_if<TcpResource>(&resource->data); tcp && tcp->tcpInitialized) {
-      close(*resource);
-    } else {
-      owner.resources.erase(resource->id);
-    }
+    owner.resources.erase(resource->id);
     throw JSError(owner.runtime, ioError(owner.runtime, status));
   }
-  resource->handle()->data = resource.get();
+  watcher->data = resource.get();
   return resource;
 }
 
-std::shared_ptr<Resource> allocatePipe(SHConsoleContext& owner, const Value& callback) {
-  return allocate<PipeResource>(
-      owner, callback, [&](Resource&, PipeResource& pipe) { return uv_pipe_init(&owner.loop, &pipe.pipe, 0); });
+std::shared_ptr<Resource> allocatePipe(SHConsoleContext& owner, const Value& callback, int fd = -1) {
+  auto resource = allocate<PipeResource>(owner, callback, uv_pipe_init, 0);
+  if (fd >= 0) closeOnFailure(*resource, uv_pipe_open(&resource->as<PipeResource>().pipe, fd));
+  return resource;
 }
 
 // Use platform constants rather than hard-coded JS signal numbers. In particular a crashing
@@ -684,18 +671,16 @@ Value spawnProcess(SHConsoleContext& owner, const Value* values) {
   std::shared_ptr<Resource> process;
   bool initialized = false;
   try {
+    uv_stdio_container_t stdio[3]{};
     for (size_t i = 0; i < pipes.size(); i++) {
       pipes[i] = allocatePipe(owner, values[2]);
       pipes[i]->as<PipeResource>().channel = i == 0 ? "stdin" : i == 1 ? "stdout" : "stderr";
+      stdio[i].flags = static_cast<uv_stdio_flags>(UV_CREATE_PIPE | (i == 0 ? UV_READABLE_PIPE : UV_WRITABLE_PIPE));
+      stdio[i].data.stream = pipes[i]->stream();
     }
     process = reserve<ProcessResource>(owner, values[2]);
     auto& state = process->as<ProcessResource>();
-    uv_stdio_container_t stdio[3]{};
-    for (size_t i = 0; i < pipes.size(); i++) {
-      stdio[i].flags = static_cast<uv_stdio_flags>(UV_CREATE_PIPE | (i == 0 ? UV_READABLE_PIPE : UV_WRITABLE_PIPE));
-      stdio[i].data.stream = pipes[i]->stream();
-      state.pipes[i] = pipes[i]->id;
-    }
+    state.stdinId = pipes[0]->id;
     uv_process_options_t options{};
     options.file = argv[0];
     options.args = argv.data();
@@ -707,7 +692,7 @@ Value spawnProcess(SHConsoleContext& owner, const Value* values) {
       auto& process = *static_cast<Resource*>(handle->data);
       auto& state = process.as<ProcessResource>();
       state.running = false;
-      const auto input = process.owner.resources.find(state.pipes[0]);
+      const auto input = process.owner.resources.find(state.stdinId);
       if (input != process.owner.resources.end()) { close(*input->second); }
       guarded(process.owner, [&] {
         Object result(process.owner.runtime);
@@ -841,26 +826,18 @@ size_t connectAddressSize(int family) {
   return 0;
 }
 
-bool duplicateConnectAddress(const std::vector<ConnectAddress>& addresses, int family,
-                             const sockaddr_storage& storage) {
-  const auto size = connectAddressSize(family);
-  for (const auto& address : addresses) {
-    if (address.family == family && std::memcmp(&address.storage, &storage, size) == 0) { return true; }
-  }
-  return false;
-}
-
 bool appendConnectAddress(std::vector<ConnectAddress>& addresses, int family, const sockaddr* address, size_t length) {
   const auto size = connectAddressSize(family);
   if (!size || !address || address->sa_family != family || length < size || length > sizeof(sockaddr_storage)) {
     return false;
   }
   if (addresses.size() >= maximumConnectAddresses) { return false; }
-  ConnectAddress candidate;
+  for (const auto& existing : addresses) {
+    if (existing.family == family && std::memcmp(&existing.storage, address, size) == 0) { return false; }
+  }
+  auto& candidate = addresses.emplace_back();
   candidate.family = family;
   std::memcpy(&candidate.storage, address, length);
-  if (duplicateConnectAddress(addresses, family, candidate.storage)) { return false; }
-  addresses.push_back(std::move(candidate));
   return true;
 }
 
@@ -927,12 +904,12 @@ void startConnect(Resource& resource) {
     auto& resource = *static_cast<Resource*>(request->data);
     auto& tcp = resource.as<TcpResource>();
     if (resource.closing || tcp.connectResetPending || !tcp.connectPending) { return; }
-    tcp.connectPending = false;
-    tcp.stopConnectTimer();
     if (status) {
       connectAttemptFailed(resource, status);
       return;
     }
+    tcp.connectPending = false;
+    tcp.stopConnectTimer();
     const int reading = startRead(resource);
     if (reading) {
       fail(resource, reading);
@@ -966,8 +943,6 @@ void connect(Resource& resource, const sockaddr* address) {
   auto& tcp = resource.as<TcpResource>();
   const auto family = address ? address->sa_family : AF_UNSPEC;
   const auto size = connectAddressSize(family);
-  tcp.connectAddresses.clear();
-  tcp.nextConnectAddress = 0;
   if (!appendConnectAddress(tcp.connectAddresses, family, address, size)) {
     deferFailure(resource, UV_EAI_NONAME);
     return;
@@ -981,7 +956,7 @@ struct ResolveRequest {
   std::string host, service;
 };
 
-// DNS may complete after socket close. The request independently owns the resource until that
+// Called once per new socket. DNS may complete after socket close. The request independently owns the resource until that
 // callback has run, without letting it revive a cancelled connection or outlive the JS runtime.
 void resolve(const std::shared_ptr<Resource>& resource, const std::string& host, int port) {
   sockaddr_in ipv4{};
@@ -1015,7 +990,6 @@ void resolve(const std::shared_ptr<Resource>& resource, const std::string& host,
       } else {
         std::vector<ConnectAddress> preferred, alternate;
         int firstFamily = AF_UNSPEC;
-        tcp.connectAddresses.clear();
         size_t examined = 0;
         for (auto* entry = addresses; entry && examined < maximumConnectAddresses * 4;
              entry = entry->ai_next, ++examined) {
@@ -1033,12 +1007,7 @@ void resolve(const std::shared_ptr<Resource>& resource, const std::string& host,
           if (index < preferred.size()) { tcp.connectAddresses.push_back(std::move(preferred[index])); }
           if (index < alternate.size()) { tcp.connectAddresses.push_back(std::move(alternate[index])); }
         }
-        tcp.nextConnectAddress = 0;
-        if (tcp.connectAddresses.empty()) {
-          fail(resource, UV_EAI_NONAME);
-        } else {
-          startConnect(resource);
-        }
+        startConnect(resource); // Reports UV_EAI_NONAME if neither family supplied usable candidates.
       }
     });
     if (addresses) { uv_freeaddrinfo(addresses); }
@@ -1091,9 +1060,7 @@ void wireWrite(Resource& resource, std::vector<char> bytes, size_t plainCount, b
         fail(resource, status);
       } else {
         if (request->acknowledge) { emit(resource, "write"); }
-        if (resource.id == resource.owner.outputs[0] || resource.id == resource.owner.outputs[1]) {
-          resumeWorkers(resource.owner);
-        }
+        if (resource.isOutput()) { resumeWorkers(resource.owner); }
         if (auto* tcp = resource.ifAs<TcpResource>(); tcp && tcp->tls && !resource.closing) { scheduleTls(resource); }
       }
     });
@@ -1133,7 +1100,7 @@ void pumpTls(Resource& resource) {
         authorization.setProperty(rt, "fingerprint256", String::createFromUtf8(rt, tcp.tls->fingerprint256()));
         emit(resource, "secureConnect", std::move(authorization));
       }
-      while (!resource.closing && !tcp.readEnded && resource.owner.failure.empty()) {
+      while (resource.canDispatch() && !tcp.readEnded) {
         char bytes[16384];
         const int size = tcp.tls->read(bytes, sizeof(bytes));
         if (!size) { break; }
@@ -1143,8 +1110,7 @@ void pumpTls(Resource& resource) {
         }
         emitData(resource, bytes, static_cast<size_t>(size));
       }
-      if (resource.closing || !resource.owner.failure.empty()) { return; }
-      while (!tcp.plainWrites.empty() && !resource.closing && resource.owner.failure.empty()) {
+      while (resource.canDispatch() && !tcp.plainWrites.empty()) {
         const auto& bytes = tcp.plainWrites.front();
         if (!tcp.tls->write(bytes.data(), bytes.size())) {
           flushTls(resource);
@@ -1153,7 +1119,7 @@ void pumpTls(Resource& resource) {
         flushTls(resource, bytes.size(), true);
         tcp.plainWrites.pop_front();
       }
-      if (resource.closing || !resource.owner.failure.empty()) { return; }
+      if (!resource.canDispatch()) { return; }
       if (tcp.ending && !tcp.shutdownStarted) {
         tcp.tls->shutdown();
         flushTls(resource);
@@ -1231,9 +1197,7 @@ SHConsoleContext* createLoop(Runtime& runtime, WorkerFactory workerFactory) {
     return Value::undefined();
   });
   binding(*owner, "__momImmediateStart", 1, [](SHConsoleContext& owner, const Value* args) -> Value {
-    auto resource = allocate<ImmediateResource>(owner, args[0], [&](Resource&, ImmediateResource& immediate) {
-      return uv_check_init(&owner.loop, &immediate.check);
-    });
+    auto resource = allocate<ImmediateResource>(owner, args[0], uv_check_init);
     auto& immediate = resource->as<ImmediateResource>();
     closeOnFailure(*resource, uv_idle_init(&owner.loop, &immediate.idle));
     immediate.idle.data = resource.get();
@@ -1280,16 +1244,14 @@ SHConsoleContext* createLoop(Runtime& runtime, WorkerFactory workerFactory) {
     // libuv polls a pipe through epoll, which refuses regular files and devices such as /dev/null, and
     // libuv aborts on that refusal. Only a pipe or terminal joins the loop; JavaScript reads null as empty.
     if (const auto type = uv_guess_handle(0); type != UV_NAMED_PIPE && type != UV_TTY) { return Value::null(); }
-    auto resource = allocatePipe(owner, args[0]);
-    closeOnFailure(*resource, uv_pipe_open(&resource->as<PipeResource>().pipe, 0));
+    auto resource = allocatePipe(owner, args[0], 0);
     return Value(static_cast<double>(resource->id));
   });
   binding(*owner, "__momOutputOpen", 2, [](SHConsoleContext& owner, const Value* args) -> Value {
     const double fd = args[0].asNumber();
     if (fd != 1 && fd != 2) { throw JSError(owner.runtime, "Only stdout/stderr may open as native output"); }
     if (uv_guess_handle(static_cast<int>(fd)) != UV_NAMED_PIPE) { return Value::null(); }
-    auto resource = allocatePipe(owner, args[1]);
-    closeOnFailure(*resource, uv_pipe_open(&resource->as<PipeResource>().pipe, static_cast<int>(fd)));
+    auto resource = allocatePipe(owner, args[1], static_cast<int>(fd));
     owner.outputs[static_cast<size_t>(fd) - 1] = resource->id;
     return Value(static_cast<double>(resource->id));
   });
@@ -1297,9 +1259,7 @@ SHConsoleContext* createLoop(Runtime& runtime, WorkerFactory workerFactory) {
     const auto name = args[0].asString(owner.runtime).utf8(owner.runtime);
     const int signal = signalNumber(name);
     if (!signal || signal == SIGKILL) { throw JSError(owner.runtime, "Unsupported signal subscription"); }
-    auto resource = allocate<SignalResource>(owner, args[1], [&](Resource&, SignalResource& watcher) {
-      return uv_signal_init(&owner.loop, &watcher.signal);
-    });
+    auto resource = allocate<SignalResource>(owner, args[1], uv_signal_init);
     const int status = uv_signal_start(&resource->as<SignalResource>().signal, [](uv_signal_t* handle, int) {
       auto& resource = *static_cast<Resource*>(handle->data);
       guarded(resource.owner, [&] { resource.callback.call(resource.owner.runtime); });
@@ -1310,9 +1270,8 @@ SHConsoleContext* createLoop(Runtime& runtime, WorkerFactory workerFactory) {
   });
   binding(*owner, "__momWorkerCreate", 3, [](SHConsoleContext& owner, const Value* args) -> Value {
     if (!owner.workerFactory) { throw JSError(owner.runtime, "Native compute core is not configured"); }
-    auto resource = allocate<WorkerResource>(owner, args[0], [&](Resource&, WorkerResource& worker) {
-      return uv_async_init(&owner.loop, &worker.async,
-                           [](uv_async_t* handle) { drainWorker(*static_cast<Resource*>(handle->data)); });
+    auto resource = allocate<WorkerResource>(owner, args[0], uv_async_init, [](uv_async_t* handle) {
+      drainWorker(*static_cast<Resource*>(handle->data));
     });
     uv_unref(resource->handle()); // Constructing an idle wrapper must not keep the process alive.
     try {
@@ -1332,8 +1291,7 @@ SHConsoleContext* createLoop(Runtime& runtime, WorkerFactory workerFactory) {
     const uint64_t delay =
         std::isfinite(requested) && requested >= 1 && requested <= INT32_MAX ? static_cast<uint64_t>(requested) : 1;
     const bool repeat = args[2].asBool();
-    auto resource = allocate<TimerResource>(
-        owner, args[0], [&](Resource&, TimerResource& timer) { return uv_timer_init(&owner.loop, &timer.timer); });
+    auto resource = allocate<TimerResource>(owner, args[0], uv_timer_init);
     uv_update_time(&owner.loop);
     const int status = uv_timer_start(&resource->as<TimerResource>().timer, [](uv_timer_t* timer) {
       auto& resource = *static_cast<Resource*>(timer->data);
@@ -1387,20 +1345,14 @@ SHConsoleContext* createLoop(Runtime& runtime, WorkerFactory workerFactory) {
       // Node raises shorter family-attempt timeouts to its 10 ms minimum.
       attemptTimeout = static_cast<uint32_t>(requested < 10 ? 10 : requested);
     }
-    auto resource = allocate<TcpResource>(owner, args[2], [&](Resource& res, TcpResource& tcp) {
-      const int status = uv_tcp_init(&owner.loop, &tcp.tcp);
-      if (status) { return status; }
-      tcp.tcpInitialized = true;
-      tcp.tcp.data = &res;
-      const int timerStatus = uv_timer_init(&owner.loop, &tcp.timer);
-      if (!timerStatus) {
-        tcp.connectTimerInitialized = true;
-        tcp.timer.data = &res;
-        setReferenced(&tcp.timer, false); // Only an active connection attempt follows the socket ref.
-      }
-      return timerStatus;
-    });
-    resource->as<TcpResource>().connectAttemptTimeout = attemptTimeout;
+    auto resource = allocate<TcpResource>(owner, args[2], uv_tcp_init);
+    auto& tcp = resource->as<TcpResource>();
+    tcp.tcpInitialized = true;
+    closeOnFailure(*resource, uv_timer_init(&owner.loop, &tcp.timer));
+    tcp.connectTimerInitialized = true;
+    tcp.timer.data = resource.get();
+    setReferenced(&tcp.timer, false); // Only an active connection attempt follows the socket ref.
+    tcp.connectAttemptTimeout = attemptTimeout;
     try {
       resolve(resource, host, static_cast<int>(port));
     } catch (...) {
@@ -1439,16 +1391,11 @@ SHConsoleContext* createLoop(Runtime& runtime, WorkerFactory workerFactory) {
   binding(*owner, "__momGetEnv", 1, [](SHConsoleContext& owner, const Value* args) -> Value {
     const auto name = args[0].asString(owner.runtime).utf8(owner.runtime);
     // libuv's C-string truncation matches Node's environment access, including embedded NUL.
-    std::vector<char> buffer(256);
-    size_t size = buffer.size();
-    int status = uv_os_getenv(name.c_str(), buffer.data(), &size);
-    if (status == UV_ENOBUFS) {
-      buffer.resize(size);
-      status = uv_os_getenv(name.c_str(), buffer.data(), &size);
-    }
+    std::string value;
+    const int status = readEnvironment(name.c_str(), value);
     if (status == UV_ENOENT || status == UV_EINVAL) { return Value::undefined(); }
     if (status) { throw JSError(owner.runtime, ioError(owner.runtime, status)); }
-    return String::createFromUtf8(owner.runtime, reinterpret_cast<const uint8_t*>(buffer.data()), size);
+    return String::createFromUtf8(owner.runtime, value);
   });
   binding(*owner, "__momSetEnv", 2, [](SHConsoleContext& owner, const Value* args) -> Value {
     const auto name = args[0].asString(owner.runtime).utf8(owner.runtime);

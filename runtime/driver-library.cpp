@@ -106,9 +106,10 @@ static bool wslDxgRequested() {
   return dxg && std::strcmp(dxg, "1") == 0 && access("/dev/dxg", F_OK) == 0;
 }
 
-// Expand one root into its directories (a wildcard component listed newest first). Heap storage avoids
-// multi-KiB stack buffers in dlopen while keeping wildcard expansion bounded.
-static constexpr std::size_t rootDirectoryMax = 16, rootDirectoryLength = 256;
+// Expand one root into its directories (a wildcard component listed newest first). Heap storage avoids multi-KiB
+// stack buffers in dlopen. Every match is kept, as helper/gpu-detect.js does: a cap taken in readdir order would drop
+// arbitrary versions, and a WSL driver store keeps one directory per installed driver.
+static constexpr std::size_t rootDirectoryLength = 256;
 static std::vector<std::string> rootDirectories(const char* root) {
   std::vector<std::string> out;
   const char* const star = std::strchr(root, '*');
@@ -122,9 +123,7 @@ static std::vector<std::string> rootDirectories(const char* root) {
   if (DIR* dir = opendir(parent.c_str())) {
     while (const dirent* entry = readdir(dir)) {
       const char* rest = entry->d_name;
-      if (out.size() == rootDirectoryMax || entry->d_name[0] == '.' ||
-          std::strncmp(rest, prefix.c_str(), prefix.size()) != 0)
-        continue;
+      if (entry->d_name[0] == '.' || std::strncmp(rest, prefix.c_str(), prefix.size()) != 0) continue;
       rest += prefix.size();
       // "rocm-*" names a version; a bare "*" any package directory (no further checks are needed for a single name).
       if (!prefix.empty() && !versionText(rest, false)) continue;

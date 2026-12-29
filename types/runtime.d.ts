@@ -1,28 +1,18 @@
 export {};
 
+// Closed key sets keep optional properties exact without admitting arbitrary keys.
+type OptionalFields<Keys extends string, Value> = Partial<Record<Keys, Value>>;
+type NumericTuning = "cache_block" | "compact_workgroup" | "dag_chunk" | "dag_workgroup" | "intensity" |
+  "k" | "m" | "n" | "prehash_workgroup" | "rank" | "scatter_workgroup" | "seed_blocks" | "seed_workgroup" |
+  "slots" | "table_chunk" | "workgroup";
+
 declare global {
   type UnknownRecord = Record<string, unknown>;
 
-  interface GpuTuning {
-    cache_block?: number;
-    compact_workgroup?: number;
-    dag_chunk?: number;
-    dag_workgroup?: number;
-    intensity?: number;
-    k?: number;
+  interface GpuTuning extends OptionalFields<NumericTuning, number> {
     layout?: "auto" | "compact" | "full";
-    m?: number;
-    n?: number;
-    prehash_workgroup?: number;
-    rank?: number;
-    scatter_workgroup?: number;
     search_mode?: "auto" | "cooperative" | "scalar";
-    seed_blocks?: number;
-    seed_workgroup?: number;
-    slots?: number;
-    table_chunk?: number;
     tile?: "auto" | "1x1" | "2x2" | "2x4" | "4x2" | "4x4" | "8x2";
-    workgroup?: number;
   }
 
   interface DeviceEntry {
@@ -50,24 +40,9 @@ declare global {
     getPeerCertificate?(): {fingerprint256?: string};
   }
 
-  interface PoolMessage {
-    algo?: unknown;
-    body?: unknown;
-    clean_jobs?: unknown;
-    code?: unknown;
-    description?: unknown;
-    difficulty?: unknown;
-    error?: unknown;
-    id?: unknown;
-    input?: unknown;
-    jsonrpc?: unknown;
-    method?: unknown;
-    nonceprefix?: unknown;
-    params?: unknown;
-    result?: unknown;
-    __kaspa_timestamp?: unknown;
-    __kaspa_words?: unknown;
-  }
+  interface PoolMessage extends OptionalFields<
+    "algo" | "body" | "clean_jobs" | "code" | "description" | "difficulty" | "error" | "id" | "input" |
+    "jsonrpc" | "method" | "nonceprefix" | "params" | "result" | "__kaspa_timestamp" | "__kaspa_words", unknown> {}
 
   type PoolControl = {kind: "target" | "difficulty" | "extranonce", params: unknown[]};
   type ArrayPoolMessage = PoolMessage & {params: unknown[]};
@@ -75,48 +50,17 @@ declare global {
   type ObjectParamsPoolMessage = PoolMessage & {params: UnknownRecord};
   type ResultArrayPoolMessage = PoolMessage & {result: unknown[]};
 
-  interface MiningJob {
+  interface MiningJob extends
+    OptionalFields<"backend" | "backend_request" | "blob" | "blob_hex" | "extra_nonce" | "extranonce2" |
+      "header_hash" | "id" | "job_token" | "nicehash_mask" | "ntime" | "pearlhash_base_target" | "pre_pow" |
+      "seed_hex" | "seed_hash" | "solution" | "submit_mode" | "target" | "xn", string>,
+    OptionalFields<"batch_offset" | "batch_stride" | "difficulty" | "extra_nonce2_size" | "height" | "intensity" |
+      "nonce1_len" | "noncebytes" | "nonceoffset" | "pearlhash_k" | "pearlhash_n" | "pearlhash_rank" |
+      "proofsize" | "thread_id" | "thread_num", number>,
+    OptionalFields<"job_id" | "nonce" | "nonce_slot" | "nonce_stride" | "pool_id" | "worker_id", string | number> {
     algo: string;
-    backend?: string;
-    backend_request?: string;
-    blob?: string;
-    blob_hex?: string;
     dev: string;
-    difficulty?: number;
-    extra_nonce?: string;
-    extra_nonce2_size?: number;
-    extranonce2?: string;
-    header_hash?: string;
-    id?: string;
-    height?: number;
-    intensity?: number;
-    job_token?: string;
-    job_id?: string | number;
-    nicehash_mask?: string;
-    nonce?: number | string;
-    nonce_slot?: number | string;
-    nonce_stride?: number | string;
-    nonce1_len?: number;
-    noncebytes?: number;
-    nonceoffset?: number;
-    ntime?: string;
-    pearlhash_base_target?: string;
     pearlhash_cert_version?: 3 | 4;
-    pearlhash_k?: number;
-    pearlhash_n?: number;
-    pearlhash_rank?: number;
-    pre_pow?: string;
-    pool_id?: number | string;
-    proofsize?: number;
-    seed_hex?: string;
-    seed_hash?: string;
-    solution?: string;
-    submit_mode?: string;
-    target?: string;
-    thread_id?: number;
-    thread_num?: number;
-    worker_id?: string | number;
-    xn?: string;
   }
 
   type PoolJob = Omit<Partial<MiningJob>, "algo" | "submit_mode"> & {
@@ -134,110 +78,58 @@ declare global {
   };
 
   /** Job controls are scoped to the current connection and negotiated algorithm. */
-  interface PoolJobState {
-    beam_difficulty?: number;
-    beam_nonceprefix?: string;
-    cortex_nonce?: string;
-    eth_difficulty?: number;
-    eth_target?: string;
-    extra_nonce?: string;
-    extra_nonce2_size?: number;
+  interface PoolJobState extends
+    OptionalFields<"beam_difficulty" | "eth_difficulty" | "kaspa_difficulty" | "nexa_difficulty" |
+      "pearlhash_difficulty" | "verthash_difficulty" | "extra_nonce2_size", number>,
+    OptionalFields<"beam_nonceprefix" | "session_nonce" | "eth_target" | "extra_nonce" | "ironfish_target" |
+      "ironfish_xn" | "kaspa_target" | "nexa_target" | "raven_target" | "stratum_target" |
+      "xelis_extra_nonce" | "xelis_public_key" | "zelhash_target", string> {
+    /** Epic waits for the next progpow job while a different algorithm owns the current block. */
+    epic_off_turn?: string;
     pending_job?: PoolMessage;
-    ironfish_target?: string;
-    ironfish_xn?: string;
-    kaspa_difficulty?: number;
-    kaspa_target?: string;
-    nexa_difficulty?: number;
-    nexa_target?: string;
-    pearlhash_difficulty?: number;
-    raven_target?: string;
-    stratum_target?: string;
-    verthash_difficulty?: number;
     xelis_difficulty?: number | string;
-    xelis_extra_nonce?: string;
-    xelis_public_key?: string;
-    zelhash_target?: string;
   }
 
-  interface PoolConfig {
+  interface PoolConfig extends
+    Record<"is_keepalive" | "is_nicehash" | "is_tls" | "logged_in" | "pending_subscribe" |
+      "pending_authorize" | "tls_verify" | "use_subscribe", boolean>,
+    Record<"login" | "pass" | "tls_fingerprint" | "url" | "worker", string>,
+    Record<"bad_shares" | "good_shares" | "last_connect_time" | "pending_submit_count" | "port", number>,
+    OptionalFields<"first_job_timer" | "idle_timer" | "response_timer", NodeJS.Timeout>,
+    OptionalFields<"extensions" | "requested_extensions" | "requested_algos", string[]>,
+    OptionalFields<"pending_beam_login" | "pending_cortex_login" | "pending_cortex_work" |
+      "negotiated_keepalive" | "negotiated_nicehash", boolean> {
     algo_params?: Record<string, AlgoParam>;
-    bad_shares: number;
     donation_until?: number;
-    good_shares: number;
-    extensions?: string[];
-    requested_extensions?: string[];
-    requested_algos?: string[];
     job_algo?: string;
     job_state: PoolJobState;
     pending_controls?: Array<PoolControl & {algo: string}>;
-    pending_beam_login?: boolean;
     pending_beam_submit_ids?: Map<string, number>;
-    pending_cortex_login?: boolean;
     pending_cortex_submit_ids?: Set<number>;
-    pending_cortex_work?: boolean;
     pending_ironfish_submit_count?: number;
-    first_job_timer?: NodeJS.Timeout;
-    idle_timer?: NodeJS.Timeout;
     inferred_protocol?: string;
-    is_keepalive: boolean;
-    is_nicehash: boolean;
-    is_tls: boolean;
     keepalive: NodeJS.Timeout | null;
-    last_connect_time: number;
     last_job: PoolJob | null;
-    logged_in: boolean;
-    login: string;
-    negotiated_keepalive?: boolean;
-    negotiated_nicehash?: boolean;
-    pass: string;
     pearlhash_target_format: "base" | "jackpot";
-    pending_subscribe: boolean;
-    pending_authorize: boolean;
-    pending_submit_count: number;
-    port: number;
     protocol: string | null;
-    response_timer?: NodeJS.Timeout;
     pending_retained_share?: {id: number, mode: string};
     /** Recent jobs eligible for an earlier-job submit, newest first. */
     retained_jobs?: PoolJob[];
     /** The connection rejected a share while an earlier-job share was pending. */
     retention_disabled?: boolean;
     socket: PoolSocket | null;
-    tls_verify: boolean;
-    tls_fingerprint: string;
-    url: string;
-    use_subscribe: boolean;
-    worker: string;
     worker_id?: string | number;
   }
 
-  interface JobOptions {
+  interface JobOptions extends Required<Pick<MiningJob, "backend" | "blob_hex" | "dev" | "height" | "seed_hex">>,
+    Pick<MiningJob, "pearlhash_cert_version" | "nicehash_mask" | "nonce" | "noncebytes" | "nonceoffset" |
+      "proofsize" | "target"> {
     algo: string | null;
-    backend: string;
-    blob_hex: string;
-    dev: string;
     dev_request?: string;
-    height: number;
-    pearlhash_cert_version?: 3 | 4;
-    nicehash_mask?: string;
-    nonce?: number | string;
-    noncebytes?: number;
-    nonceoffset?: number;
-    proofsize?: number;
-    seed_hex: string;
-    target?: string;
   }
 
-  interface PoolTimes {
-    close_wait: number;
-    connect_throttle: number;
-    donate_interval: number;
-    donate_length: number;
-    first_job_wait: number;
-    keepalive: number;
-    primary_reconnect: number;
-    stats: number;
-  }
+  interface PoolTimes extends Record<"close_wait" | "connect_throttle" | "donate_interval" | "donate_length" |
+    "first_job_wait" | "keepalive" | "primary_reconnect" | "stats", number> {}
 
   interface MinerOptions {
     algo_params: Record<string, AlgoParam>;
@@ -273,13 +165,7 @@ declare global {
   }
 
   type NativeJob = MiningJob & {blob_hex: string};
-  type LiveNativeJob = NativeJob & {
-    job_id: string | number;
-    pool_id: string | number;
-    target: string;
-    worker_id: string | number;
-    job_token: string;
-  };
+  type LiveNativeJob = NativeJob & Required<Pick<MiningJob, "job_id" | "pool_id" | "target" | "worker_id" | "job_token">>;
   type WorkerJobCommand =
     | {job: LiveNativeJob; type: "job"}
     | {job: NativeJob; type: "bench" | "test"};
@@ -304,28 +190,16 @@ declare global {
     nonce: string;
   }
 
-  interface WorkerResult {
-    commitment?: string;
-    edges?: string;
-    hash?: string;
-    header_hash?: string;
-    jackpot?: string;
+  interface WorkerResult extends ShareResult,
+    OptionalFields<"commitment" | "edges" | "hash" | "header_hash" | "jackpot" | "mix_hash" | "plain_proof" |
+      "adjustment_factor" | "solution", string> {
     job_token: string;
-    job_id: string | number;
-    mix_hash?: string;
-    nonce: string;
-    plain_proof?: string;
-    adjustment_factor?: string;
     pool_id: string;
-    solution?: string;
     worker_id: string;
   }
 
-  interface SubmitParams {
-    commitment?: string;
-    header_hash?: string;
+  interface SubmitParams extends Pick<WorkerResult, "commitment" | "header_hash" | "job_id"> {
     id?: string | number;
-    job_id: string | number;
     mixhash?: string;
     nonce: string | number;
     pow?: number[];

@@ -42,10 +42,7 @@ class TLSSocket extends Socket {
   receive(event, value) {
     if (this.ignoresEvent(event)) { return; }
     if (event === "data" && !this.established) { throw new Error("TLS data arrived before authentication completed"); }
-    if (event === "connect") {
-      this.connecting = false;
-      this.emit("connect");
-    } else if (event === "secureConnect") {
+    if (event === "secureConnect") {
       const result = /** @type {{authorized: boolean, authorizationError: string, fingerprint256?: string}} */ (value);
       this.authorized = result.authorized;
       this.authorizationError = result.authorizationError;

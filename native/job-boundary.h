@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <string_view>
 #include <type_traits>
 
@@ -15,6 +16,13 @@ namespace mom::job_boundary {
 inline std::string_view strip_hex_prefix(std::string_view hex) {
   const bool prefixed = hex.size() >= 2 && hex[0] == '0' && (hex[1] == 'x' || hex[1] == 'X');
   return prefixed ? hex.substr(2) : hex;
+}
+
+// Lower-case hex with a 0x prefix and no padding (0 is "0x0"): the MSR register and value text that
+// parse_unsigned(text, out, 16, true) reads back.
+inline std::string hex_text(const std::uint64_t value) {
+  char text[2 + 16] = {'0', 'x'};
+  return std::string(text, std::to_chars(text + 2, text + sizeof(text), value, 16).ptr);
 }
 
 // Parse a complete unsigned number in `base` (2..36), rejecting empty text, stray characters and
@@ -171,32 +179,23 @@ inline bool next_nonce_batch(UInt first, std::uint64_t count, std::uint64_t lane
          nonce_with_offset(next, count - 1, lane_stride, protected_mask, next_last);
 }
 
-// Read a sizeof(UInt)-byte counter in the given byte order.
-template <typename UInt> inline UInt load_nonce(const std::uint8_t* data, bool big_endian) {
+// Walk from the low byte to the high byte in either wire order.
+template <typename UInt> constexpr std::size_t nonce_byte(std::size_t i, bool big_endian) {
   static_assert(std::is_integral_v<UInt> && std::is_unsigned_v<UInt> && !std::is_same_v<UInt, bool>,
                 "UInt must be an unsigned integer type");
+  return big_endian ? sizeof(UInt) - 1 - i : i;
+}
+
+template <typename UInt> inline UInt load_nonce(const std::uint8_t* data, bool big_endian) {
   UInt value = 0;
-  if (big_endian) {
-    for (std::size_t i = 0; i < sizeof(UInt); ++i) value = static_cast<UInt>((value << 8) | static_cast<UInt>(data[i]));
-    return value;
-  }
   for (std::size_t i = 0; i < sizeof(UInt); ++i)
-    value = static_cast<UInt>(value | (static_cast<UInt>(data[i]) << (i * 8)));
+    value |= static_cast<UInt>(data[nonce_byte<UInt>(i, big_endian)]) << (i * 8);
   return value;
 }
 
-// Write a sizeof(UInt)-byte counter in the given byte order.
 template <typename UInt> inline void store_nonce(std::uint8_t* data, UInt value, bool big_endian) {
-  static_assert(std::is_integral_v<UInt> && std::is_unsigned_v<UInt> && !std::is_same_v<UInt, bool>,
-                "UInt must be an unsigned integer type");
-  if (big_endian) {
-    for (std::size_t i = 0; i < sizeof(UInt); ++i) {
-      const std::size_t shift = (sizeof(UInt) - 1 - i) * 8;
-      data[i] = static_cast<std::uint8_t>(value >> shift);
-    }
-    return;
-  }
-  for (std::size_t i = 0; i < sizeof(UInt); ++i) data[i] = static_cast<std::uint8_t>(value >> (i * 8));
+  for (std::size_t i = 0; i < sizeof(UInt); ++i)
+    data[nonce_byte<UInt>(i, big_endian)] = static_cast<std::uint8_t>(value >> (i * 8));
 }
 
 // Decode into hex.size() / 2 bytes. Reject a partial byte before writing to the output.
@@ -242,7 +241,7 @@ inline bool uses_full_target(std::string_view algo) {
   return algo == "etchash" || algo == "octopus" || algo == "autolykos2" || algo == "pearlhash" || algo == "fishhash" ||
          algo == "c30" || algo == "equihash192_7" || algo == "zelhash" || algo == "zhash" || algo == "beamhash3" ||
          algo == "karlsenhashv2" || algo == "hoohash" || algo == "walahash" || algo == "verthash" ||
-         algo == "xelishashv3" || algo == "nexapow";
+         algo == "xelishashv3" || algo == "nexapow" || algo == "qpow";
 }
 
 // Parse the job's target hex (without 0x prefix). Full targets are big-endian on the wire; the
@@ -270,6 +269,35 @@ inline bool parse_share_target(std::string_view algo, std::string_view hex, Shar
   target.word =
       high_word || hex.size() > 8 ? value : std::numeric_limits<std::uint64_t>::max() / (compact_limit / value);
   return true;
+}
+
+// Ergo consensus: the Autolykos2 table holds N rows, 2^26 until height 614,400, then 5 % more every 51,200 blocks
+// (each step truncates before the increase) until N stops growing at height 4,198,400.
+constexpr std::uint32_t AUTOLYKOS2_INIT_N = 0x04000000U, AUTOLYKOS2_MAX_N = 0x7FC9FF98U;
+constexpr std::uint32_t AUTOLYKOS2_INCREASE_START = 600U * 1024U, AUTOLYKOS2_INCREASE_END = 4198400U,
+                        AUTOLYKOS2_INCREASE_PERIOD = 50U * 1024U;
+constexpr std::uint32_t autolykos2_n(const std::uint32_t height) {
+  if (height < AUTOLYKOS2_INCREASE_START) return AUTOLYKOS2_INIT_N;
+  if (height >= AUTOLYKOS2_INCREASE_END) return AUTOLYKOS2_MAX_N;
+  std::uint32_t n = AUTOLYKOS2_INIT_N;
+  const std::uint32_t iters = (height - AUTOLYKOS2_INCREASE_START) / AUTOLYKOS2_INCREASE_PERIOD + 1;
+  for (std::uint32_t i = 0; i < iters; ++i) n = n / 100U * 105U;
+  return n;
+}
+
+// DAG epochs of ProgPoW 0.9.2 (Epic Cash and Zano) and of Conflux Octopus.
+constexpr std::uint32_t PROGPOW_EPOCH_LENGTH = 30000;
+constexpr std::uint64_t OCTOPUS_EPOCH_LENGTH = std::uint64_t{1} << 19;
+
+// The part of a block height that sets the compute configuration of a route whose live jobs carry no seed: the
+// Autolykos2 N and the Epic ProgPoW and Octopus DAG epochs. A new one rebuilds the table or DAG at another size, so
+// the hashrate window restarts; every other route (a seeded job changes its seed instead) gives one value for all
+// heights.
+inline std::uint64_t height_epoch(const std::string_view algo, const std::uint32_t height) {
+  if (algo == "autolykos2") return autolykos2_n(height);
+  if (algo == "progpow") return height / PROGPOW_EPOCH_LENGTH;
+  if (algo == "octopus") return height / OCTOPUS_EPOCH_LENGTH;
+  return 0;
 }
 
 } // namespace mom::job_boundary

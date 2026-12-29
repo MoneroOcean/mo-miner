@@ -33,12 +33,8 @@ static double loop_cpu_seconds() {
   // aggregate process load remains comparable with POSIX clock(), including values above 100%.
   FILETIME creation_time{}, exit_time{}, kernel_time{}, user_time{};
   if (!GetProcessTimes(GetCurrentProcess(), &creation_time, &exit_time, &kernel_time, &user_time)) return -1.0;
-  ULARGE_INTEGER kernel_ticks{}, user_ticks{};
-  kernel_ticks.LowPart = kernel_time.dwLowDateTime;
-  kernel_ticks.HighPart = kernel_time.dwHighDateTime;
-  user_ticks.LowPart = user_time.dwLowDateTime;
-  user_ticks.HighPart = user_time.dwHighDateTime;
-  return static_cast<double>(kernel_ticks.QuadPart + user_ticks.QuadPart) / 10000000.0;
+  const auto ticks = [](FILETIME t) { return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+  return static_cast<double>(ticks(kernel_time) + ticks(user_time)) / 10000000.0;
 #else
   const std::clock_t value = std::clock();
   if (value == static_cast<std::clock_t>(-1)) return -1.0;
@@ -129,9 +125,6 @@ void Core::Execute() try {
     runtime_initialized = true;
     debug_async_worker("runtime init start");
 
-    argon2_select_impl();
-    debug_async_worker("argon2 impl ", argon2_get_impl_name());
-
     // binding.gyp builds the SSE4.1/AVX2 BLAKE2b objects only for non-Windows x64, so Windows keeps the portable hooks.
 #if !defined(_WIN32)
     const xmrig::ICpuInfo* const cpu = xmrig::Cpu::info();
@@ -151,7 +144,7 @@ void Core::Execute() try {
     debug_async_worker("runtime init done");
   };
 
-  bool karlsen_preview = false;
+  void (*drain_preview)(unsigned, const std::string&) = nullptr;
   unsigned hashrate_check_counter = HASHRATE_COUNTER_INTERVAL;
   while (true) {
     const uint64_t t_loop_start = loop_stats ? loop_now_us() : 0;
@@ -172,12 +165,12 @@ void Core::Execute() try {
     }
 
     const std::deque<Message> messages = fromNode.drain();
-    if (karlsen_preview && !messages.empty()) {
-      karlsen_preview = false;
+    if (drain_preview && !messages.empty()) {
+      const auto drain = std::exchange(drain_preview, nullptr);
       try {
-        karlsenhashv2_drain(m_job_ref.load(std::memory_order_relaxed), m_dev_str);
+        drain(m_job_ref.load(std::memory_order_relaxed), m_dev_str);
       } catch (...) {
-        send_error(describe_current_exception("Karlsen queue drain"), true);
+        send_error(describe_current_exception("GPU preview drain"), true);
         clear_fn();
       }
     }
@@ -188,8 +181,13 @@ void Core::Execute() try {
         if (loop_stats && (message.name == "job" || message.name == "bench")) { ++ls.jobs; }
         if (!process_message(message.name, message.values)) return;
       } catch (...) {
-        // A failed command (including sycl::exception or std::bad_alloc) must not end the worker.
-        send_error(describe_current_exception("Message processing exception"));
+        // A failed command (including sycl::exception or std::bad_alloc) must not end the worker. Only a refused job
+        // (a check of its own fields, or a device function that cannot mine it) names its token, so that the
+        // controller fails its pool. A local fault while a GPU job is set up (runtime init, allocation) is a device
+        // failure: the controller replaces this worker instead of dropping a healthy pool.
+        const std::string error = describe_current_exception("Message processing exception");
+        if (current_exception_refuses_job()) send_job_refusal(error, optional_value(message.values, "job_token"));
+        else send_error(error, optional_value(message.values, "dev").starts_with("gpu"));
       }
     }
     if (loop_stats && !messages.empty()) {
@@ -204,7 +202,7 @@ void Core::Execute() try {
     const uint64_t hash_count = m_hash_count.load(std::memory_order_relaxed);
     // GPU batches can last seconds: check the 10 s benchmark / 60 s mining clock after each.
     // Keep ten-batch clock sampling for short CPU dispatches.
-    const bool is_gpu = m_dev != DEV::CPU && m_dev != DEV::RX_CPU;
+    const bool is_gpu = !is_cpu_dev(m_dev);
     if (mom::hashrate_check_due(hash_count, is_gpu, hashrate_check_counter, HASHRATE_COUNTER_INTERVAL)) {
       const uint64_t new_timestamp =
           std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now())
@@ -222,6 +220,14 @@ void Core::Execute() try {
     }
 
     if (!m_has_fn) {
+      if (drain_preview) {
+        const auto drain = std::exchange(drain_preview, nullptr);
+        try {
+          drain(m_job_ref.load(std::memory_order_relaxed), m_dev_str);
+        } catch (...) {
+          send_error(describe_current_exception("GPU preview drain"), true);
+        }
+      }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
       continue;
     }
@@ -233,13 +239,13 @@ void Core::Execute() try {
       // the per-call solution count (or C29's -1 EOL / 0 pending). Single-blob PoW entries instead take their start
       // nonce in hit_nonces[0] and return one nonce per hit there, with dev_sols as the hit count (sycl/lib.h).
       int dev_sols = 0;
-      uint64_t dev_nonce = 0, hit_nonces[GPU_MAX_HITS]{};
+      uint64_t dev_nonce = 0, hit_nonces[GPU_MAX_HITS]{}, dev_hashes = m_batch;
       const bool is_test = m_job_mode == JobMode::test, is_benchmark = m_job_mode == JobMode::bench;
       const unsigned dispatch_job_ref = m_job_ref.load(std::memory_order_relaxed);
       const uint64_t t_dispatch = loop_stats ? loop_now_us() : 0;
       try {
         switch (m_dev) {
-        case DEV::CPU: m_fn.cpu(m_input, m_shape.input_len, m_output, m_ctx, m_shape.height); break;
+        case DEV::CPU: xmrig::ghostrider::hash_octa(m_input, m_shape.input_len, m_output, m_ctx); break;
         case DEV::CN_GPU: m_fn.gpu_cn(m_input, m_shape.input_len, m_output, m_batch, m_dev_str); break;
         case DEV::C29_GPU:
         case DEV::C30_GPU:
@@ -261,7 +267,8 @@ void Core::Execute() try {
         case DEV::AUTOLYKOS2_GPU:
           hit_nonces[0] = mom::job_boundary::load_nonce<uint64_t>(nonce_address(), false);
           dev_sols = m_fn.gpu_autolykos2(dispatch_job_ref, m_shape.height, m_input, m_shape.input_len, m_output,
-                                         hit_nonces, m_target_bin, m_batch, is_test, is_benchmark, m_dev_str);
+                                         hit_nonces, m_target_bin, m_batch, is_test, is_benchmark, m_dev_str,
+                                         &dev_hashes);
           break;
         case DEV::PEARLHASH_GPU:
           dev_nonce = m_nonce64; // the search seed is internal (not embedded in the blob)
@@ -271,36 +278,38 @@ void Core::Execute() try {
                                         m_shape.pearlhash_cert_version,
                                         m_pearlhash_has_base_target ? m_pearlhash_base_target_bin : nullptr);
           break;
-        case DEV::KARLSENHASHV2_GPU: {
-          // prepare_blob_batch already checked the whole successor with next_nonce_batch, including
-          // worker stride and protected bits. At exhaustion m_nonce64 holds the last nonce instead.
-          // Passing the next legal nonce lets backends that enable queued halves (mom_karlsen_queue_halves)
-          // keep one half-batch in flight; other backends ignore it and karlsenhashv2_drain is a no-op.
-          const bool preview = !is_test && !m_nonce_exhausted;
-          uint8_t next[8];
-          if (preview) mom::job_boundary::store_nonce(next, m_nonce64, false);
-          karlsen_preview = false;
-          dev_sols =
-              m_fn.gpu_hash(dispatch_job_ref, m_shape.height, m_input, m_shape.input_len, m_output, nullptr, hit_nonces,
-                            m_target_bin, preview ? next : nullptr, m_batch, is_test, is_benchmark, m_dev_str);
-          if (dispatch_job_ref != m_job_ref.load(std::memory_order_relaxed)) {
-            if (preview) karlsenhashv2_drain(dispatch_job_ref, m_dev_str);
-            continue;
-          }
-          karlsen_preview = preview;
-          break;
-        }
+        case DEV::KARLSENHASHV2_GPU:
         case DEV::ETHASH_FAMILY_GPU:
         case DEV::FISHHASH_GPU:
         case DEV::MISC_GPU:
         case DEV::VERTHASH_GPU: {
-          const bool big_endian = mom::job_boundary::nonce_big_endian(m_algo_str, m_shape.input_len);
-          hit_nonces[0] = m_dev == DEV::VERTHASH_GPU
-                              ? mom::job_boundary::load_nonce<uint32_t>(nonce_address(), big_endian)
-                              : mom::job_boundary::load_nonce<uint64_t>(nonce_address(), big_endian);
+          const bool karlsen = m_dev == DEV::KARLSENHASHV2_GPU;
+          if (!karlsen) {
+            const bool big_endian = mom::job_boundary::nonce_big_endian(m_algo_str, m_shape.input_len);
+            hit_nonces[0] = m_dev == DEV::VERTHASH_GPU
+                                ? mom::job_boundary::load_nonce<uint32_t>(nonce_address(), big_endian)
+                                : mom::job_boundary::load_nonce<uint64_t>(nonce_address(), big_endian);
+          }
+          // prepare_blob_batch already checked the whole successor with next_nonce_batch, including
+          // worker stride and protected bits. At exhaustion m_nonce64 holds the last nonce instead.
+          // Passing the next legal nonce lets Karlsen/Octopus backends keep one preview slice in flight.
+          const bool preview_algo = karlsen || m_algo_str == "octopus";
+          const bool preview = preview_algo && !is_test && !m_nonce_exhausted;
+          uint8_t next[8];
+          if (preview) mom::job_boundary::store_nonce(next, m_nonce64, false);
+          drain_preview = nullptr;
           dev_sols = m_fn.gpu_hash(dispatch_job_ref, m_shape.height, m_input, m_shape.input_len, m_output,
-                                   static_cast<uint8_t*>(m_gpu_aux), hit_nonces, m_target_bin, m_seed, m_batch, is_test,
-                                   is_benchmark, m_dev_str);
+                                   karlsen ? nullptr : static_cast<uint8_t*>(m_gpu_aux), hit_nonces, m_target_bin,
+                                   preview_algo ? (preview ? next : nullptr) : m_seed, m_batch, is_test, is_benchmark,
+                                   m_dev_str);
+          if (preview) {
+            auto* const drain = karlsen ? &karlsenhashv2_drain : &octopus_drain;
+            if (dispatch_job_ref != m_job_ref.load(std::memory_order_relaxed)) {
+              drain(dispatch_job_ref, m_dev_str);
+              continue;
+            }
+            drain_preview = drain;
+          }
           break;
         }
         case DEV::ZCASH_EQUIHASH_GPU:
@@ -318,8 +327,11 @@ void Core::Execute() try {
         }
       } catch (...) {
         // The device's persistent state stays untouched: tearing it down against a lost context can fault or hang,
-        // and a new queue would join the same dead context. Only a fresh worker process recovers the device.
-        send_error(describe_current_exception("Compute function exception"), is_gpu);
+        // and a new queue would join the same dead context. Only a fresh worker process recovers the device. A job
+        // the device function refused leaves the device healthy: no restart, the controller fails its pool.
+        const std::string error = describe_current_exception("Compute function exception");
+        if (current_exception_refuses_job()) send_job_refusal(error, m_job_token);
+        else send_error(error, is_gpu);
         clear_fn();
         continue;
       }
@@ -331,59 +343,49 @@ void Core::Execute() try {
 
       if (is_test) {
         m_shape.input_len = 0; // do not produce any more test jobs for async GPU code like in c29
-        // Single-blob GPU tests run once: report the result (or its absence) and stop the function.
-        const auto finish_single_test = [&](const bool found, const std::string& result) {
-          if (found) send_msg("test", {{"result", result}});
-          else send_error("No " + m_algo_str + " test result");
-          clear_fn();
-        };
-        // Intensity controls the tested lanes, not the number of output hashes.
+        // C29 keeps polling after each proof and stops at EOL. Other tests always finish in one call.
+        const bool cycle = m_dev == DEV::C29_GPU;
+        std::string result;
+        bool found = true;
         if (is_hit_list_gpu_dev(m_dev)) {
-          std::string result = bin2hex(m_output, HASH_LEN);
+          found = dev_sols > 0;
+          result = bin2hex(m_output, HASH_LEN);
           if (m_gpu_aux) result += " " + bin2hex(static_cast<uint8_t*>(m_gpu_aux), HASH_LEN);
-          finish_single_test(dev_sols > 0, result);
+        } else if (m_dev == DEV::PEARLHASH_GPU) {
+          found = dev_sols == 1;
+          result = "ok";
+        } else if (is_equihash_gpu_dev(m_dev)) {
+          // Emit the entire generation or solution buffer for the reference oracle.
+          found = dev_sols == 1;
+          result = bin2hex(static_cast<const uint8_t*>(m_gpu_aux), SMALL_BLOB_SOL_LEN);
+        } else if (cycle && dev_sols == -1) {
+          result = "EOL";
+        } else if (cycle && dev_sols != 1) {
+          if (dev_sols == 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
           continue;
-        }
-        if (m_dev == DEV::PEARLHASH_GPU) {
-          finish_single_test(dev_sols == 1, "ok");
-          continue;
-        }
-        if (is_equihash_gpu_dev(m_dev)) {
-          // The test path dumped generation rows (or solutions) into m_gpu_aux; emit the whole buffer
-          // so the test can compare it with the reference oracle.
-          finish_single_test(dev_sols == 1, bin2hex(static_cast<const uint8_t*>(m_gpu_aux), SMALL_BLOB_SOL_LEN));
-          continue;
-        }
-        if (m_dev == DEV::C29_GPU && dev_sols == 0) {
-          std::this_thread::sleep_for(std::chrono::milliseconds(100));
-          continue;
-        }
-        if (m_dev == DEV::C29_GPU && dev_sols == -1) {
-          finish_single_test(true, "EOL");
-          continue;
-        }
-        if (m_dev != DEV::C29_GPU || dev_sols == 1) {
-          std::string result_hash_str;
-          for (unsigned i = 0; i != m_batch; ++i) {
-            if (i) { result_hash_str += " "; }
-            result_hash_str += bin2hex(m_output + i * HASH_LEN, HASH_LEN);
-          }
-          send_msg("test", {{"result", result_hash_str}});
-          if (m_dev != DEV::C29_GPU) {
-            clear_fn(); // no async solutions anymore
+        } else {
+          for (unsigned i = 0; i < m_batch; ++i) {
+            if (i) result += " ";
+            result += bin2hex(m_output + i * HASH_LEN, HASH_LEN);
           }
         }
+        if (found) send_msg("test", {{"result", std::move(result)}});
+        else send_error("No " + m_algo_str + " test result");
+        if (!cycle || dev_sols == -1) clear_fn();
         continue;
       }
 
       // C29 counts new graphs, not proof recovery. PearlHash counts rank-128-equivalent GEMM MACs. Equihash 192,7
       // counts input headers (solvers that count them); the other Equihash solvers return their distinct proofs (Sol/s) and count the
-      // target-passing ones in the m_gpu_aux payload. All remaining GPU paths count the requested batch.
+      // target-passing ones in the m_gpu_aux payload. Autolykos2 counts the nonces it evaluated, fewer than the batch
+      // over a truncated table. All remaining GPU paths count the requested batch.
       uint64_t completed = m_batch;
       if (m_dev == DEV::C29_GPU) {
         completed = mom::job_boundary::c29_completed_graphs(dev_sols);
       } else if (m_dev == DEV::PEARLHASH_GPU) {
         completed = pearlhash_attempt_hashes(m_batch, m_shape.pearlhash_n, m_shape.pearlhash_k, m_shape.pearlhash_rank);
+      } else if (m_dev == DEV::AUTOLYKOS2_GPU) {
+        completed = dev_hashes;
       } else if ((m_dev == DEV::ZCASH_EQUIHASH_GPU && m_algo_str != "equihash192_7") || m_dev == DEV::BEAMHASH3_GPU) {
         completed = static_cast<uint64_t>(dev_sols < 0 ? 0 : dev_sols);
       }
@@ -400,10 +402,8 @@ void Core::Execute() try {
         // The solvers write the target-passing proofs into m_gpu_aux as [count:u8][proofs]. Zcash-family
         // shares prefix each proof with its CompactSize (ZIP-301); Beam submits its 104-byte solution
         // as is, already filtered against the packed difficulty in m_target_bin.
-        if (dev_sols > 0 && m_target) {
-          if (const auto* const spec = equihash_spec(m_algo_str))
-            send_equihash_results(dev_nonce, spec->solution_size, spec->compact_size_prefix);
-        }
+        if (dev_sols > 0 && m_target)
+          send_equihash_results(dev_nonce, m_fn.solution_size, m_dev == DEV::ZCASH_EQUIHASH_GPU);
         advance_blob_nonce();
         continue;
       }

@@ -1,59 +1,16 @@
-const constexpr unsigned MAX_CN_CPU_WAYS = 5;
-
-// Look up algo->value in a name map, throwing the standard error if absent.
-template <class Map> static const typename Map::mapped_type& algo_lookup(const Map& map, const std::string& algo) {
-  const auto it = map.find(algo);
-  if (it == map.end()) throw std::string("Unsupported algo");
-  return it->second;
-}
-
-static const std::map<std::string, xmrig::Algorithm::Id> cpu_name2algo = {
-    {"cn/0", xmrig::Algorithm::CN_0},
-    {"cn/1", xmrig::Algorithm::CN_1},
-    {"cn/2", xmrig::Algorithm::CN_2},
-    {"cn/r", xmrig::Algorithm::CN_R},
-    {"cn/fast", xmrig::Algorithm::CN_FAST},
-    {"cn/half", xmrig::Algorithm::CN_HALF},
-    {"cn/xao", xmrig::Algorithm::CN_XAO},
-    {"cn/rto", xmrig::Algorithm::CN_RTO},
-    {"cn/rwz", xmrig::Algorithm::CN_RWZ},
-    {"cn/zls", xmrig::Algorithm::CN_ZLS},
-    {"cn/double", xmrig::Algorithm::CN_DOUBLE},
-    {"cn/ccx", xmrig::Algorithm::CN_CCX},
-    {"cn/upx2", xmrig::Algorithm::CN_UPX2},
-    {"cn-pico/0", xmrig::Algorithm::CN_PICO_0},
-    {"cn-pico/tlo", xmrig::Algorithm::CN_PICO_TLO},
-    {"cn-lite/0", xmrig::Algorithm::CN_LITE_0},
-    {"cn-lite/1", xmrig::Algorithm::CN_LITE_1},
-    {"cn-heavy/0", xmrig::Algorithm::CN_HEAVY_0},
-    {"cn-heavy/xhv", xmrig::Algorithm::CN_HEAVY_XHV},
-    {"cn-heavy/tube", xmrig::Algorithm::CN_HEAVY_TUBE},
-    {"ghostrider", xmrig::Algorithm::GHOSTRIDER_RTM},
-    {"argon2/chukwa", xmrig::Algorithm::AR2_CHUKWA},
-    {"argon2/chukwav2", xmrig::Algorithm::AR2_CHUKWA_V2},
-    {"argon2/wrkz", xmrig::Algorithm::AR2_WRKZ},
-    {"panthera", xmrig::Algorithm::RX_XLA},
-    {"rx/0", xmrig::Algorithm::RX_0},
-    {"rx/2", xmrig::Algorithm::RX_V2},
-    {"rx/wow", xmrig::Algorithm::RX_WOW},
-    {"rx/arq", xmrig::Algorithm::RX_ARQ},
-    {"rx/graft", xmrig::Algorithm::RX_GRAFT},
-    {"rx/sfx", xmrig::Algorithm::RX_SFX},
-    {"rx/yada", xmrig::Algorithm::RX_YADA},
+// The same entry drives discovery, scratchpad sizing and RandomX configuration. GhostRider
+// is the only CPU family without a RandomX configuration.
+struct CpuAlgo {
+  xmrig::Algorithm::Id id;
+  const RandomX_ConfigurationBase* config;
 };
-
-static const std::map<std::string, RandomX_ConfigurationBase*> rx_cpu_name2config = {
-    {"panthera", &RandomX_ScalaConfig}, {"rx/0", &RandomX_MoneroConfig},  {"rx/2", &RandomX_MoneroConfigV2},
-    {"rx/wow", &RandomX_WowneroConfig}, {"rx/arq", &RandomX_ArqmaConfig}, {"rx/graft", &RandomX_GraftConfig},
-    {"rx/sfx", &RandomX_SafexConfig},   {"rx/yada", &RandomX_YadaConfig},
+static const std::map<std::string, CpuAlgo> cpu_algos = {
+    {"ghostrider", {xmrig::Algorithm::GHOSTRIDER_RTM, nullptr}},
+    {"panthera", {xmrig::Algorithm::RX_XLA, &RandomX_ScalaConfig}},
+    {"rx/0", {xmrig::Algorithm::RX_0, &RandomX_MoneroConfig}},
+    {"rx/2", {xmrig::Algorithm::RX_V2, &RandomX_MoneroConfigV2}},
+    {"rx/wow", {xmrig::Algorithm::RX_WOW, &RandomX_WowneroConfig}},
 };
-
-static const xmrig::CnHash::AlgoVariant cpu_params2variant[MAX_CN_CPU_WAYS][2] = {
-    {xmrig::CnHash::AV_SINGLE, xmrig::CnHash::AV_SINGLE_SOFT},
-    {xmrig::CnHash::AV_DOUBLE, xmrig::CnHash::AV_DOUBLE_SOFT},
-    {xmrig::CnHash::AV_TRIPLE, xmrig::CnHash::AV_TRIPLE_SOFT},
-    {xmrig::CnHash::AV_QUAD, xmrig::CnHash::AV_QUAD_SOFT},
-    {xmrig::CnHash::AV_PENTA, xmrig::CnHash::AV_PENTA_SOFT}};
 
 // GPU algorithms with their dispatch kind and native entry point; exactly one FN slot is set.
 struct GpuAlgo {
@@ -68,6 +25,8 @@ static const std::map<std::string, GpuAlgo> gpu_algos = {
     {"firopow", {DEV::PROGPOW_GPU, {.gpu_progpow = firopow}}},
     {"evrprogpow", {DEV::PROGPOW_GPU, {.gpu_progpow = evrprogpow}}},
     {"meowpow", {DEV::PROGPOW_GPU, {.gpu_progpow = meowpow}}},
+    {"progpowz", {DEV::PROGPOW_GPU, {.gpu_progpow = progpowz}}},
+    {"progpow", {DEV::PROGPOW_GPU, {.gpu_progpow = progpow}}},
     {"etchash", {DEV::ETHASH_FAMILY_GPU, {.gpu_hash = etchash}}},
     {"octopus", {DEV::ETHASH_FAMILY_GPU, {.gpu_hash = octopus}}},
     {"autolykos2", {DEV::AUTOLYKOS2_GPU, {.gpu_autolykos2 = autolykos2}}},
@@ -78,11 +37,12 @@ static const std::map<std::string, GpuAlgo> gpu_algos = {
     {"walahash", {DEV::MISC_GPU, {.gpu_hash = walahash}}},
     {"xelishashv3", {DEV::MISC_GPU, {.gpu_hash = xelishashv3}}},
     {"nexapow", {DEV::MISC_GPU, {.gpu_hash = nexapow}}},
+    {"qpow", {DEV::MISC_GPU, {.gpu_hash = qpow}}},
     {"verthash", {DEV::VERTHASH_GPU, {.gpu_hash = verthash}}},
-    {"equihash192_7", {DEV::ZCASH_EQUIHASH_GPU, {.gpu_equihash = equihash192_7}}},
-    {"zelhash", {DEV::ZCASH_EQUIHASH_GPU, {.gpu_equihash = zelhash}}},
-    {"zhash", {DEV::ZCASH_EQUIHASH_GPU, {.gpu_equihash = zhash}}},
-    {"beamhash3", {DEV::BEAMHASH3_GPU, {.gpu_equihash = beamhash3}}},
+    {"equihash192_7", {DEV::ZCASH_EQUIHASH_GPU, {.gpu_equihash = equihash192_7, .solution_size = 400}}},
+    {"zelhash", {DEV::ZCASH_EQUIHASH_GPU, {.gpu_equihash = zelhash, .solution_size = 52}}},
+    {"zhash", {DEV::ZCASH_EQUIHASH_GPU, {.gpu_equihash = zhash, .solution_size = 100}}},
+    {"beamhash3", {DEV::BEAMHASH3_GPU, {.gpu_equihash = beamhash3, .solution_size = 104}}},
 };
 
 static xmrig::VirtualMemory* alloc_huge_mem(const unsigned size) {

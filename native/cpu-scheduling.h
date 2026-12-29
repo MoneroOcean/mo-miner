@@ -14,39 +14,22 @@ inline void add_result_dev(std::string& result_dev, const std::string& add_str) 
   result_dev += add_str;
 }
 
-// Plan CPU worker processes for one algorithm: the batch (hashes per process) of each process,
-// filling the L3 cache with batch_mem bytes per hash. RandomX runs one process per socket that
-// shares its dataset; Argon2 keeps single-hash processes; GhostRider always hashes 8 at a time.
-inline std::list<unsigned> cpu_thread_batches(const std::string& algo, const unsigned max_cpu_batch,
-                                              const unsigned socket_count, const unsigned thread_count,
-                                              const unsigned l3cache, const unsigned batch_mem) {
-  unsigned used_l3cache = 0, used_threads = 0;
+// Plan CPU worker processes for one algorithm: the batch (hashes per process) of each process. RandomX runs one
+// process per socket that shares its dataset, sized by the batch_mem bytes of L3 cache per hash; GhostRider runs one
+// eight-hash process per thread while batch_mem per process fits the L3 cache, and always at least one.
+inline std::list<unsigned> cpu_thread_batches(const std::string& algo, const unsigned socket_count,
+                                              const unsigned thread_count, const unsigned l3cache,
+                                              const unsigned batch_mem) {
   std::list<unsigned> threads;
-  if (algo.starts_with("rx/")) {
-    // One process per socket shares its RandomX dataset across batch threads.
+  if (algo.starts_with("rx/") || algo == "panthera") {
+    // One process per socket shares its RandomX dataset across batch threads (panthera is a RandomX configuration).
     const unsigned batch = std::max(1u, std::min(thread_count, l3cache / batch_mem) / socket_count);
     for (unsigned i = 0; i != socket_count; ++i) { threads.push_back(batch); }
     return threads;
   }
-
-  // fill threads list with single batch
-  while (++used_threads <= thread_count && (used_l3cache += batch_mem) <= l3cache) {
-    threads.push_back(algo == "ghostrider" ? 8 : 1);
-  }
-  if (!algo.starts_with("argon2/")) {
-    // increase batch size until we hit L3 cache limit
-    while (used_l3cache < l3cache) {
-      bool updated = false;
-      for (auto& i : threads) {
-        if (i < max_cpu_batch && (used_l3cache += batch_mem) <= l3cache) {
-          ++i;
-          updated = true;
-        }
-      }
-      if (!updated) break; // in case we hit all max_cpu_batch and not L3 cache
-    }
-  }
-  if (threads.empty()) { threads.push_back(1); }
+  unsigned used_l3cache = 0, used_threads = 0;
+  while (++used_threads <= thread_count && (used_l3cache += batch_mem) <= l3cache) { threads.push_back(8); }
+  if (threads.empty()) { threads.push_back(8); }
   return threads;
 }
 
@@ -79,11 +62,9 @@ inline CpuTopology normalize_cpu_topology(const unsigned sockets, const unsigned
 }
 
 // CPU device list for one algorithm that needs batch_mem bytes of L3 cache per hash.
-inline std::string cpu_algo_devs(const std::string& algo, const unsigned max_cpu_batch, const CpuTopology& cpu,
-                                 const unsigned batch_mem) {
+inline std::string cpu_algo_devs(const std::string& algo, const CpuTopology& cpu, const unsigned batch_mem) {
   std::string result;
-  append_grouped_cpu_devs(result,
-                          cpu_thread_batches(algo, max_cpu_batch, cpu.sockets, cpu.threads, cpu.l3cache, batch_mem));
+  append_grouped_cpu_devs(result, cpu_thread_batches(algo, cpu.sockets, cpu.threads, cpu.l3cache, batch_mem));
   return result;
 }
 

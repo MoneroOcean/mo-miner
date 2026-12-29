@@ -12,11 +12,10 @@ const highWaterMark = 65536;
 const maxQueuedBytes = 32 * 1024 * 1024;
 
 /** Shared framing, decoding, backpressure, write queueing, and lifecycle for native Socket and Pipe streams.
- * Sockets hold writes in `pending` until ready (connected/authenticated) and record their first error,
- * while pipes submit directly and omit `pending`. */
+ * Pipes are always ready. Sockets defer writes and shutdown until connected or authenticated. */
 class ByteStream extends EventEmitter {
   /** @param {"Socket" | "Pipe"} label
-   * @param {{readable?: boolean, writable?: boolean, id?: number | null, pending?: boolean}} [options] */
+   * @param {{readable?: boolean, writable?: boolean, id?: number | null}} [options] */
   constructor(label, options = {}) {
     super();
     this.label = label;
@@ -30,7 +29,7 @@ class ByteStream extends EventEmitter {
     this.writes = [];
     /** Writes made before readiness; their bytes already count toward writableLength.
      * @type {Array<{data: Buffer, callback?: (error?: Error) => void}> | null} */
-    this.pending = options.pending ? [] : null;
+    this.pending = null;
     /** @type {Error | undefined} */
     this.failure = undefined;
     /** The loop's handle: sockets and child pipes get it at creation, stdin when first read.
@@ -59,14 +58,22 @@ class ByteStream extends EventEmitter {
    * @param {string} event */
   ignoresEvent(event) { return this.closed || (this.destroyed && event !== "close" && event !== "error"); }
 
-  /** Flush queued pre-readiness writes and any trailing shutdown once the stream is ready. */
+  /** Connect, authentication and end() all release writes before any trailing shutdown. */
   flushPending() {
-    if (!this.pending) { return; }
-    while (this.pending.length && !this.destroyed) {
+    if (this.destroyed || !this.ready()) { return; }
+    while (this.pending?.length && !this.destroyed) {
       const entry = this.pending.shift();
       if (entry) { this.send(entry.data, entry.callback); }
     }
     if (!this.destroyed && this.ending && this.id !== null) { globalThis.__momTCPEnd(this.id); }
+  }
+
+  /** Keep the first cause for outstanding writes while returning the current error to its listener.
+   * @param {unknown} value */
+  recordError(value) {
+    const error = value instanceof Error ? value : new Error(String(value));
+    this.failure ??= error;
+    return error;
   }
 
   /** Submit one prepared Buffer directly to the loop, keeping error timing asynchronous.
@@ -78,8 +85,7 @@ class ByteStream extends EventEmitter {
     } catch (failure) {
       this.writes.pop();
       this.writableLength -= data.length;
-      const error = failure instanceof Error ? failure : new Error(String(failure));
-      this.failure ??= error;
+      this.recordError(failure);
       this.destroy();
       process.nextTick(() => { callback?.(this.failure); this.emit("error", this.failure); });
       return false;
@@ -110,7 +116,8 @@ class ByteStream extends EventEmitter {
       throw new Error(this.label + " write queue exceeded 32 MiB");
     }
     this.writableLength += value.length;
-    if (this.pending && !this.ready()) {
+    if (!this.ready()) {
+      this.pending ??= [];
       this.pending.push({ data: value, ...(callback ? { callback } : {}) });
       return this.writableLength < highWaterMark;
     }
@@ -123,7 +130,7 @@ class ByteStream extends EventEmitter {
     if (this.ending) { return this; }
     this.ending = true;
     this.writable = false;
-    if (!this.destroyed && this.id !== null && this.ready()) { globalThis.__momTCPEnd(this.id); }
+    this.flushPending();
     return this;
   }
 
@@ -148,9 +155,7 @@ class ByteStream extends EventEmitter {
       entry?.callback?.();
       if (blocked && this.writableLength < highWaterMark) { this.emit("drain"); }
     } else if (event === "error") {
-      const error = value instanceof Error ? value : new Error(String(value));
-      this.failure ??= error;
-      this.emit("error", error);
+      this.emit("error", this.recordError(value));
     } else if (event === "end") {
       this.readable = false;
       this.writable = false;
@@ -176,4 +181,4 @@ class ByteStream extends EventEmitter {
   setEncoding(encoding) { this.decoder = new StringDecoder(encoding); return this; }
 }
 
-module.exports = { ByteStream, highWaterMark };
+module.exports = { ByteStream };
