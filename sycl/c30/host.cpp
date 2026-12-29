@@ -1,5 +1,6 @@
 // Host-side Cortex c30 graph, proof, and solution-hash implementation.
 #include "host.h"
+#include "../c29/cycle.h"
 #include "../siphash.h"
 
 #include "crypto/randomx/blake2/blake2.h"
@@ -98,8 +99,15 @@ std::array<std::uint8_t, 32> solution_hash(const std::array<std::uint32_t, kProo
 // each by a search of the forest from one end for the other, bounded at the 41 edges a 42-cycle leaves. The trimmed
 // graphs are long paths (Arc A770, 256 trim rounds: about 70 k edges, 70 k vertices, a handful of cycles), where the
 // forest walk ran the paths again for every edge (the card idled 17-19 ms per graph).
-std::optional<std::array<Endpoints, kProofSize>> find_cycle(const std::vector<Endpoints>& edges) {
-  if (edges.size() > (1u << 22)) return std::nullopt;
+//
+// The search runs on the 2-core (mom_c29::peel_to_core), in the handoff's order: a tree hanging from the core meets it
+// at one vertex, so it never joins two vertices of the core, lies on no forest path between them and closes no cycle.
+// The result is that of the whole handoff, whatever number of trim rounds came before it.
+std::optional<std::array<Endpoints, kProofSize>> find_cycle(const std::vector<Endpoints>& trimmed_edges) {
+  if (trimmed_edges.size() > (1u << 22)) return std::nullopt;
+  // One per worker thread: fresh pages for a million edges cost more than the peel itself (see PeelScratch).
+  thread_local mom_c29::PeelScratch scratch;
+  const std::vector<Endpoints> edges = mom_c29::peel_to_core(trimmed_edges, scratch);
   // Open addressing on one word per slot: (side<<31 | value) + 1 in the high half (zero marks an empty slot), the
   // dense id in the low half; at most a quarter full.
   std::size_t slots = 64;

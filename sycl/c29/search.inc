@@ -9,7 +9,9 @@ static C29PendingGraph submit_c29_graph(const uint64_t seed_k0, const uint64_t s
                                         const uint64_t seed_k3, const unsigned job_ref, const uint64_t nonce,
                                         const unsigned c29_proof_size, sycl::queue& compute_queue,
                                         C29Buffers& c29_buffers, C29HostOutput& host_output, const unsigned slot,
-                                        sycl::queue* const publish_queue, const uint32_t trim_rounds,
+                                        sycl::queue* const publish_queue,
+                                        [[maybe_unused]] const sycl::event* const publish_done,
+                                        const uint32_t trim_rounds,
                                         const std::shared_ptr<C29ResultState>& result_state) {
   const sycl::device device = compute_queue.get_device();
   C29Profile profile(job_ref, nonce, c29_proof_size, device, trim_rounds);
@@ -34,7 +36,7 @@ static void finish_c29_graph(C29PendingGraph& graph, const C29HostOutput& host_o
   profile.mark("tail ready");
   uint32_t trimmed_edge_count = 0;
   if (host_output.count) trimmed_edge_count = *host_output.count.get();
-  else c29_read_buffer(compute_queue, c29_buffers.buffer_trimmed_edge_count, &trimmed_edge_count, 1);
+  else c29_read_buffer(compute_queue, c29_buffers.buffer_trimmed_edge_count.get(), &trimmed_edge_count, 1);
   trimmed_edge_count = sycl::min(trimmed_edge_count, c29_max_trimmed_edges(device));
 #if defined(_WIN32) && defined(MOM_SYCL_HAS_HIP)
   c29_check_gpu_memory_placement();
@@ -43,7 +45,7 @@ static void finish_c29_graph(C29PendingGraph& graph, const C29HostOutput& host_o
   profile.print_events();
   std::vector<sycl::uint2> trimmed_edges(trimmed_edge_count);
   if (host_output.edges) std::copy_n(host_output.edges.get(), trimmed_edge_count, trimmed_edges.data());
-  else c29_read_buffer(compute_queue, c29_buffers.buffer_trimmed_edges_u2, trimmed_edges.data(), trimmed_edge_count);
+  else c29_read_buffer(compute_queue, c29_buffers.buffer_trimmed_edges_u2.get(), trimmed_edges.data(), trimmed_edge_count);
   profile.mark("read trimmed edges");
   profile.finish(trimmed_edges);
   const uint64_t seed_k0 = graph.seed[0], seed_k1 = graph.seed[1], seed_k2 = graph.seed[2], seed_k3 = graph.seed[3];

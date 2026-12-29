@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -20,6 +21,19 @@ constexpr uint32_t kEdgeBits = 29, kNumEdges = (1u << kEdgeBits);
 static_assert(kNumEdges < static_cast<uint32_t>(std::numeric_limits<int32_t>::max()));
 
 constexpr bool is_valid_nonce(const uint32_t nonce) { return nonce < kNumEdges; }
+
+// Trim pairs of a graph by the number of host cycle searches still running behind the newest one (see c29.cpp). The
+// device trims shallowly while the host keeps up, which leaves the host millions of edges to peel, and deepens one step
+// per search behind until the host's share of a graph fits the graph period again. Where a kernel, not a copy engine,
+// publishes the handoff (see trim.inc), its PCIe writes cost more than the late rounds they replace, so the ladder
+// starts at 42 pairs: on an RX 9060 XT the kernel wrote 1.08 M edges (20 pairs) in 4.85 ms, pairs 12-79 take 8 ms.
+constexpr uint32_t trim_pairs(const size_t searches_behind, const bool publish_by_copies) {
+  constexpr uint32_t depths[] = {12, 20, 42, 80};
+  const size_t step = searches_behind + (publish_by_copies ? 0 : 2);
+  return depths[step < 3 ? step : 3];
+}
+// Host handoff capacity in edges: 12 pairs leave about 2.5 M (20 MiB).
+constexpr uint32_t kHandoffEdges = 4u << 20;
 
 struct DenseEdge {
   uint32_t first, second;

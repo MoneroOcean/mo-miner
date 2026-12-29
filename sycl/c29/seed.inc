@@ -1,26 +1,18 @@
-// Reuse the persistent GPU buffers across graphs, reinterpreted as uint2 edge pairs.
-auto buffer_a1_u2 = c29_buffers.buffer_a1.reinterpret<sycl::uint2>(sycl::range(BUFFER_SIZE_A1 / 2));
-auto buffer_a2_u2 = c29_buffers.buffer_a2.reinterpret<sycl::uint2>(sycl::range(BUFFER_SIZE_A2 / 2));
-auto buffer_b_u2 = c29_buffers.buffer_b.reinterpret<sycl::uint2>(sycl::range(c29_buffers.buffer_b.size() / 2));
-sycl::buffer<uint32_t, 1>& buffer_i1 = c29_buffers.buffer_i1;
-sycl::buffer<uint32_t, 1>& buffer_i2 = c29_buffers.buffer_i2;
-sycl::buffer<uint32_t, 1>& buffer_trimmed_edge_count = c29_buffers.buffer_trimmed_edge_count;
-sycl::buffer<sycl::uint2, 1>& buffer_trimmed_edges_u2 = c29_buffers.buffer_trimmed_edges_u2;
+// Reuse the persistent GPU allocations across graphs.
+sycl::uint2* const buffer_a1_u2 = c29_buffers.buffer_a1.get();
+sycl::uint2* const buffer_a2_u2 = c29_buffers.buffer_a2.get();
+sycl::uint2* const buffer_b_u2 = c29_buffers.buffer_b.get();
+uint32_t* const buffer_i1 = c29_buffers.buffer_i1.get();
+uint32_t* const buffer_i2 = c29_buffers.buffer_i2.get();
+uint32_t* const buffer_trimmed_edge_count = c29_buffers.buffer_trimmed_edge_count.get();
+sycl::uint2* const buffer_trimmed_edges_u2 = c29_buffers.buffer_trimmed_edges_u2.get();
 
 profile.mark("buffers ready");
 
-auto zero_buffer = [&](const char* name, sycl::buffer<uint32_t, 1>& buffer) {
-  const sycl::event event = compute_queue.submit([&](sycl::handler& handler) {
-    sycl::accessor accessor{buffer, handler, sycl::write_only, sycl::no_init};
-    handler.fill(accessor, static_cast<uint32_t>(0));
-  });
-  profile.add_event(name, event);
-};
+profile.add_event("clear_i1_start", compute_queue.fill(buffer_i1, 0u, MAX_INITIAL_INDEX_SIZE));
+profile.add_event("clear_i2_start", compute_queue.fill(buffer_i2, 0u, MAX_INITIAL_INDEX_SIZE));
 
-zero_buffer("clear_i1_start", buffer_i1);
-zero_buffer("clear_i2_start", buffer_i2);
-
-const uint32_t duck_edges_b = static_cast<uint32_t>(c29_buffers.buffer_b.size() / (2 * 4096));
+const uint32_t duck_edges_b = static_cast<uint32_t>(c29_buffers.buffer_b_edges / 4096);
 
 using local_atomic_ref = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
                                           sycl::access::address_space::local_space>;
@@ -135,9 +127,6 @@ const auto seed_kernel = [&]<bool Tiled>(sycl::handler& handler) {
 #else
 const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) {
 #endif
-  sycl::accessor acc_buffer_a1{buffer_a1_u2, handler, sycl::write_only, sycl::no_init};
-  sycl::accessor acc_buffer_a2{buffer_a2_u2, handler, sycl::write_only, sycl::no_init};
-  sycl::accessor acc_index_2{buffer_i2, handler, sycl::read_write};
   sycl::local_accessor<uint32_t, 1> parking{sycl::range<1>(seed_parking ? parking_words : 2u), handler};
   // Intel Xe2 otherwise chooses SIMD32 here, which is slower for the two-pass walk (47 against 44
   // ms on an Arc B580) and doubles the hardware thread's private allocation where the per-lane
@@ -149,7 +138,7 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
     // Store two edges of bucket `bucket_id` (the second may be the zero edge) with one 16-byte store.
     const auto store_pair = [&](const uint32_t bucket_id, const uint32_t u0, const uint32_t v0, const uint32_t u1,
                                 const uint32_t v1) {
-      const uint32_t bucket_index = c29_global_atomic(acc_index_2, bucket_id * bucket_count_stride).fetch_add(2);
+      const uint32_t bucket_index = C29GlobalAtomicRef(buffer_i2[bucket_id * bucket_count_stride]).fetch_add(2);
       if (bucket_index + 1 < initial_bucket_edges) {
 #ifdef MOM_C29_CUDA_PAIRS
         const bool first = bucket_id < initial_a1_buckets;
@@ -157,12 +146,12 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
         const uint32_t buckets = first ? initial_a1_buckets : initial_bucket_count - initial_a1_buckets;
         const uint32_t index = Tiled ? c29_pair_slot(bucket, bucket_index, buckets, initial_bucket_edges)
                                      : bucket * initial_bucket_edges + bucket_index;
-        sycl::uint2* const slot = first ? &acc_buffer_a1[index] : &acc_buffer_a2[index];
+        sycl::uint2* const slot = first ? &buffer_a1_u2[index] : &buffer_a2_u2[index];
 #else
         const uint32_t a2_bucket = bucket_id - initial_a1_buckets;
         sycl::uint2* const slot = bucket_id < initial_a1_buckets
-                                      ? &acc_buffer_a1[bucket_id * initial_bucket_edges + bucket_index]
-                                      : &acc_buffer_a2[a2_bucket * initial_bucket_edges + bucket_index];
+                                      ? &buffer_a1_u2[bucket_id * initial_bucket_edges + bucket_index]
+                                      : &buffer_a2_u2[a2_bucket * initial_bucket_edges + bucket_index];
 #endif
         *reinterpret_cast<sycl::uint4*>(slot) = sycl::uint4(u0, v0, u1, v1);
       }
@@ -194,16 +183,16 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
         }
         return;
       }
-      const uint32_t bucket_index = c29_global_atomic(acc_index_2, bucket_id * bucket_count_stride).fetch_add(1);
+      const uint32_t bucket_index = C29GlobalAtomicRef(buffer_i2[bucket_id * bucket_count_stride]).fetch_add(1);
 #ifdef MOM_C29_INTEL
       if (seed_tile_shift) {
         if (bucket_index < initial_bucket_edges) {
           if (bucket_id < initial_a1_buckets)
-            acc_buffer_a1[c29_tile_slot(bucket_id, bucket_index, initial_a1_buckets, seed_tile_shift)] =
+            buffer_a1_u2[c29_tile_slot(bucket_id, bucket_index, initial_a1_buckets, seed_tile_shift)] =
                 sycl::uint2(edge_u, edge_v);
           else
-            acc_buffer_a2[c29_tile_slot(bucket_id - initial_a1_buckets, bucket_index,
-                                        initial_bucket_count - initial_a1_buckets, seed_tile_shift)] =
+            buffer_a2_u2[c29_tile_slot(bucket_id - initial_a1_buckets, bucket_index,
+                                       initial_bucket_count - initial_a1_buckets, seed_tile_shift)] =
                 sycl::uint2(edge_u, edge_v);
         }
         return;
@@ -211,9 +200,9 @@ const sycl::event seed_event = compute_queue.submit([&](sycl::handler& handler) 
 #endif
       if (bucket_index < initial_bucket_edges) {
         if (bucket_id < initial_a1_buckets)
-          acc_buffer_a1[bucket_id * initial_bucket_edges + bucket_index] = sycl::uint2(edge_u, edge_v);
+          buffer_a1_u2[bucket_id * initial_bucket_edges + bucket_index] = sycl::uint2(edge_u, edge_v);
         else
-          acc_buffer_a2[(bucket_id - initial_a1_buckets) * initial_bucket_edges + bucket_index] =
+          buffer_a2_u2[(bucket_id - initial_a1_buckets) * initial_bucket_edges + bucket_index] =
               sycl::uint2(edge_u, edge_v);
       }
     };

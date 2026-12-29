@@ -5,15 +5,14 @@
 //
 // Performance/portability notes:
 // - Intel seed/trim profiles are dominated by bucket scatter atomics and repeated graph trimming.
-// - Intel uses 42 trim pairs and a 4 MiB handoff outside the B580 fast path. Portable builds retain 80 pairs
-//   and a 1 MiB handoff. The host first leaf-peels the handoff to its 2-core in linear time (cycle.h), which the
-//   trimmer's rounds, one leaf layer each, cannot do for deep trees. An Arc B580 runs at its power cap, so it stops
-//   after 12 pairs (2.5 M edges, 32 MiB capacity): 1.1% faster than 20 pairs with the search running, and the peel
-//   of those edges takes 115-130 ms of one host thread per graph on a loaded i7-11700K (graph period 147 ms; 60-67 ms
-//   at 20 pairs, 13 ms at 42). Each graph's search runs on its own thread while the next graphs trim. When the host
-//   does not keep up (a CPU miner on the same cores, a slow CPU), Battlemage trims 42 pairs until it has caught up:
-//   with RandomX on the same cores about half the graphs go that way, and the host does about as much per graph as
-//   at 20 pairs.
+// - A device stops after 12 trim pairs (2.5 M edges, 32 MiB handoff) while the host keeps up, and trims 20, 42 or 80
+//   pairs while it falls behind; 42 or 80 where a kernel publishes the handoff (mom_c29::trim_pairs). The host first
+//   leaf-peels the handoff to its 2-core in linear time (cycle.h), which the trimmer's rounds, one leaf layer each,
+//   cannot do for deep trees: the peel takes 115-130 ms of one host thread per graph on a loaded i7-11700K at 12
+//   pairs, 60-67 ms at 20 and 13 ms at 42. Each graph's search runs on its own thread while the next graphs trim. The
+//   nearly empty rounds of pairs 12-79 cost an RTX 5060 Ti 6.6 ms of a 108 ms graph. Arc B580 at its power cap: 12
+//   pairs are 1.1% faster than 20 with the search running; with RandomX on the same cores about half the graphs go
+//   deeper.
 // - The B580 peer rejects A770. The A770 model counts tiled single appends at the card's measured rate
 //   (6.06 graphs/s). Paired appends would require too much local memory for the parking slots.
 // - NVIDIA and AMD seeding is bound by the number of scattered global stores, each costing the same
@@ -30,22 +29,11 @@
 // - Measured per graph: RTX 5060 Ti 160 -> 108 ms, RX 9060 XT 170 -> 133 ms, Arc B580 156 -> 149
 //   ms.
 // - Keep the complete portable SYCL path available; vendor-specific changes must be capability-gated.
-#include <sycl/sycl.hpp>
-#include <algorithm>
-#include <atomic>
-#include <chrono>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <exception>
-#include <future>
-#include <memory>
-#include <mutex>
-#include <unordered_map>
-#include <vector>
-
 #include "../lib-internal.h"
+#include <atomic>
+#include <future>
+#include <unordered_map>
+
 #include "../../native/consts.h"
 #if defined(_WIN32) && defined(MOM_SYCL_HAS_HIP)
 #include "../windows-gpu-memory.h"
@@ -127,15 +115,8 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
       for (const auto& edge : solution) recovery_edges.push_back(static_cast<uint64_t>(edge.x()) << 32 | edge.y());
 
       const uint64_t k0 = solution_seed[0], k1 = solution_seed[1], k2 = solution_seed[2], k3 = solution_seed[3];
-
-      sycl::buffer<uint64_t, 1> buffer_edges{recovery_edges.data(), sycl::range<1>{c29_proof_size}};
-      sycl::buffer<uint32_t, 1> buffer_nonces{sycl::range<1>{c29_proof_size}};
-
-      // Valid nonces and the unresolved marker are below INT_MAX, so signed/unsigned min agree.
-      compute_queue.submit([&](sycl::handler& handler) {
-        sycl::accessor acc_nonces{buffer_nonces, handler, sycl::write_only, sycl::no_init};
-        handler.fill(acc_nonces, NUM_EDGES);
-      });
+      uint64_t* const d_edges = state.buffers.recovery_edges.get();
+      uint32_t* const d_nonces = state.buffers.recovery_nonces.get();
 
       // FluffyRecovery kernel - find nonces that generate solution edges. Battlemage, which runs C29 at its power cap,
       // walks each block once and keeps only its hashes' low halves, the u ids, in 64 registers. A 2^18-bit filter of
@@ -145,104 +126,108 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
       using RecoveryLocalAtomic =
           sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::work_group,
                            sycl::access::address_space::local_space>;
-      const sycl::event recovery_event = compute_queue.submit([&](sycl::handler& handler) {
-        sycl::accessor acc_edges{buffer_edges, handler, sycl::read_only};
-        sycl::accessor acc_nonces{buffer_nonces, handler, sycl::read_write};
-        sycl::local_accessor<uint32_t, 1> local_nonces{sycl::range<1>{c29_proof_size}, handler};
+      {
+        MomSyclHostTransferGuard host_transfers(compute_queue, "c29 recovery uploads");
+        compute_queue.memcpy(d_edges, recovery_edges.data(), c29_proof_size * sizeof(uint64_t));
+        // Valid nonces and the unresolved marker are below INT_MAX, so signed/unsigned min agree.
+        compute_queue.fill(d_nonces, NUM_EDGES, c29_proof_size);
+        const sycl::event recovery_event = compute_queue.submit([&](sycl::handler& handler) {
+          sycl::local_accessor<uint32_t, 1> local_nonces{sycl::range<1>{c29_proof_size}, handler};
 #ifdef MOM_C29_INTEL
-        if (mom_is_bmg_g21(state.device)) {
-          constexpr uint32_t filter_bits = 18, filter_mask = (1u << filter_bits) - 1u,
-                             filter_words = 1u << (filter_bits - 5);
-          sycl::local_accessor<uint32_t, 1> filter{sycl::range<1>{filter_words}, handler};
+          if (mom_is_bmg_g21(state.device)) {
+            constexpr uint32_t filter_bits = 18, filter_mask = (1u << filter_bits) - 1u,
+                               filter_words = 1u << (filter_bits - 5);
+            sycl::local_accessor<uint32_t, 1> filter{sycl::range<1>{filter_words}, handler};
+            handler.parallel_for(sycl::nd_range<1>(sycl::range<1>(2048 * 256), sycl::range<1>(256)),
+                                 [=](sycl::nd_item<1> item) MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT {
+              const uint32_t gid = item.get_global_id(0);
+              const uint32_t lid = item.get_local_id(0);
+              if (lid < c29_proof_size) local_nonces[lid] = NUM_EDGES;
+              for (uint32_t word = lid; word < filter_words; word += 256u) filter[word] = 0;
+              item.barrier(sycl::access::fence_space::local_space);
+              if (lid < c29_proof_size) {
+                const uint32_t bit = static_cast<uint32_t>(d_edges[lid]) & filter_mask;
+                RecoveryLocalAtomic(filter[bit >> 5]).fetch_or(1u << (bit & 31u));
+              }
+              item.barrier(sycl::access::fence_space::local_space);
+              for (uint32_t block = 0; block < 1024; block += EDGE_BLOCK_SIZE) {
+                const uint64_t base_nonce = gid * 1024 + block;
+                DeviceSipHash walk{k0, k1, k2, k3};
+                uint32_t low[EDGE_BLOCK_SIZE];
+                uint64_t last = 0;
+#pragma unroll
+                for (uint32_t s = 0; s < EDGE_BLOCK_SIZE; s++) {
+                  last = walk.hash<2, 4>(base_nonce + s);
+                  low[s] = static_cast<uint32_t>(last);
+                }
+                uint64_t hits = 0;
+#pragma unroll
+                for (uint32_t s = 0; s < EDGE_BLOCK_SIZE; s++) {
+                  const uint32_t bit = (s == EDGE_BLOCK_MASK ? low[s] : low[s] ^ low[EDGE_BLOCK_MASK]) & filter_mask;
+                  hits |= static_cast<uint64_t>((filter[bit >> 5] >> (bit & 31u)) & 1u) << s;
+                }
+                if (!hits) continue;
+                DeviceSipHash again{k0, k1, k2, k3};
+                for (uint32_t s = 0; s < EDGE_BLOCK_SIZE; s++) {
+                  const uint64_t hash = again.hash<2, 4>(base_nonce + s);
+                  if (!((hits >> s) & 1u)) continue;
+                  const uint64_t lookup = s == EDGE_BLOCK_MASK ? last : hash ^ last;
+                  const uint64_t edge_a = (lookup & EDGE_MASK) | ((lookup >> 32) & EDGE_MASK) << 32;
+                  for (uint32_t idx = 0; idx < c29_proof_size; idx++)
+                    if (d_edges[idx] == edge_a) RecoveryLocalAtomic(local_nonces[idx]).fetch_min(base_nonce + s);
+                }
+              }
+              item.barrier(sycl::access::fence_space::local_space);
+              if (lid < c29_proof_size) C29GlobalAtomicRef(d_nonces[lid]).fetch_min(local_nonces[lid]);
+            });
+            return;
+          }
+#endif
           handler.parallel_for(sycl::nd_range<1>(sycl::range<1>(2048 * 256), sycl::range<1>(256)),
-                               [=](sycl::nd_item<1> item) MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT {
+                               [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
             const uint32_t gid = item.get_global_id(0);
             const uint32_t lid = item.get_local_id(0);
+
             if (lid < c29_proof_size) local_nonces[lid] = NUM_EDGES;
-            for (uint32_t word = lid; word < filter_words; word += 256u) filter[word] = 0;
+
             item.barrier(sycl::access::fence_space::local_space);
-            if (lid < c29_proof_size) {
-              const uint32_t bit = static_cast<uint32_t>(acc_edges[lid]) & filter_mask;
-              RecoveryLocalAtomic(filter[bit >> 5]).fetch_or(1u << (bit & 31u));
-            }
-            item.barrier(sycl::access::fence_space::local_space);
+
             for (uint32_t block = 0; block < 1024; block += EDGE_BLOCK_SIZE) {
               const uint64_t base_nonce = gid * 1024 + block;
-              DeviceSipHash walk{k0, k1, k2, k3};
-              uint32_t low[EDGE_BLOCK_SIZE];
-              uint64_t last = 0;
-#pragma unroll
-              for (uint32_t s = 0; s < EDGE_BLOCK_SIZE; s++) {
-                last = walk.hash<2, 4>(base_nonce + s);
-                low[s] = static_cast<uint32_t>(last);
-              }
-              uint64_t hits = 0;
-#pragma unroll
-              for (uint32_t s = 0; s < EDGE_BLOCK_SIZE; s++) {
-                const uint32_t bit = (s == EDGE_BLOCK_MASK ? low[s] : low[s] ^ low[EDGE_BLOCK_MASK]) & filter_mask;
-                hits |= static_cast<uint64_t>((filter[bit >> 5] >> (bit & 31u)) & 1u) << s;
-              }
-              if (!hits) continue;
-              DeviceSipHash again{k0, k1, k2, k3};
-              for (uint32_t s = 0; s < EDGE_BLOCK_SIZE; s++) {
-                const uint64_t hash = again.hash<2, 4>(base_nonce + s);
-                if (!((hits >> s) & 1u)) continue;
-                const uint64_t lookup = s == EDGE_BLOCK_MASK ? last : hash ^ last;
-                const uint64_t edge_a = (lookup & EDGE_MASK) | ((lookup >> 32) & EDGE_MASK) << 32;
-                for (uint32_t idx = 0; idx < c29_proof_size; idx++)
-                  if (acc_edges[idx] == edge_a) RecoveryLocalAtomic(local_nonces[idx]).fetch_min(base_nonce + s);
+              uint64_t sip_block[EDGE_BLOCK_SIZE];
+
+              siphash_fill_block({k0, k1, k2, k3}, base_nonce, sip_block);
+              const uint64_t last = sip_block[EDGE_BLOCK_MASK];
+
+              // Check each generated edge against target edges
+              for (int32_t s = EDGE_BLOCK_MASK; s >= 0; s--) {
+                const uint64_t lookup = s == EDGE_BLOCK_MASK ? last : sip_block[s] ^ last;
+                const uint64_t u = lookup & EDGE_MASK;
+                const uint64_t v = (lookup >> 32) & EDGE_MASK;
+                const uint64_t edge_a = u | (v << 32);
+
+                // U and V share a numeric range but are distinct graph sides.
+                for (uint32_t idx = 0; idx < c29_proof_size; idx++) {
+                  if (d_edges[idx] == edge_a) RecoveryLocalAtomic(local_nonces[idx]).fetch_min(base_nonce + s);
+                }
               }
             }
+
             item.barrier(sycl::access::fence_space::local_space);
-            if (lid < c29_proof_size) c29_global_atomic(acc_nonces, lid).fetch_min(local_nonces[lid]);
+
+            if (lid < c29_proof_size) C29GlobalAtomicRef(d_nonces[lid]).fetch_min(local_nonces[lid]);
           });
-          return;
-        }
-#endif
-        handler.parallel_for(sycl::nd_range<1>(sycl::range<1>(2048 * 256), sycl::range<1>(256)),
-                             [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-          const uint32_t gid = item.get_global_id(0);
-          const uint32_t lid = item.get_local_id(0);
-
-          if (lid < c29_proof_size) local_nonces[lid] = NUM_EDGES;
-
-          item.barrier(sycl::access::fence_space::local_space);
-
-          for (uint32_t block = 0; block < 1024; block += EDGE_BLOCK_SIZE) {
-            const uint64_t base_nonce = gid * 1024 + block;
-            uint64_t sip_block[EDGE_BLOCK_SIZE];
-
-            siphash_fill_block({k0, k1, k2, k3}, base_nonce, sip_block);
-            const uint64_t last = sip_block[EDGE_BLOCK_MASK];
-
-            // Check each generated edge against target edges
-            for (int32_t s = EDGE_BLOCK_MASK; s >= 0; s--) {
-              const uint64_t lookup = s == EDGE_BLOCK_MASK ? last : sip_block[s] ^ last;
-              const uint64_t u = lookup & EDGE_MASK;
-              const uint64_t v = (lookup >> 32) & EDGE_MASK;
-              const uint64_t edge_a = u | (v << 32);
-
-              // U and V share a numeric range but are distinct graph sides.
-              for (uint32_t idx = 0; idx < c29_proof_size; idx++) {
-                if (acc_edges[idx] == edge_a) RecoveryLocalAtomic(local_nonces[idx]).fetch_min(base_nonce + s);
-              }
-            }
-          }
-
-          item.barrier(sycl::access::fence_space::local_space);
-
-          if (lid < c29_proof_size) c29_global_atomic(acc_nonces, lid).fetch_min(local_nonces[lid]);
         });
-      });
+
+        // Retire the expensive recovery kernel through the shared low-CPU wait before reading back nonces.
+        sycl_wait_and_throw(recovery_event, state.device);
+      }
 
       std::vector<uint32_t> nonces(c29_proof_size, NUM_EDGES);
-
-      // Retire the expensive recovery kernel through the shared low-CPU wait rather than
-      // blocking a host accessor inside the runtime; keep its buffers alive through any fault.
-      sycl_wait_and_throw(recovery_event, state.device);
       {
-        sycl::host_accessor acc{buffer_nonces, sycl::read_only};
-        std::memcpy(nonces.data(), acc.get_pointer(), c29_proof_size * sizeof(uint32_t));
+        MomSyclHostTransferGuard host_transfers(compute_queue, "c29 nonce readback");
+        sycl_wait_and_throw(compute_queue.memcpy(nonces.data(), d_nonces, c29_proof_size * sizeof(uint32_t)),
+                            state.device);
       }
 
       // Reject unresolved or out-of-range nonces before sorting and packing an incomplete proof.
@@ -285,20 +270,23 @@ int c29(const unsigned job_ref, const unsigned c29_proof_size, const uint8_t* co
       const bool pipeline = pipeline_requested && state.outputs[0].count;
       const unsigned slot = state.next_slot;
       // The last graph's search has just started. Searches started before it that are still running mean the host
-      // takes longer than the device per graph (a slow CPU, or a CPU miner on the same cores): Battlemage then trims
-      // 20 pairs, or 42 with two behind, so the searches neither pile up nor grow, and returns to 12 once they caught
-      // up. This backlog is the spare-core test: it adjusts to whatever else runs on the host, and an idle-time gate
-      // would miss SMT contention (a CPU miner on every core leaves the siblings idle, yet a peel there slows both).
+      // takes longer than the device per graph (a slow CPU, or a CPU miner on the same cores): the device then trims
+      // deeper (mom_c29::trim_pairs), so the searches neither pile up nor grow, and returns to its shallowest depth
+      // once they caught up. This backlog is the spare-core test: it adjusts to whatever else runs on the host, and an
+      // idle-time gate would miss SMT contention (a CPU miner on every core leaves the siblings idle, yet a peel there
+      // slows both).
       // With RandomX on the same two cores (2 or 4 threads) about half the graphs went deeper and C29 stayed above
       // master's 20 pairs; at December 2026 pool prices the GPU gain of 12 pairs outweighs what the CPU miner loses.
       const size_t running = std::count_if(state.search_futures.begin(), state.search_futures.end(), [](auto& search) {
         return search.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
       });
       const size_t searches_behind = running > 1 ? running - 1 : 0;
+      const sycl::event* const publish_done = state.publish_queue && state.pending ? &state.pending->done : nullptr;
       C29PendingGraph graph =
           submit_c29_graph(k[0], k[1], k[2], k[3], job_ref, *pnonce, c29_proof_size, compute_queue, state.buffers,
                            state.outputs[slot], slot, state.publish_queue ? &*state.publish_queue : nullptr,
-                           c29_trim_rounds(state.device, searches_behind), result_state);
+                           publish_done, mom_c29::trim_pairs(searches_behind, state.publish_queue.has_value()),
+                           result_state);
       state.next_slot ^= 1u;
       finish_pending();
       state.pending.emplace(std::move(graph));

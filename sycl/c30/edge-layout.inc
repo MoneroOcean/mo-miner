@@ -28,10 +28,39 @@ inline void c30_edge_write(sycl::uint2* edges, const std::uint32_t index, const 
   edges[index] = sycl::uint2{u, v};
 }
 
+constexpr std::uint32_t C30_SPLIT_U_BITS = 30u - C30_BUCKET_BITS, C30_SPLIT_V_LOW_BITS = 32u - C30_SPLIT_U_BITS;
+
+#if defined(MOM_C30_INTEL_LARGE_GRF) && defined(MOM_SYCL_INTEL_LAYOUT) && defined(__linux__) && \
+    MOM_C30_BUCKET_BITS >= 12
+#define MOM_C30_BLOCKED_EDGES 1
+// Store blocks of 32 U-bearing words followed by 32 V halves. The two planes start on dword boundaries.
+// Slot numbers stay unchanged even when an odd-pitched bucket starts part way through a block.
+// Each block is 48 words or 96 halves. Both indices fit in 32 bits even at the end of the seed arena.
+static_assert(C30_BUCKET_COUNT % 32 == 0 && 30u - C30_SPLIT_V_LOW_BITS <= 16u);
+inline std::uint32_t c30_block_word(const std::uint32_t i) { return 48u * (i >> 5) + (i & 31u); }
+inline std::uint32_t c30_block_half(const std::uint32_t i) { return 96u * (i >> 5) + 64u + (i & 31u); }
+
+inline std::uint32_t c30_block_load_word(const C30PackedEdge* edges, const std::uint32_t k) {
+  std::uint32_t word;
+  const auto* bytes = reinterpret_cast<const unsigned char*>(edges);
+  __builtin_memcpy(&word, bytes + sizeof(word) * c30_block_word(k), sizeof(word));
+  return word;
+}
+
+inline void c30_edge_write(C30PackedEdge* edges, const std::uint32_t index, const std::uint32_t u,
+                           const std::uint32_t v) {
+  const std::uint32_t word = (u >> C30_BUCKET_BITS) | (v << C30_SPLIT_U_BITS);
+  const auto half = static_cast<std::uint16_t>(v >> C30_SPLIT_V_LOW_BITS);
+  auto* bytes = reinterpret_cast<unsigned char*>(edges);
+  __builtin_memcpy(bytes + sizeof(word) * c30_block_word(index), &word, sizeof(word));
+  __builtin_memcpy(bytes + sizeof(half) * c30_block_half(index), &half, sizeof(half));
+}
+#else
 inline void c30_edge_write(C30PackedEdge* edges, const std::uint32_t index, const std::uint32_t u,
                            const std::uint32_t v) {
   edges[index] = c30_pack_edge(u, v);
 }
+#endif
 
 // An edge of the one round that takes 8-byte seed records into 6-byte arenas: read as the seed's two 32-bit words,
 // written as a C30PackedEdge. Both of that round's arenas are passed as pointers to this type.
@@ -54,7 +83,6 @@ inline void c30_edge_write(C30WideEdge* edges, const std::uint32_t index, const 
 // bits), the word first in even slots and last in odd ones, so both stay naturally aligned. NVIDIA issues one memory
 // request per store or load, and the slots of a warp's records lie in different buckets: C30PackedEdge's three 16-bit
 // accesses cost three requests where an 8-byte record costs one, and the degree count reads the word alone.
-constexpr std::uint32_t C30_SPLIT_U_BITS = 30u - C30_BUCKET_BITS, C30_SPLIT_V_LOW_BITS = 32u - C30_SPLIT_U_BITS;
 struct C30SplitEdge {
   std::uint16_t halves[3];
 };
@@ -73,8 +101,23 @@ inline std::uint32_t c30_split_word(const C30SplitEdge* edges, const std::uint32
   return reinterpret_cast<const std::uint32_t*>(edges)[c30_split_word_index(k)];
 }
 
-// Any slot's record, by index: a C30SplitRecord for the split layout, the stored record for every other one.
+// Any slot's record, by index: a C30SplitRecord for the split and blocked layouts, the stored record otherwise.
 template <typename Edge> inline Edge c30_edge_at(const Edge* edges, const std::uint32_t k) { return edges[k]; }
+
+#if defined(MOM_C30_BLOCKED_EDGES)
+inline std::uint16_t c30_block_load_half(const C30PackedEdge* edges, const std::uint32_t k) {
+  std::uint16_t half;
+  const auto* bytes = reinterpret_cast<const unsigned char*>(edges);
+  __builtin_memcpy(&half, bytes + sizeof(half) * c30_block_half(k), sizeof(half));
+  return half;
+}
+
+// Use the split decoder. The word alone reconstructs U.
+inline C30SplitRecord c30_edge_at(const C30PackedEdge* edges, const std::uint32_t k) {
+  const auto half = c30_block_load_half(edges, k);
+  return {c30_block_load_word(edges, k), half};
+}
+#endif
 
 inline C30SplitRecord c30_edge_at(const C30SplitEdge* edges, const std::uint32_t k) {
   return {c30_split_word(edges, k), reinterpret_cast<const std::uint16_t*>(edges)[c30_split_half_index(k)]};
@@ -93,6 +136,12 @@ template <typename Edge>
 inline std::uint32_t c30_edge_u_at(const Edge* edges, const std::uint32_t k, const std::uint32_t bucket) {
   return c30_edge_u(edges[k], bucket);
 }
+
+#if defined(MOM_C30_BLOCKED_EDGES)
+inline std::uint32_t c30_edge_u_at(const C30PackedEdge* edges, const std::uint32_t k, const std::uint32_t bucket) {
+  return c30_edge_u(C30SplitRecord{c30_block_load_word(edges, k), 0u}, bucket);
+}
+#endif
 
 inline std::uint32_t c30_edge_u_at(const C30SplitEdge* edges, const std::uint32_t k, const std::uint32_t bucket) {
   return c30_edge_u(C30SplitRecord{c30_split_word(edges, k), 0u}, bucket);
@@ -143,5 +192,11 @@ inline std::uint32_t c30_edge_v(const C30GroupEdge<First, Count> edge) {
 template <std::uint32_t First, std::uint32_t Count>
 inline void c30_edge_write(C30GroupEdge<First, Count>* edges, const std::uint32_t index, const std::uint32_t u,
                            const std::uint32_t v) {
+#if defined(MOM_C30_INTEL_LARGE_GRF) && defined(__linux__)
+  // Only the drains use this overload on Intel. Six-byte output below the original eight-byte drain bound
+  // cannot touch the still-live high group. The next launch reads ordinary packed records.
+  c30_edge_write(reinterpret_cast<C30PackedEdge*>(edges), index, u, v);
+#else
   edges[index] = {u, v};
+#endif
 }

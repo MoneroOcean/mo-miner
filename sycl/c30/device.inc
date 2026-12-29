@@ -33,9 +33,12 @@ using C30SeedWord = std::uint64_t;
 #endif
 constexpr std::uint32_t C30_BUCKET_BITS = MOM_C30_BUCKET_BITS, C30_BUCKET_COUNT = 1u << C30_BUCKET_BITS;
 constexpr std::uint32_t C30_COUNTER_WORDS = 1u << (mom_c30::kEdgeBits - C30_BUCKET_BITS - 5u);
-constexpr std::uint32_t C30_COUNTER_WORDS_2 = C30_COUNTER_WORDS * 2u, C30_SPARSE_EDGE_CAPACITY = 512u;
+constexpr std::uint32_t C30_SPARSE_EDGE_CAPACITY = 512u;
 constexpr std::uint32_t C30_SPARSE_TABLE_SIZE = 1024u, C30_SPARSE_TABLE_MASK = C30_SPARSE_TABLE_SIZE - 1u;
 constexpr std::uint32_t C30_SPARSE_KEY_MASK = (1u << 19u) - 1u, C30_SPARSE_DUPLICATE = 1u << 31u;
+// Trim rounds set this bit of the overflow word for a spill instead of counting it as the seed does, so that the
+// solver's tolerance of a few seed spills cannot hide one; the seed counts at most 2^30 edges below it.
+constexpr std::uint32_t C30_TRIM_SPILL = 1u << 31u;
 #if defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_HAS_HIP)
 constexpr std::size_t C30_SPARSE_LOCAL_SIZE = 64u;
 #else
@@ -102,19 +105,20 @@ void c30_parallel_for(const sycl::queue& queue, sycl::handler& handler, const sy
   handler.parallel_for(range, kernel);
 }
 
-// Atomically saturate packed local degree bits; only degree one versus at least two matters.
-inline void c30_degree_add(sycl::local_accessor<std::uint32_t, 1> counters, const std::uint32_t endpoint) {
-  const std::uint32_t high = endpoint >> C30_BUCKET_BITS;
-  const std::uint32_t bit = 1u << (high & 31u);
-  const std::uint32_t word = high >> 5;
+// Atomically saturate packed local degree bits of a counter slot, in two bit planes of `words` words; only degree one
+// versus at least two matters.
+inline void c30_degree_add(sycl::local_accessor<std::uint32_t, 1> counters, const std::uint32_t slot,
+                           const std::uint32_t words) {
+  const std::uint32_t bit = 1u << (slot & 31u);
+  const std::uint32_t word = slot >> 5;
   const std::uint32_t old = C30LocalAtomic(counters[word]).fetch_or(bit);
-  if (old & bit) C30LocalAtomic(counters[word + C30_COUNTER_WORDS]).fetch_or(bit);
+  if (old & bit) C30LocalAtomic(counters[word + words]).fetch_or(bit);
 }
 
-// Test whether the local saturating counter retained an endpoint with degree at least two.
-inline bool c30_degree_two(const sycl::local_accessor<std::uint32_t, 1>& counters, const std::uint32_t endpoint) {
-  const std::uint32_t high = endpoint >> C30_BUCKET_BITS;
-  return (counters[(high >> 5) + C30_COUNTER_WORDS] & (1u << (high & 31u))) != 0;
+// Test whether the local saturating counter retained a slot with degree at least two.
+inline bool c30_degree_two(const sycl::local_accessor<std::uint32_t, 1>& counters, const std::uint32_t slot,
+                           const std::uint32_t words) {
+  return (counters[(slot >> 5) + words] & (1u << (slot & 31u))) != 0;
 }
 
 inline std::uint32_t c30_bucket(const std::uint32_t endpoint) { return endpoint & (C30_BUCKET_COUNT - 1u); }
@@ -384,7 +388,8 @@ sycl::event c30_seed_staggered(sycl::queue& queue, const mom_c30::host::SipKey k
 template <typename Edge>
 sycl::event c30_seed_registers(sycl::queue& queue, const mom_c30::host::SipKey key, std::uint32_t* counts,
                                const std::uint32_t output_stride, Edge* output_edges, std::uint32_t* overflow,
-                               const std::uint32_t tile_shift, const std::uint32_t count_stride) {
+                               const std::uint32_t tile_shift, const std::uint32_t count_stride,
+                               sycl::uint2* high_edges = nullptr) {
   constexpr std::size_t local_size = C30_SEED_LOCAL_SIZE;
   constexpr std::size_t work_items = (1ull << mom_c30::kEdgeBits) / (C30_EDGE_BLOCK_SIZE * C30_SEED_BLOCKS_PER_ITEM);
   return queue.submit([&](sycl::handler& handler) {
@@ -411,8 +416,17 @@ sycl::event c30_seed_registers(sycl::queue& queue, const mom_c30::host::SipKey k
             C30GlobalAtomic(*overflow).fetch_add(1u);
             continue;
           }
-          c30_edge_write(output_edges, c30_arena_index(bucket, slot, output_stride, tile_shift), u,
-                         (last ? last_high : high[i] ^ last_high) & C30_EDGE_MASK);
+          if constexpr (C30Group<Edge>::count == C30_BUCKET_COUNT) {
+            c30_edge_write(output_edges, c30_arena_index(bucket, slot, output_stride, tile_shift), u,
+                           (last ? last_high : high[i] ^ last_high) & C30_EDGE_MASK);
+          } else {
+            // Two disjoint bucket-major ranges. Select the base before the single aligned store.
+            constexpr std::uint32_t low = C30Group<Edge>::count;
+            const bool upper = bucket >= low;
+            auto* edges = upper ? high_edges : reinterpret_cast<sycl::uint2*>(output_edges);
+            c30_edge_write(edges, (upper ? bucket - low : bucket) * output_stride + slot, u,
+                           (last ? last_high : high[i] ^ last_high) & C30_EDGE_MASK);
+          }
         }
       }
     });
@@ -420,23 +434,33 @@ sycl::event c30_seed_registers(sycl::queue& queue, const mom_c30::host::SipKey k
 }
 #endif
 
-// Remove degree-one endpoints and rebucket survivors using the input and output record layout.
-template <typename Edge>
+// Remove degree-one endpoints and rebucket survivors using the input and output record layout. A nonzero odd `fold`
+// counts degrees in a table an eighth of the size, indexed by a multiplicative hash of the endpoint: clearing the table
+// is the fixed cost of a nearly empty round. Endpoints that share a slot keep each other's edges for that round, so
+// folding only trims less, never wrongly; the multiplier differs from round to round, so that two colliding leaves do
+// not keep each other alive for ever.
+template <std::uint32_t local_size = MOM_C30_TRIM_LOCAL_SIZE, typename Edge>
 sycl::event c30_trim(sycl::queue& queue, const Edge* input_edges, std::uint32_t* input_counts,
                      const std::uint32_t input_stride, std::uint32_t* output_counts, const std::uint32_t output_stride,
                      Edge* output_edges, std::uint32_t* overflow, const std::uint32_t input_tile_shift = 0,
-                     const std::uint32_t output_tile_shift = 0, const std::uint32_t count_stride = 1) {
-  const std::size_t local_size = MOM_C30_TRIM_LOCAL_SIZE;
+                     const std::uint32_t output_tile_shift = 0, const std::uint32_t count_stride = 1,
+                     const std::uint32_t fold = 0) {
+#if defined(MOM_C30_INTEL_LARGE_GRF) && defined(__linux__)
+  // Specialize the G21 seed drains and matching unfolded tiles. Keep runtime geometry for other launches.
+  const auto launch = [&](auto input_tile_shift, auto output_tile_shift, auto count_stride, auto fold) {
+#endif
+  const std::uint32_t words = fold ? C30_COUNTER_WORDS / 8u : C30_COUNTER_WORDS;
+  constexpr std::uint32_t fold_shift = 32u - (mom_c30::kEdgeBits - C30_BUCKET_BITS - 3u);
   // A bucket group's arena (C30GroupEdge) holds its buckets from Group::first on as its buckets 0 to Group::count - 1.
   using Group = C30Group<Edge>;
   return queue.submit([&](sycl::handler& handler) {
-    sycl::local_accessor<std::uint32_t, 1> counters{sycl::range<1>{C30_COUNTER_WORDS_2}, handler};
+    sycl::local_accessor<std::uint32_t, 1> counters{sycl::range<1>{2u * words}, handler};
     c30_parallel_for(queue, handler,
                      sycl::nd_range<1>{sycl::range<1>{static_cast<std::size_t>(Group::count) * local_size},
                                        sycl::range<1>{local_size}},
                      [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const std::uint32_t group = item.get_group(0), bucket = Group::first + group, lane = item.get_local_id(0);
-      for (std::uint32_t i = lane; i < C30_COUNTER_WORDS_2; i += local_size) counters[i] = 0;
+      for (std::uint32_t i = lane; i < 2u * words; i += local_size) counters[i] = 0;
       sycl::group_barrier(item.get_group());
       const std::uint32_t begin = group * input_stride;
       const std::uint32_t end = begin + sycl::min(input_counts[c30_counter(bucket, count_stride)], input_stride);
@@ -446,27 +470,93 @@ sycl::event c30_trim(sycl::queue& queue, const Edge* input_edges, std::uint32_t*
           return c30_group_index(group, i - begin, input_stride, input_tile_shift, Group::count);
         return input_tile_shift ? c30_arena_index(bucket, i - begin, input_stride, input_tile_shift) : i;
       };
+      const auto slot = [=](const std::uint32_t endpoint) {
+        const std::uint32_t high = endpoint >> C30_BUCKET_BITS;
+        return fold ? (high * fold) >> fold_shift : high;
+      };
+#if defined(MOM_C30_BLOCKED_EDGES) && !defined(_WIN32)
+      // G21 reads the first rows last on the reverse pass. Keep 48 dwords per lane across the barrier, enough for
+      // 24 wide seed edges or 48 blocked U words at SIMD32 without scratch. Both passes assign each row to the same
+      // lanes. A partial row reads only the entries those lanes wrote.
+      constexpr bool cache_rows =
+          local_size == 1024 && std::is_same_v<decltype(output_tile_shift), std::integral_constant<unsigned, 8>>;
+      constexpr bool grouped = Group::count != C30_BUCKET_COUNT;
+      constexpr unsigned saved_words = 48, rows = grouped ? saved_words / 2 : saved_words;
+      std::uint32_t saved[cache_rows ? saved_words : 1];
+      const auto read = [&](const std::uint32_t i, const std::uint32_t row, const bool counting) {
+        if constexpr (cache_rows && grouped) {
+          if (!counting && row < rows) return Edge{saved[row], saved[rows + row]};
+          const auto edge = c30_edge_at(input_edges, at(i));
+          if (counting && row < rows) {
+            saved[row] = edge.u;
+            saved[rows + row] = edge.v;
+          }
+          return edge;
+        } else if constexpr (cache_rows && std::is_same_v<Edge, C30PackedEdge>) {
+          const auto k = at(i);
+          const auto word = !counting && row < rows ? saved[row] : c30_block_load_word(input_edges, k);
+          if (counting && row < rows) saved[row] = word;
+          return C30SplitRecord{word, counting ? 0u : c30_block_load_half(input_edges, k)};
+        } else {
+          return c30_edge_at(input_edges, at(i));
+        }
+      };
+      for (std::uint32_t i = begin + lane, row = 0; i < end; i += local_size, ++row)
+        c30_degree_add(counters, slot(c30_edge_u(read(i, row, true), bucket)), words);
+#else
       for (std::uint32_t i = begin + lane; i < end; i += local_size)
-        c30_degree_add(counters, c30_edge_u_at(input_edges, at(i), bucket));
+        c30_degree_add(counters, slot(c30_edge_u_at(input_edges, at(i), bucket)), words);
+#endif
       sycl::group_barrier(item.get_group());
       // Every lane has read this bucket's count: zero it, as these counts are the next round's output counts.
       if (lane == 0) input_counts[c30_counter(bucket, count_stride)] = 0;
-      for (std::uint32_t i = begin + lane; i < end; i += local_size) {
+      // Second pass, from the bucket's end. The work groups in flight together read more than the last-level cache
+      // holds, so a pass in the first one's order finds its lines evicted; backwards it starts on the lines the first
+      // pass read last. All lanes step through the same rows, so lanes stay adjacent within each tile.
+      for (std::uint32_t row = (end - begin + local_size - 1u) / local_size; row-- > 0;) {
+        const std::uint32_t i = begin + row * local_size + lane;
+        if (i >= end) continue;
+#if defined(MOM_C30_BLOCKED_EDGES) && !defined(_WIN32)
+        const auto edge = read(i, row, false);
+#else
         const auto edge = c30_edge_at(input_edges, at(i));
+#endif
         const std::uint32_t u = c30_edge_u(edge, bucket);
-        if (!c30_degree_two(counters, u)) continue;
+        if (!c30_degree_two(counters, slot(u), words)) continue;
         const std::uint32_t v = c30_edge_v(edge);
         const std::uint32_t next_bucket = c30_bucket(v);
         const std::uint32_t slot =
             C30GlobalAtomic(output_counts[c30_counter(next_bucket, count_stride)]).fetch_add(1u);
         if (slot >= output_stride) {
-          C30GlobalAtomic(*overflow).fetch_add(1u);
+          C30GlobalAtomic(*overflow).fetch_or(C30_TRIM_SPILL);
           continue;
         }
         c30_edge_write(output_edges, c30_arena_index(next_bucket, slot, output_stride, output_tile_shift), v, u);
       }
     }, false);
   });
+#if defined(MOM_C30_INTEL_LARGE_GRF) && defined(__linux__)
+  };
+#if defined(MOM_C30_BLOCKED_EDGES) && !defined(_WIN32)
+  // Only the two bucket-major seed drains use this geometry. Make the fold and tile calculations constant.
+  if constexpr (local_size == 1024 && C30Group<Edge>::count != C30_BUCKET_COUNT) {
+    if (!input_tile_shift && output_tile_shift == 8 && count_stride == 4 && !fold) {
+      constexpr std::integral_constant<unsigned, 0> zero{};
+      return launch(zero, std::integral_constant<unsigned, 8>{}, std::integral_constant<unsigned, 4>{}, zero);
+    }
+  }
+#endif
+  if constexpr (std::is_same_v<Edge, C30PackedEdge>) {
+    if (!fold && count_stride == 4 && input_tile_shift == output_tile_shift) {
+      const auto tiled = [&](auto shift) {
+        return launch(shift, shift, std::integral_constant<unsigned, 4>{}, std::integral_constant<unsigned, 0>{});
+      };
+      if (input_tile_shift == 8) return tiled(std::integral_constant<unsigned, 8>{});
+      if (input_tile_shift == 10) return tiled(std::integral_constant<unsigned, 10>{});
+    }
+  }
+  return launch(input_tile_shift, output_tile_shift, count_stride, fold);
+#endif
 }
 
 // Trim sparse buckets with a bounded local hash table and a quadratic fallback for dense buckets.
@@ -514,7 +604,7 @@ sycl::event c30_trim_sparse(sycl::queue& queue, const Edge* input_edges, std::ui
         const std::uint32_t output_slot =
             C30GlobalAtomic(output_counts[c30_counter(next_bucket, count_stride)]).fetch_add(1u);
         if (output_slot >= output_stride) {
-          C30GlobalAtomic(*overflow).fetch_add(1u);
+          C30GlobalAtomic(*overflow).fetch_or(C30_TRIM_SPILL);
           continue;
         }
         c30_edge_write(output_edges, next_bucket * output_stride + output_slot, v, u);
