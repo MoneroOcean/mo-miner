@@ -1,13 +1,7 @@
 // GPU-free execution of the real process-wide compiler gate, including nested failure unwind.
+#include "test-threads.h"
 #include <atomic>
-#include <cassert>
 #include <chrono>
-#include <cstdlib>
-#include <future>
-#include <stdexcept>
-#include <string>
-#include <thread>
-#include <vector>
 
 extern "C" void mom_native_compiler_lock();
 extern "C" void mom_native_compiler_unlock();
@@ -42,19 +36,16 @@ int main(int argc, char** argv) {
   } else {
     assert(mode == "threads");
     std::atomic<unsigned> active{0}, completed{0};
-    std::vector<std::thread> threads;
-    for (unsigned i = 0; i < count; ++i)
-      threads.emplace_back([&] {
-        for (unsigned round = 0; round < 100; ++round) {
-          Guard gate;
-          assert(active.fetch_add(1) == 0);
-          nested(3, false);
-          std::this_thread::yield();
-          assert(active.fetch_sub(1) == 1);
-          ++completed;
-        }
-      });
-    for (auto& thread : threads) thread.join();
+    test::run_threads(count, [&](unsigned) {
+      for (unsigned round = 0; round < 100; ++round) {
+        Guard gate;
+        assert(active.fetch_add(1) == 0);
+        nested(3, false);
+        std::this_thread::yield();
+        assert(active.fetch_sub(1) == 1);
+        ++completed;
+      }
+    });
     assert(active == 0 && completed == count * 100);
   }
 }

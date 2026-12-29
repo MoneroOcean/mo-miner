@@ -1,20 +1,10 @@
 #include "../../sycl/c29/cycle.h"
 
-#include <algorithm>
-#include <array>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <vector>
+#include "test-check.h"
 
 namespace {
 
-void require(const bool condition, const char* const label) {
-  if (!condition) {
-    std::fprintf(stderr, "C29 recovery range regression: %s\n", label);
-    std::abort();
-  }
-}
+static TestChecks require{"C29 recovery range regression: "};
 
 // Spell the signed interpretation without implementation-defined uint32_t-to-int32_t conversion.
 int64_t signed_value(const uint32_t value) {
@@ -38,11 +28,8 @@ int main() {
   };
   for (const uint32_t nonce : valid) {
     require(mom_c29::is_valid_nonce(nonce), "legal boundary nonce is valid");
-    require(std::min(num_edges, nonce) == nonce && signed_min(num_edges, nonce) == nonce,
-            "marker accepts every legal boundary nonce");
-    for (const uint32_t other : valid)
-      require(std::min(nonce, other) == signed_min(nonce, other),
-              "signed and unsigned ordering agree for legal recovery operands");
+    TEST_REQUIRE(std::min(num_edges, nonce) == nonce && signed_min(num_edges, nonce) == nonce);
+    for (const uint32_t other : valid) TEST_REQUIRE(std::min(nonce, other) == signed_min(nonce, other));
   }
   require(signed_min(UINT32_MAX, valid.back()) == UINT32_MAX, "original high-bit marker reproduces signed-min failure");
 

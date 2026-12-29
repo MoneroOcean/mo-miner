@@ -1,21 +1,11 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
 
 #include "../../sycl/nvidia-dot.h"
-#include <bit>
-#include <cassert>
+#include "fixture-random.h"
 #include <cmath>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <limits>
+#include "fault-harness.h"
 
-// Compile the production integer helpers without a SYCL runtime. Define the AdaptiveCpp
-// feature after nvidia-dot.h so its host scalar fallback remains independently testable.
-namespace sycl {
-using std::bit_cast;
-using std::fabs;
-inline uint32_t rotate(uint32_t value, uint32_t count) { return std::rotl(value, static_cast<int>(count)); }
-} // namespace sycl
+namespace sycl { using std::fabs; } // namespace sycl
 inline uint32_t mom_rotate(uint32_t value, uint32_t count) { return sycl::rotate(value, count); }
 #define MOM_SYCL_ADAPTIVECPP
 #if defined(TEST_WALAHASH_DPCPP)
@@ -26,12 +16,7 @@ inline uint32_t mom_rotate(uint32_t value, uint32_t count) { return sycl::rotate
 #include "../../sycl/walahash/device.inc"
 
 static uint32_t random_state = 0x91a70u;
-static uint32_t next() {
-  random_state ^= random_state << 13;
-  random_state ^= random_state >> 17;
-  random_state ^= random_state << 5;
-  return random_state;
-}
+static uint32_t next() { return nextWord(random_state); }
 
 template <bool Native> static void mix(uint8_t out[32], const uint8_t pow[32], const uint8_t matrix[4096]) {
   uint32_t vec[16];
@@ -107,8 +92,14 @@ static void check(const uint8_t input[80], uint64_t nonce, const uint8_t matrix[
 }
 
 int main() {
-  constexpr uint64_t nonces[] = {
-      0, 1, 0xffffffffu, 0x100000000ULL, 0x8000000000000000ULL, std::numeric_limits<uint64_t>::max()};
+  {
+    // xoshiro256++ never leaves the all-zero state, so a zero pre-pow hash must be refused, not searched forever.
+    uint8_t seed[32]{}, matrix[4096];
+    assert(!make_matrix(seed, matrix));
+    seed[31] = 1;
+    assert(make_matrix(seed, matrix));
+  }
+  constexpr uint64_t nonces[] = {0, 1, 0xffffffffu, 0x100000000ULL, 0x8000000000000000ULL, UINT64_MAX};
   unsigned cases = 0;
   for (unsigned sample = 0; sample < 128; ++sample) {
     uint8_t input[80], matrix[4096];

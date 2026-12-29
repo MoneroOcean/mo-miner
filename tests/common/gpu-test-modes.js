@@ -12,9 +12,7 @@ const EMULATED_CPU_TIMEOUT_MS = 60 * 60 * 1000;
 // and cooperative teardown instead of expiring at the setup boundary.
 const INTEGRATED_DAG_TIMEOUT_MS = 3 * 60 * 60 * 1000;
 const supportedVendors = [ "intel", "nvidia", "amd" ];
-const progpowAlgos = new Set([ "kawpow", "firopow", "evrprogpow", "meowpow" ]);
-const integratedDagAlgos = new Set([ ...progpowAlgos, "etchash" ]);
-/** @type {Map<string, Partial<GpuTuning>>} */
+const integratedDagAlgos = new Set([ ...require("../../miner/algorithms").PROGPOW_ALGOS, "etchash" ]);
 const integratedPortableTuning = new Map([
   [ "c29", { seed_workgroup: 128, seed_blocks: 16 }],
   // 4160 is Intel's legal aligned minimum; bounded M1 validates it but keeps solver arenas lazy.
@@ -24,15 +22,11 @@ const integratedPortableTuning = new Map([
 // CPU CI and explicitly bounded iGPU checks reuse compact work, not GPU-sized datasets/solvers.
 // Default physical-GPU tests retain consensus gold; bounded fixtures are labelled separately.
 const gpuVectors = hashTests.filter((definition) => definition.gpu && !definition.portableOnly);
-const fastVectors = hashTests.filter((definition) => definition.syclCpu);
-const gpuAlgos = [ ...new Set(gpuVectors.map((definition) => definition.job.algo)) ];
-const gpuVectorsByAlgo = new Map(gpuAlgos.map((algo) => [
-  algo,
-  gpuVectors.filter((definition) => definition.job.algo === algo),
-]));
-const fastVectorByAlgo = new Map();
+const gpuVectorsByAlgo = Map.groupBy(gpuVectors, ({ job }) => job.algo);
+const gpuAlgos = [ ...gpuVectorsByAlgo.keys() ], fastVectorByAlgo = new Map();
 
-for (const definition of fastVectors) {
+for (const definition of hashTests) {
+  if (!definition.syclCpu) { continue; }
   if (!definition.gpu) { throw new Error(`SYCL CPU vector is absent from GPU coverage: ${definition.name}`); }
   const algo = definition.job.algo;
   if (fastVectorByAlgo.has(algo)) { throw new Error(`${algo} must have exactly one fast portable vector`); }
@@ -40,6 +34,13 @@ for (const definition of fastVectors) {
 }
 for (const algo of gpuAlgos) {
   if (!fastVectorByAlgo.has(algo)) { throw new Error(`${algo} must have exactly one fast portable vector`); }
+}
+
+// Validate the entire request before discovery, then deduplicate in hardware vendor order.
+function canonicalVendors(vendors, source) {
+  const invalid = vendors.filter((vendor) => !supportedVendors.includes(vendor));
+  if (invalid.length) { throw new Error(`Unknown ${source}: ${invalid.join(", ")}`); }
+  return supportedVendors.filter((vendor) => vendors.includes(vendor));
 }
 
 function requestedVendors() {
@@ -50,9 +51,7 @@ function requestedVendors() {
       if (vendors.length !== 1) { throw new Error("MOM_GPU_TEST_VENDORS=all cannot be combined with vendors"); }
       return supportedVendors;
     }
-    const invalid = vendors.filter((vendor) => !supportedVendors.includes(vendor));
-    if (invalid.length) { throw new Error(`Unknown MOM_GPU_TEST_VENDORS: ${invalid.join(", ")}`); }
-    return supportedVendors.filter((vendor) => vendors.includes(vendor));
+    return canonicalVendors(vendors, "MOM_GPU_TEST_VENDORS");
   }
   const backend = (process.env["MOM_GPU_BACKEND"] || "").toLowerCase();
   // The OpenCL lane discovers devices through its generic compatibility matrix. Treating
@@ -69,28 +68,27 @@ function requestedAlgos() {
   return [ configured ];
 }
 
-/** @param {HashVectorDefinition} definition @returns {HashVectorDefinition} */
-function copyDefinition(definition) { return JSON.parse(JSON.stringify(definition)); }
-
-/** @param {HashVectorDefinition} copy @param {string} dev */
-function replaceDevice(copy, dev) {
+// Apply the device and any bounded tuning before substituting the backend label in the vector name.
+function cloneForDevice(definition, dev, backend, tuning) {
+  const copy = JSON.parse(JSON.stringify(definition));
   copy.name = copy.name.replace(/gpu1/g, dev);
   if (typeof copy.job.dev !== "string") { throw new Error(`Vector ${copy.name} has no device`); }
   copy.job.dev = copy.job.dev.replace(/gpu1/g, dev);
-}
-
-/** @param {HashVectorDefinition} copy @param {string} backend */
-function labelBackend(copy, backend) {
-  if (typeof copy.job.dev !== "string") { throw new Error(`Vector ${copy.name} has no device`); }
+  if (tuning) {
+    const entries = gpuTuning.parseDeviceList(copy.job.dev, copy.job.algo);
+    if (entries.length !== 1 || !entries[0]) {
+      throw new Error(`Integrated portable vector ${copy.name} must select one GPU`);
+    }
+    entries[0].tuning = { ...entries[0].tuning, ...tuning };
+    copy.job.dev = gpuTuning.formatDeviceList(entries);
+  }
+  copy.job.backend = backend;
   copy.name = copy.name.replace(copy.job.dev, `${copy.job.dev}:${backend}`);
+  return copy;
 }
 
-/** @param {HashVectorDefinition} definition @param {string} vendor @param {string} dev @param {string} backend @returns {HashVectorDefinition} */
 function cloneForDiscreteGpu(definition, vendor, dev, backend) {
-  const copy = copyDefinition(definition);
-  replaceDevice(copy, dev);
-  copy.job["backend"] = backend;
-  labelBackend(copy, backend);
+  const copy = cloneForDevice(definition, dev, backend);
   copy.env = {
     ...copy.env,
     MOM_GPU_BACKEND: vendor,
@@ -113,15 +111,13 @@ function cloneForDiscreteGpu(definition, vendor, dev, backend) {
 // Each NVIDIA worker carries two Octopus finish walks, the default one and a coalesced one (the pair form on
 // AdaptiveCpp), and picks one by compute capability. This copy forces the coalesced walk through its test-only flag,
 // so every NVIDIA card of the native route checks it on the full DAG.
-/** @param {HashVectorDefinition} definition @param {string} dev @returns {HashVectorDefinition} */
 function cloneForOctopusCoalescedWalk(definition, dev) {
   const copy = cloneForDiscreteGpu(definition, "nvidia", dev, "sycl-native");
-  copy.env = { ...copy.env, MOM_OCTOPUS_COALESCED_WALK: "1" };
+  copy.env["MOM_OCTOPUS_COALESCED_WALK"] = "1";
   copy.name = `${copy.name} (coalesced walk)`;
   return copy;
 }
 
-/** @param {"cpu" | "gpu"} deviceType @returns {Record<string, string | undefined>} */
 function openclSyclEnv(deviceType) {
   const base = {
     MOM_GPU_BACKEND: "opencl",
@@ -143,18 +139,14 @@ function openclSyclEnv(deviceType) {
   return { ...base, ...compilerPolicy.workerEnv("__control__", { ...process.env, ...base }) };
 }
 
-/** @param {HashVectorDefinition} definition @param {string} dev @param {"cpu" | "gpu"} deviceType @returns {HashVectorDefinition} */
 function cloneForOpenclSycl(definition, dev, deviceType) {
-  const copy = copyDefinition(definition);
-  replaceDevice(copy, dev);
+  const copy = cloneForDevice(definition, dev, "sycl-opencl");
   copy.gpu = deviceType === "gpu";
   if (deviceType === "cpu") { copy.expected = definition.syclCpuExpected ?? copy.expected; }
   const minimumTimeout = deviceType === "cpu" && process.env["MOM_RELEASE_EMULATE_INTEL_CPU"] === "1"
     ? EMULATED_CPU_TIMEOUT_MS
     : TEST_TIMEOUT_MS;
   copy.timeoutMs = Math.max(copy.timeoutMs || 0, minimumTimeout);
-  copy.job["backend"] = "sycl-opencl";
-  labelBackend(copy, copy.job["backend"]);
   copy.env = {
     ...copy.env, ...openclSyclEnv(deviceType),
     MOM_SYCL_PORTABLE_TEST: deviceType === "cpu" ? "1" : undefined,
@@ -162,29 +154,10 @@ function cloneForOpenclSycl(definition, dev, deviceType) {
   return copy;
 }
 
-/** @param {HashVectorDefinition} definition @param {string} dev @param {string} backend @returns {HashVectorDefinition} */
 function cloneForIntelIntegrated(definition, dev, backend) {
-  const copy = copyDefinition(definition);
   const portable = process.env["MOM_INTEGRATED_PORTABLE_TEST"] === "1";
-  replaceDevice(copy, dev);
-  if (portable) {
-    const tuning = integratedPortableTuning.get(copy.job.algo);
-    if (tuning) {
-      if (typeof copy.job.dev !== "string") { throw new Error(`Vector ${copy.name} has no device`); }
-      const entries = gpuTuning.parseDeviceList(copy.job.dev, copy.job.algo);
-      if (entries.length !== 1 || !entries[0]) {
-        throw new Error(`Integrated portable vector ${copy.name} must select one GPU`);
-      }
-      entries[0].tuning = { ...entries[0].tuning, ...tuning };
-      copy.job.dev = gpuTuning.formatDeviceList(entries);
-    }
-  }
-  copy.job["backend"] = backend;
-  labelBackend(copy, backend);
-  if (portable) {
-    copy.expected = definition.syclCpuExpected ?? copy.expected;
-    copy.name = `${copy.name} (bounded portable correctness)`;
-  }
+  const tuning = portable && integratedPortableTuning.get(definition.job.algo);
+  const copy = cloneForDevice(definition, dev, backend, tuning);
   copy.env = {
     ...copy.env,
     MOM_COMPILER_POLICY_STRICT: "1",
@@ -195,6 +168,8 @@ function cloneForIntelIntegrated(definition, dev, backend) {
     MOM_SYCL_PORTABLE_TEST: portable ? "1" : undefined,
   };
   if (portable) {
+    copy.expected = definition.syclCpuExpected ?? copy.expected;
+    copy.name = `${copy.name} (bounded portable correctness)`;
     copy.timeoutMs = TEST_TIMEOUT_MS;
   } else {
     const minimumTimeout = integratedDagAlgos.has(copy.job.algo) ? INTEGRATED_DAG_TIMEOUT_MS : TEST_TIMEOUT_MS;
@@ -203,13 +178,10 @@ function cloneForIntelIntegrated(definition, dev, backend) {
   return copy;
 }
 
-/** @param {string} algo @returns {HashVectorDefinition[]} */
 function gpuVectorsFor(algo) { return gpuVectorsByAlgo.get(algo) || []; }
 
-/** @param {string} algo @returns {HashVectorDefinition | undefined} */
 function fastVectorFor(algo) { return fastVectorByAlgo.get(algo); }
 
-/** @param {Record<string, string> | undefined} params @param {string} algo @param {string} dev */
 function configuredDeviceSupports(params, algo, dev) {
   const configured = params && params[algo];
   if (!configured) { return false; }
@@ -221,6 +193,7 @@ function configuredDeviceSupports(params, algo, dev) {
 
 module.exports = {
   TEST_TIMEOUT_MS,
+  canonicalVendors,
   cloneForDiscreteGpu,
   cloneForIntelIntegrated,
   cloneForOctopusCoalescedWalk,

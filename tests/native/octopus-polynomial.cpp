@@ -1,29 +1,20 @@
 // Execute the actual cooperative Horner/FNV section against a scalar integer oracle.
-#include <array>
-#include <cassert>
+#include "sycl-profile.h"
+#include "test-common.h"
 #include <cmath>
-#include <cstdint>
 #include <iostream>
 
 namespace sycl {
 inline float fma(float a, float b, float c) { return std::fma(a, b, c); }
 inline uint32_t mul_hi(uint32_t a, uint32_t b) { return static_cast<uint32_t>((static_cast<uint64_t>(a) * b) >> 32); }
 } // namespace sycl
-#ifdef MOM_SYCL_PORTABLE_OPENCL
-constexpr bool mom_sycl_portable_opencl = true;
-#else
-constexpr bool mom_sycl_portable_opencl = false;
-#endif
+constexpr bool mom_sycl_portable_opencl = profile::portable;
 #include "field.inc"
 
 static void check(const uint32_t* coefficients, const uint32_t* points, uint32_t lane, uint32_t offset) {
   constexpr uint32_t WARP = 32;
 #include "polynomial.inc"
-#ifdef MOM_SYCL_ADAPTIVECPP_CUDA
-  static_assert(POLYNOMIAL_STEP == 8);
-#else
-  static_assert(POLYNOMIAL_STEP == 16);
-#endif
+  static_assert(POLYNOMIAL_STEP == (profile::adaptiveCuda ? 8 : 16));
   static_assert(POLYNOMIAL_BATCH == 16); // The separate batched kernel retains its original shape.
   uint64_t expected_hash = 0;
   for (uint32_t point = 0; point < POLYNOMIAL_LANES; ++point) {

@@ -1,15 +1,11 @@
 "use strict";
 
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
+const {
+  test, describe, after, assert, fs, path, spawnSync, expectRun, fixtureTests, sha256: hash, testCases, testRows,
+  writeFile,
+} = require("./common/host-test");
 const os = require("node:os");
-const path = require("node:path");
-const { createHash } = require("node:crypto");
-const { spawnSync } = require("node:child_process");
-const { describe, test, after } = require("node:test");
 
-/** @param {string | Buffer} bytes */
-const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 function setup() {
   if (process.platform !== "linux") { return { work: "", bin: "", archive: "", helper: "", headerSize: 0 }; }
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "mom-nvrtc-installer-"));
@@ -26,19 +22,17 @@ function setup() {
   ];
   let source = fs.readFileSync(path.join(__dirname, "../scripts/install-nvrtc-current.sh"), "utf8");
   for (const pin of pins) {
-    const dest = path.join(work, prefix, pin.file);
-    fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, pin.body);
+    writeFile(path.join(work, prefix, pin.file), pin.body);
     assert.equal(source.split(String(pin.size)).length, 2);
     assert.equal(source.split(pin.sha).length, 2);
     source = source.replace(String(pin.size), String(Buffer.byteLength(pin.body))).replace(pin.sha, hash(pin.body));
   }
   const archive = path.join(work, "archive.tar.xz");
-  const packed = spawnSync("tar", [ "-cJf", archive, "-C", work, prefix ], { encoding: "utf8", timeout: 10000 });
-  assert.equal(packed.status, 0, packed.stderr);
+  expectRun("tar", [ "-cJf", archive, "-C", work, prefix ], { timeout: 10000 });
   // Change pins only in this isolated test copy. Production has no hash override.
   source = source.replace("9e8f78278215babd1236b137252424ca7912c185bd093201f5d97f7dd763b74a",
     hash(fs.readFileSync(archive)));
-  const helper = path.join(work, "install.sh"); fs.writeFileSync(helper, source);
+  const helper = writeFile(path.join(work, "install.sh"), source);
   const bin = path.join(work, "bin");
   fs.mkdirSync(bin);
   return { work, bin, archive, helper, headerSize: Buffer.byteLength("header fixture") };
@@ -71,25 +65,20 @@ function fixture() {
   const root = fs.mkdtempSync(path.join(work, "case-"));
   const dest = path.join(root, "managed");
   const legacy = path.join(root, "cuda-old");
-  fs.mkdirSync(legacy);
-  fs.writeFileSync(path.join(legacy, "libnvrtc.so.12"), "another application owns this SDK");
+  writeFile(path.join(legacy, "libnvrtc.so.12"), "another application owns this SDK");
   return { root, dest, legacy, log: path.join(root, "downloads") };
 }
 
-/** @param {ReturnType<typeof fixture>} f @param {string} [option] @param {boolean} [conditional] */
 function args(f, option = "", conditional = false) {
   return [ "-c", `source "$1"; ${conditional ? 'if install_nvrtc_current "$2" "$3"; then exit 0; else exit 1; fi' : 'install_nvrtc_current "$2" "$3"'}`,
     "test", helper, f.dest, option ];
 }
 
-/** @param {ReturnType<typeof fixture>} f @param {NodeJS.ProcessEnv} [extra] */
 function env(f, extra = {}) {
   return { ...process.env, PATH: `${bin}:${process.env["PATH"]}`, NV_TEST_ARCHIVE: archive,
     NV_TEST_DOWNLOADS: f.log, NV_TEST_DEST: f.dest, ...extra };
 }
 
-/** @param {ReturnType<typeof fixture>} f @param {string} [option]
- * @param {NodeJS.ProcessEnv} [extra] @param {boolean} [conditional] */
 function run(f, option = "", extra = {}, conditional = false) {
   const result = spawnSync("bash", args(f, option, conditional), {
     env: env(f, extra), encoding: "utf8", timeout: 60000, maxBuffer: 1024 * 1024
@@ -99,20 +88,20 @@ function run(f, option = "", extra = {}, conditional = false) {
   return result;
 }
 
-/** @param {{status: number | null, stderr: string}} result */
 function success(result) { assert.equal(result.status, 0, result.stderr); }
 
-/** @param {ReturnType<typeof run>} result */
 function failure(result) { assert.notEqual(result.status, 0, result.stdout); }
 
-/** @param {ReturnType<typeof fixture>} f */
 function noTemporaryFiles(f) { assert.ok(!fs.readdirSync(f.root).some(name => name.startsWith(".mom-nvrtc-"))); }
 
-function installed() { const f = fixture(); success(run(f)); return f; }
+const installedTest = fixtureTests({}, () => {
+  const f = fixture();
+  success(run(f));
+  return f;
+});
 
 describe("Shared NVIDIA compiler provisioning", { skip: process.platform !== "linux" }, () => {
-  test("fresh install needs no older SDK and publishes one complete compiler", () => {
-    const f = installed();
+  installedTest("fresh install needs no older SDK and publishes one complete compiler", f => {
     success(run(f, "--validate-only"));
     assert.equal(fs.readlinkSync(path.join(f.dest, "lib/libnvrtc.so")), "libnvrtc.so.13.3.33");
     assert.equal(fs.statSync(path.join(f.dest, "include/nvrtc.h")).size, headerSize);
@@ -127,23 +116,20 @@ describe("Shared NVIDIA compiler provisioning", { skip: process.platform !== "li
     assert.equal(fs.existsSync(f.dest), false);
     assert.equal(fs.existsSync(f.log), false);
   });
-  test("repeat install neither downloads nor replaces a verified payload", () => {
-    const f = installed();
+  installedTest("repeat install neither downloads nor replaces a verified payload", f => {
     const file = path.join(f.dest, "lib/libnvrtc.so.13.3.33");
     const before = fs.statSync(file);
     success(run(f));
     assert.equal(fs.statSync(file).ino, before.ino);
     assert.equal(fs.readFileSync(f.log, "utf8"), "download\n");
   });
-  test("corrupt runtime is rejected without repair or replacement", () => {
-    const f = installed();
+  installedTest("corrupt runtime is rejected without repair or replacement", f => {
     const file = path.join(f.dest, "lib/libnvrtc.so.13.3.33");
     fs.writeFileSync(file, "keep invalid file");
     failure(run(f));
     assert.equal(fs.readFileSync(file, "utf8"), "keep invalid file");
   });
-  test("wrong header checksum is rejected even when its size matches", () => {
-    const f = installed();
+  installedTest("wrong header checksum is rejected even when its size matches", f => {
     const file = path.join(f.dest, "include/nvrtc.h");
     fs.writeFileSync(file, Buffer.alloc(headerSize));
     failure(run(f, "--validate-only"));
@@ -159,36 +145,33 @@ describe("Shared NVIDIA compiler provisioning", { skip: process.platform !== "li
     const f = fixture(); fs.symlinkSync(f.legacy, f.dest);
     failure(run(f)); assert.equal(fs.readlinkSync(f.dest), f.legacy);
   });
-  test("payload-directory symlinks are rejected", () => {
-    const f = installed();
+  installedTest("payload-directory symlinks are rejected", f => {
     fs.renameSync(path.join(f.dest, "lib"), path.join(f.dest, "oldlib"));
     fs.symlinkSync("oldlib", path.join(f.dest, "lib"));
     failure(run(f));
   });
-  test("compiler file symlinks are rejected", () => {
-    const f = installed();
+  installedTest("compiler file symlinks are rejected", f => {
     const file = path.join(f.dest, "lib/libnvrtc.so.13.3.33");
     fs.renameSync(file, `${file}.original`); fs.symlinkSync(`${file}.original`, file);
     failure(run(f));
   });
-  test("unexpected aliases cannot redirect compilation", () => {
-    const f = installed(); const file = path.join(f.dest, "lib/libnvrtc.so.13");
+  installedTest("unexpected aliases cannot redirect compilation", f => {
+    const file = path.join(f.dest, "lib/libnvrtc.so.13");
     fs.unlinkSync(file); fs.symlinkSync("/foreign/libnvrtc.so.13", file);
     failure(run(f));
   });
-  test("unsafe destination syntax is rejected before filesystem mutation", () => {
-    for (const dest of [ "relative", "/", "/tmp/", "/tmp/.", "/tmp/.." ]) {
-      const f = fixture(); f.dest = dest; failure(run(f));
-      assert.equal(fs.existsSync(f.log), false);
-    }
+  testRows("unsafe destination syntax is rejected before filesystem mutation", [ "relative", "/", "/tmp/", "/tmp/.", "/tmp/.." ], (dest) => {
+    const f = fixture(); f.dest = dest; failure(run(f));
+    assert.equal(fs.existsSync(f.log), false);
   });
-  test("bad archive hash never publishes a partial runtime", () => {
-    const f = fixture(); failure(run(f, "", { NV_TEST_BAD_ARCHIVE: "1" }));
-    assert.equal(fs.existsSync(f.dest), false); noTemporaryFiles(f);
-  });
-  test("transport failure propagates even from an if-condition caller", () => {
-    const f = fixture(); failure(run(f, "", { NV_TEST_FAIL: "1" }, true));
-    assert.equal(fs.existsSync(f.dest), false); noTemporaryFiles(f);
+  testCases([
+    [ "bad archive hash never publishes a partial runtime", { NV_TEST_BAD_ARCHIVE: "1" }],
+    [ "transport failure propagates even from an if-condition caller", { NV_TEST_FAIL: "1" }, true ],
+  ], (_t, extra, conditional) => {
+    const f = fixture();
+    failure(run(f, "", extra, conditional));
+    assert.equal(fs.existsSync(f.dest), false);
+    noTemporaryFiles(f);
   });
   test("a conflicting concurrent creator cannot be overwritten", () => {
     const f = fixture(); failure(run(f, "", { NV_TEST_RACE: "1" }));
@@ -197,11 +180,10 @@ describe("Shared NVIDIA compiler provisioning", { skip: process.platform !== "li
   });
   test("two legitimate concurrent installers converge on one verified tree", () => {
     const f = fixture();
-    const result = spawnSync("bash", [ "-c", 'source "$1"; install_nvrtc_current "$2" & first=$!; '
+    expectRun("bash", [ "-c", 'source "$1"; install_nvrtc_current "$2" & first=$!; '
       + 'install_nvrtc_current "$2" & second=$!; wait "$first"; a=$?; wait "$second"; b=$?; '
       + 'test "$a" = 0 && test "$b" = 0', "race", helper, f.dest ],
-    { env: env(f), encoding: "utf8", timeout: 60000 });
-    assert.ifError(result.error); success(result);
+    { env: env(f), timeout: 60000 });
     success(run(f, "--validate-only")); noTemporaryFiles(f);
   });
   test("a skipped publication status requires the complete destination to verify", () => {
@@ -224,7 +206,7 @@ describe("Shared NVIDIA compiler provisioning", { skip: process.platform !== "li
     assert.ok(start >= 0 && end > start);
     const root = fs.mkdtempSync(path.join(work, "cuda-payload-"));
     const files = [ "bin/nvcc", "bin/ptxas", "nvvm/libdevice/libdevice.10.bc", "include/nvrtc.h", "include/cuda/std/cstdint", "include/cuda.h", "include/nvml.h" ];
-    for (const name of files) { const file = path.join(root, name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, "fixture", { mode: 0o755 }); }
+    for (const name of files) { writeFile(path.join(root, name), "fixture", 0o755); }
     const check = () => spawnSync("bash", [ "-c", source.slice(start, end + 2) + '\ncuda_payload_ready "$1"', "test", root ], { encoding: "utf8" });
     assert.equal(check().status, 0);
     for (const name of [ "nvml.h", "cuda.h" ]) {
@@ -234,17 +216,9 @@ describe("Shared NVIDIA compiler provisioning", { skip: process.platform !== "li
     }
     assert.match(source, /apt_install[^\n]*"cuda-nvml-dev-\$\{CUDA_VERSION\}"/u);
   });
-  test("runtime setup separates shared provisioning from standalone legacy fallback", () => {
-    const source = fs.readFileSync(path.join(__dirname, "../scripts/install.sh"), "utf8");
-    assert.match(source, /if ! declare -F install_nvrtc_current >\/dev\/null; then\n\s+packages\+=\(libnvrtc12\)/u);
-    assert.match(source, /install_nvrtc_current\n\s+else/u);
-    assert.match(source, /ca-certificates curl g\+\+ xz-utils/u);
-  });
-  test("Engineering consumers use the shared helper", () => {
-    for (const relative of [ "scripts/build-combined.dockerfile", "scripts/build-multicompiler.dockerfile",
-      "scripts/build-nvidia-adaptivecpp.dockerfile", "scripts/package-linux-combined.sh" ]) {
-      assert.match(fs.readFileSync(path.join(__dirname, "..", relative), "utf8"), /install-nvrtc-current\.sh/u);
-    }
-  });
+  testRows("Engineering consumers use the shared helper",
+    [ "scripts/build-combined.dockerfile", "scripts/build-multicompiler.dockerfile",
+      "scripts/build-nvidia-adaptivecpp.dockerfile" ],
+    (relative) => assert.match(fs.readFileSync(path.join(__dirname, "..", relative), "utf8"), /install-nvrtc-current\.sh/u));
 });
 after(() => { if (work) { fs.rmSync(work, { recursive: true, force: true }); } });

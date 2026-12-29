@@ -11,13 +11,11 @@
 
 static bool verify_gfx11_carry() {
   static_assert(gfx11::PLANES == NativeProducts && gfx11::MOD == MOD);
-  constexpr int half = MOD / 2;
-  constexpr int max_abs[NativeProducts] = {64, 94, 127, 128, 126};
+  constexpr int half = MOD / 2, max_abs[NativeProducts] = {64, 94, 127, 128, 126};
   for (unsigned slot = 0; slot < gfx11::PLANES; ++slot) {
     const unsigned plane = gfx11::plane_of(slot);
     if (gfx11::WEIGHT[plane] != native_weight(plane)) return false;
-    const int magnitude = max_abs[plane];
-    const int bound = gfx11::K * magnitude * magnitude + (slot ? half : 0);
+    const int magnitude = max_abs[plane], bound = gfx11::K * magnitude * magnitude + (slot ? half : 0);
     for (int x = -bound; x <= bound; ++x) {
       const int expected = ((int64_t{x} * gfx11::CARRY[slot] + half) % MOD + MOD) % MOD - half;
       if (gfx11::fold_carry(x, gfx11::CARRY[slot], gfx11::CARRY_SCALE[slot]) != expected) {
@@ -31,7 +29,8 @@ static bool verify_gfx11_carry() {
 
 int main() {
   static_assert(NativeProducts == 5);
-  constexpr int lowest[NativeProducts] = {-64, -94, -127, -128, -126}, highest[NativeProducts] = {63, 94, 126, 127, 126};
+  constexpr int lowest[NativeProducts] = {-64, -94, -127, -128, -126},
+                highest[NativeProducts] = {63, 94, 126, 127, 126};
   int seen_low[NativeProducts] = {}, seen_high[NativeProducts] = {};
   // The second factors of the folds: a small value, the largest residues of both signs and the centring boundary.
   constexpr uint32_t partners[] = {1, 2, MOD / 2, MOD / 2 + 1, MOD - 1, 12345};
@@ -48,8 +47,7 @@ int main() {
         std::cerr << "gfx11 LDS plane " << p << " differs for " << value << "\n";
         return 1;
       }
-    for (unsigned p = 0; p < NativeProducts; ++p)
-      packed[p] = (packed[p] << 8) | static_cast<uint8_t>(planes[p]);
+    for (unsigned p = 0; p < NativeProducts; ++p) packed[p] = (packed[p] << 8) | static_cast<uint8_t>(planes[p]);
     if (static_cast<uint32_t>(gfx11::toom_plane(packed[0], packed[1], packed[2])) != packed[3] ||
         static_cast<uint32_t>(gfx11::toom_plane(packed[2], packed[1], packed[0])) != packed[4]) {
       std::cerr << "gfx11 packed evaluations differ for " << value << "\n";
@@ -63,8 +61,7 @@ int main() {
       seen_low[p] = planes[p] < seen_low[p] ? planes[p] : seen_low[p];
       seen_high[p] = planes[p] > seen_high[p] ? planes[p] : seen_high[p];
     }
-    const int64_t a = planes[0], c = planes[1], minus = planes[3];
-    const int64_t twice_b = planes[2] - minus, b = twice_b / 2;
+    const int64_t a = planes[0], c = planes[1], minus = planes[3], twice_b = planes[2] - minus, b = twice_b / 2;
     const int64_t decoded = ((a + 128 * b + 16384 * c) % MOD + MOD) % MOD;
     if (twice_b % 2 || planes[2] != a + b + c || planes[4] != a + 2 * b + 4 * c || decoded != value) {
       std::cerr << "planes of " << value << " do not decode\n";
@@ -72,7 +69,8 @@ int main() {
     }
     for (size_t i = 0; i < std::size(partners); ++i) {
       int64_t total = 0;
-      for (unsigned p = 0; p < NativeProducts; ++p) total += int64_t{planes[p]} * partner_planes[i][p] * native_weight(p);
+      for (unsigned p = 0; p < NativeProducts; ++p)
+        total += int64_t{planes[p]} * partner_planes[i][p] * native_weight(p);
       if (((total % MOD) + MOD) % MOD != static_cast<int64_t>(uint64_t{value} * partners[i] % MOD)) {
         std::cerr << "weighted planes of " << value << " x " << partners[i] << " do not fold\n";
         return 1;
@@ -86,5 +84,4 @@ int main() {
     }
   if (!verify_gfx11_carry()) return 1;
   std::cout << "Octopus Toom planes and gfx11 carry: " << MOD << " values exact\n";
-  return 0;
 }

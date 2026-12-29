@@ -1,29 +1,10 @@
-#include <algorithm>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
-#include <memory>
-#include <optional>
-#include <string>
-#include <stdexcept>
-
-#include "../../xmrig/3rdparty/libethash/ethash.h"
-#include "../../xmrig/3rdparty/libethash/data_sizes.h"
+#define MOM_TEST_CUSTOM_QUEUE
+#include "portable-device.h"
+#include "../../sycl/etchash/ethash.h"
 
 namespace sycl {
-
-namespace info::device {
-struct host_unified_memory {};
-} // namespace info::device
-
-inline unsigned host_unified_memory_queries = 0;
 inline bool fail_buffer_allocation = false;
 
-template <int> struct range {
-  size_t size;
-};
 template <typename T, int Dimensions> class buffer {
 public:
   explicit buffer(range<Dimensions>) {
@@ -33,7 +14,6 @@ public:
 enum class access_mode { write };
 enum class target { device };
 template <typename, int, access_mode, target> class accessor;
-struct event {};
 struct handler {
   template <typename... Args> void copy(Args&&...);
   template <typename... Args> void fill(Args&&...);
@@ -49,22 +29,6 @@ public:
   T* begin();
 };
 
-class device {
-public:
-  explicit device(const bool cpu, const bool integrated = false) : cpu_(cpu), integrated_(integrated) {}
-
-  bool is_cpu() const { return cpu_; }
-  bool is_gpu() const { return !cpu_; }
-  template <typename Info> bool get_info() const {
-    (void)sizeof(Info);
-    ++host_unified_memory_queries;
-    return integrated_;
-  }
-
-private:
-  bool cpu_, integrated_;
-};
-
 } // namespace sycl
 
 // The Node fixture extracts these definitions from the production entry/state files into this
@@ -77,45 +41,35 @@ namespace {
 using portable_fixture::FastModData;
 using namespace portable_fixture;
 
-void require(const bool condition, const char* const message) {
-  if (!condition) throw std::runtime_error(message);
-}
-
 void check_portable_result_growth() {
   PortableResultState state;
   state.ensure_portable_results(16);
   sycl::fail_buffer_allocation = true;
-  try {
-    state.ensure_portable_results(32);
-    throw std::runtime_error("expected allocation failure");
-  } catch (const std::bad_alloc&) {
-    require(state.portable_results.capacity() == 0, "failed growth retained capacity");
-  }
+  require(test::throws<std::bad_alloc>([&] { state.ensure_portable_results(32); }), "expected allocation failure");
+  require(state.portable_results.capacity() == 0, "failed growth retained capacity");
   sycl::fail_buffer_allocation = false;
   state.ensure_portable_results(8);
   require(state.portable_results.capacity() == 8, "smaller retry did not allocate results");
 }
 
-void set_portable_flag(const char* const value) {
-#if defined(_WIN32)
-  if (_putenv_s("MOM_SYCL_PORTABLE_TEST", value ? value : "") != 0)
-    throw std::runtime_error("unable to set fixture environment");
-#else
-  if (value) {
-    if (setenv("MOM_SYCL_PORTABLE_TEST", value, 1) != 0) throw std::runtime_error("unable to set fixture environment");
-  } else if (unsetenv("MOM_SYCL_PORTABLE_TEST") != 0) {
-    throw std::runtime_error("unable to clear fixture environment");
+// KawPow and Etchash both admit their bounded fixtures through this production predicate.
+void check_admission() {
+  const sycl::device cpu{true}, gpu{}, integrated{false, true};
+  const auto check = [](const sycl::device& device, bool test, bool benchmark, bool expected, unsigned queries) {
+    const auto before = sycl::host_unified_memory_queries;
+    TEST_REQUIRE(mom_compact_correctness_test(test, benchmark, device) == expected);
+    require(sycl::host_unified_memory_queries == before + queries, "unexpected unified memory query count");
+  };
+  for (const char* flag : std::array<const char*, 3>{nullptr, "0", "false"}) {
+    set_portable_flag(flag);
+    check(cpu, true, false, false, 0);
+    check(integrated, true, false, false, 0);
   }
-#endif
-}
-
-void check_admission(const char* const label, const bool is_test, const bool is_benchmark, const sycl::device& device,
-                     const bool expected) {
-  // KawPow and Etchash both admit their bounded fixtures through this production predicate.
-  const bool admitted = portable_fixture::mom_compact_correctness_test(is_test, is_benchmark, device);
-  if (admitted != expected) {
-    std::fprintf(stderr, "%s: admitted=%d expected=%d\n", label, admitted, expected);
-    throw std::runtime_error("portable test admission mismatch");
+  set_portable_flag("1");
+  for (const auto& device : {cpu, gpu, integrated}) {
+    check(device, true, false, device.cpu || device.integrated, !device.cpu);
+    check(device, false, false, false, 0);
+    check(device, true, true, false, 0);
   }
 }
 
@@ -133,102 +87,58 @@ void check_geometry() {
   constexpr uint64_t KAWPOW_DAG_LOADS_TOTAL = KAWPOW_PORTABLE_TEST_DAG_BYTES / KAWPOW_DAG_LOAD_BYTES;
   constexpr uint64_t KAWPOW_LAST_LOAD = (KAWPOW_DAG_ELEMENTS - 1) * KAWPOW_LANES + (KAWPOW_LANES - 1);
 
-  require(KAWPOW_PORTABLE_TEST_CACHE_BYTES >= KAWPOW_CACHE_WORDS * WORD_BYTES,
-          "ProgPoW fixture cache does not fill local cache");
+  TEST_REQUIRE(KAWPOW_PORTABLE_TEST_CACHE_BYTES >= KAWPOW_CACHE_WORDS * WORD_BYTES);
   require(KAWPOW_PORTABLE_TEST_CACHE_BYTES >= 16u * 1024u, "ProgPoW fixture cache is below 16 KiB");
-  require(KAWPOW_PORTABLE_TEST_DAG_BYTES % 256 == 0 && KAWPOW_DAG_ELEMENTS != 0,
-          "ProgPoW fixture DAG geometry is not aligned");
-  require(KAWPOW_LAST_LOAD < KAWPOW_DAG_LOADS_TOTAL,
-          "ProgPoW fixture DAG load modulus can address past the allocation");
+  TEST_REQUIRE(KAWPOW_PORTABLE_TEST_DAG_BYTES % 256 == 0 && KAWPOW_DAG_ELEMENTS != 0);
+  TEST_REQUIRE(KAWPOW_LAST_LOAD < KAWPOW_DAG_LOADS_TOTAL);
 
   constexpr uint64_t ETCHASH_PAGES = ETCHASH_PORTABLE_TEST_DAG_BYTES / ETHASH_MIX_BYTES;
   constexpr uint64_t ETCHASH_WORDS = ETCHASH_PORTABLE_TEST_DAG_BYTES / WORD_BYTES;
   require(ETCHASH_PORTABLE_TEST_CACHE_BYTES % ETHASH_HASH_BYTES == 0, "Etchash fixture cache is not node aligned");
-  require(ETCHASH_PORTABLE_TEST_DAG_BYTES % ETHASH_MIX_BYTES == 0 && ETCHASH_PAGES != 0,
-          "Etchash fixture DAG geometry is not page aligned");
-  require(ETCHASH_PAGES * (ETHASH_MIX_BYTES / WORD_BYTES) == ETCHASH_WORDS,
-          "Etchash fixture page modulus does not cover the allocation");
+  TEST_REQUIRE(ETCHASH_PORTABLE_TEST_DAG_BYTES % ETHASH_MIX_BYTES == 0 && ETCHASH_PAGES != 0);
+  TEST_REQUIRE(ETCHASH_PAGES * (ETHASH_MIX_BYTES / WORD_BYTES) == ETCHASH_WORDS);
 
   check_fast_mod(static_cast<uint32_t>(KAWPOW_DAG_ELEMENTS));
   check_fast_mod(static_cast<uint32_t>(ETCHASH_PAGES));
 }
 
-void check_cache_key() {
-  constexpr uint64_t compact_cache_words = KAWPOW_PORTABLE_TEST_CACHE_BYTES / sizeof(uint32_t);
-  constexpr uint64_t compact_dag_words = ETCHASH_PORTABLE_TEST_DAG_BYTES / sizeof(uint32_t);
-  const uint64_t full_cache_words = cache_sizes[0] / sizeof(uint32_t), full_dag_words = dag_sizes[0] / sizeof(uint32_t);
-  const void* const allocated = reinterpret_cast<const void*>(1);
-
-  require(portable_fixture::kawpow_cache_key_matches(0, 0, compact_cache_words, compact_cache_words, compact_dag_words,
-                                                     compact_dag_words, allocated, allocated),
-          "KawPow did not reuse unchanged dimensions");
-  require(!portable_fixture::kawpow_cache_key_matches(0, 0, compact_cache_words, full_cache_words, compact_dag_words,
-                                                      compact_dag_words, allocated, allocated),
-          "KawPow reused the DAG after only the light cache size changed");
-
-  require(portable_fixture::etchash_cache_key_matches(0, 0, 0, 0, compact_cache_words, compact_cache_words,
-                                                      compact_dag_words, compact_dag_words, allocated, allocated),
-          "Etchash compact key did not reuse an unchanged compact allocation");
-  require(!portable_fixture::etchash_cache_key_matches(0, 0, 0, 0, compact_cache_words, full_cache_words,
-                                                       compact_dag_words, full_dag_words, allocated, allocated),
-          "Etchash compact key reused the full consensus dimensions");
-  require(!portable_fixture::etchash_cache_key_matches(0, 0, 0, 0, full_cache_words, compact_cache_words,
-                                                       full_dag_words, compact_dag_words, allocated, allocated),
-          "Etchash full key reused the compact dimensions");
-  require(portable_fixture::etchash_cache_key_matches(0, 0, 0, 0, full_cache_words, full_cache_words, full_dag_words,
-                                                      full_dag_words, allocated, allocated),
-          "Etchash full key did not reuse an unchanged full allocation");
+template <typename State>
+void check_cache_key(uint64_t cache_bytes, uint64_t dag_bytes, uint32_t variant, uint32_t other_variant) {
+  struct Size {
+    uint64_t cache, dag;
+  };
+  constexpr uint32_t epoch = 200;
+  const Size compact{cache_bytes, dag_bytes};
+  const Size full{ethash_calculate_cachesize(epoch), ethash_calculate_datasize(epoch)};
+  require(compact.cache != full.cache && compact.dag != full.dag, "compact and full dimensions must differ");
+  for (const Size stored : {compact, full}) {
+    const Size other = stored.cache == compact.cache ? full : compact;
+    State state{epoch,         variant,    stored.cache / sizeof(uint32_t), stored.dag / sizeof(uint32_t),
+                &stored.cache, &stored.dag};
+    require(state.ready(epoch, variant, stored.cache, stored.dag), "unchanged DAG was not reused");
+    require(!state.ready(epoch + 1, variant, stored.cache, stored.dag), "reused a different epoch");
+    require(!state.ready(epoch, other_variant, stored.cache, stored.dag), "reused a different seed or parent count");
+    require(!state.ready(epoch, variant, other.cache, stored.dag), "reused a different light cache size");
+    require(!state.ready(epoch, variant, stored.cache, other.dag), "reused a different DAG size");
+    require(!state.ready(epoch, variant, other.cache, other.dag), "reused compact/full allocations interchangeably");
+    state.light_cache = nullptr;
+    require(!state.ready(epoch, variant, stored.cache, stored.dag), "reused a missing light cache");
+    state.light_cache = &stored.cache;
+    state.dag = nullptr;
+    require(!state.ready(epoch, variant, stored.cache, stored.dag), "reused a missing DAG");
+  }
 }
 
 } // namespace
 
 int main() {
-  try {
+  return run_checked_test("portable DAG fixture PASS", [&] {
     check_portable_result_growth();
-    const sycl::device cpu(true);
-    const sycl::device gpu(false);
-
-    set_portable_flag(nullptr);
-    check_admission("unset", true, false, cpu, false);
-    const sycl::device integrated_gpu(false, true);
-    const unsigned no_flag_queries = sycl::host_unified_memory_queries;
-    check_admission("integrated gpu without flag", true, false, integrated_gpu, false);
-    require(sycl::host_unified_memory_queries == no_flag_queries,
-            "unset fixture flag queried integrated-device properties");
-    set_portable_flag("0");
-    check_admission("zero", true, false, cpu, false);
-    check_admission("integrated gpu zero flag", true, false, integrated_gpu, false);
-    require(sycl::host_unified_memory_queries == no_flag_queries,
-            "zero fixture flag queried integrated-device properties");
-    set_portable_flag("false");
-    check_admission("false", true, false, cpu, false);
-    check_admission("integrated gpu false flag", true, false, integrated_gpu, false);
-    require(sycl::host_unified_memory_queries == no_flag_queries,
-            "false fixture flag queried integrated-device properties");
-    set_portable_flag("1");
-    check_admission("cpu test", true, false, cpu, true);
-    check_admission("mining", false, false, cpu, false);
-    check_admission("benchmark", true, true, cpu, false);
-    check_admission("gpu test", true, false, gpu, false);
-    check_admission("gpu mining", false, false, gpu, false);
-    check_admission("gpu benchmark", true, true, gpu, false);
-    const unsigned enabled_queries = sycl::host_unified_memory_queries;
-    check_admission("integrated gpu test", true, false, integrated_gpu, true);
-    require(sycl::host_unified_memory_queries == enabled_queries + 1,
-            "opted-in fixture did not query integrated-device eligibility");
-    const unsigned after_integrated_test = sycl::host_unified_memory_queries;
-    check_admission("integrated gpu mining", false, false, integrated_gpu, false);
-    check_admission("integrated gpu benchmark", true, true, integrated_gpu, false);
-    require(sycl::host_unified_memory_queries == after_integrated_test,
-            "mining or benchmark queried integrated-device fixture eligibility");
-
+    check_admission();
     check_geometry();
-    check_cache_key();
+    check_cache_key<EtchashState>(ETCHASH_PORTABLE_TEST_CACHE_BYTES, ETCHASH_PORTABLE_TEST_DAG_BYTES, 400, 401);
+    // KawPoW and ProgPowZ share epochs and sizes. Only the dataset parent count tells their DAGs apart.
+    check_cache_key<KawpowState>(KAWPOW_PORTABLE_TEST_CACHE_BYTES, KAWPOW_PORTABLE_TEST_DAG_BYTES, 512, 256);
     set_portable_flag(nullptr);
-    std::puts("portable DAG fixture PASS");
-    return 0;
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "portable DAG fixture FAIL: %s\n", error.what());
-    return 1;
-  }
+  }, "portable DAG fixture FAIL: ");
 }

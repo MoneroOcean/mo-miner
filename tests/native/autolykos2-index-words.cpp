@@ -1,22 +1,8 @@
 // The split search's register-only index hash must equal the byte-wise reference for every
-// message, nonce and table row. Compiles the two device routines for the host.
-#include <cassert>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <vector>
+// message, nonce and table row, and its truncated-table checks must match the reference indices.
+// Compiles the device routines for the host.
 
-// Host stand-ins for the worker definitions the two includes rely on.
-constexpr bool mom_sycl_portable_opencl = false;
-constexpr unsigned HASH_LEN = 32;
-__extension__ typedef unsigned __int128 mom_u128;
-inline uint64_t mom_mul_hi_u64(const uint64_t a, const uint64_t b) {
-  return static_cast<uint64_t>((static_cast<mom_u128>(a) * b) >> 64);
-}
-
-#include "../../sycl/blake2b.h"
-#include "blake2b.inc"
-#include "prehash.inc"
+#include "autolykos2-host.h"
 
 int main() {
   uint64_t seed = 0x9E3779B97F4A7C15ULL;
@@ -41,14 +27,31 @@ int main() {
       uint64_t message_words[4];
       std::memcpy(message_words, message, sizeof(message_words));
       uint32_t words[8];
-      autolykos_index_words_dev(message_words, nonce, table.data(), n_len, divisor, words);
+      if (!autolykos_index_words_dev(message_words, nonce, table.data(), n_len, n_len, divisor, words)) return 1;
       for (unsigned i = 0; i < 8; ++i) {
-        if (words[i] != load32_be_dev(reference + i * 4)) {
-          std::fprintf(stderr, "n_len=%u round=%u word %u differs\n", n_len, round, i);
-          return 1;
-        }
+        if (words[i] != load32_be_dev(reference + i * 4))
+          return test::failure("n_len=%u round=%u word %u differs\n", n_len, round, i);
       }
+      // A truncated table of `rows` rows: the first row decides the index words' flag, all 32 others the hold check.
+      const uint32_t rows = n_len - n_len / 16U;
+      uint8_t h1_input[40], h1[32];
+      std::memcpy(h1_input, message, 32);
+      for (unsigned i = 0; i < 8; ++i) h1_input[32 + i] = static_cast<uint8_t>(nonce >> ((7U - i) * 8U));
+      blake2b256_oneblock_dev(h1_input, sizeof(h1_input), h1);
+      const bool first_held = mod_u64(load64_be_dev(h1 + 24), n_len, divisor) < rows;
+      uint32_t truncated[8];
+      const bool flag = autolykos_index_words_dev(message_words, nonce, table.data(), rows, n_len, divisor, truncated);
+      if (flag != first_held || (first_held && std::memcmp(truncated, words, sizeof(words)) != 0))
+        return test::failure("n_len=%u round=%u first-row flag differs\n", n_len, round);
+      bool held = true;
+      for (unsigned k = 0; k < K_LEN; ++k) {
+        const uint32_t idx = (static_cast<uint32_t>(reference[k & 31U]) << 24) |
+                             (static_cast<uint32_t>(reference[(k + 1) & 31U]) << 16) |
+                             (static_cast<uint32_t>(reference[(k + 2) & 31U]) << 8) | reference[(k + 3) & 31U];
+        held &= idx % n_len < rows;
+      }
+      if (autolykos_rows_held_dev(words, rows, n_len, modM(n_len)) != held)
+        return test::failure("n_len=%u round=%u row hold check differs\n", n_len, round);
     }
   }
-  return 0;
 }

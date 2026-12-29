@@ -1,9 +1,5 @@
 // Compile both production lane representations against an independent legacy Keccak implementation.
-#include <array>
-#include <cassert>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
+#include "test-common.h"
 
 #include "../../xmrig/base/crypto/keccak.h"
 

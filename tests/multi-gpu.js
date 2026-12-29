@@ -6,7 +6,6 @@ const compilerPolicy = require("../compiler-policy");
 const { getGpuDevices, runMinerTest } = require("./common/miner-command");
 const { TEST_TIMEOUT_MS, cloneForDiscreteGpu, fastVectorFor, requestedVendors } = require("./common/gpu-test-modes");
 
-/** @param {HashVectorDefinition} testCase @param {string[]} devices @returns {HashVectorDefinition} */
 function replaceDeviceList(testCase, devices) {
   const original = testCase.job.dev;
   if (typeof original !== "string") { throw new Error("cn/gpu vector has no device"); }
@@ -16,7 +15,6 @@ function replaceDeviceList(testCase, devices) {
   return testCase;
 }
 
-/** @param {string} vendor @param {string[]} devices */
 async function runCombined(vendor, devices) {
   const definition = fastVectorFor("cn/gpu");
   const first = devices[0];

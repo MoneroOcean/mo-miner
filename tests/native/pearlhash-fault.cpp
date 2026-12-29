@@ -1,17 +1,10 @@
 #include <chrono>
-#include <array>
-#include <cstdio>
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
-#include <optional>
-#include <stdexcept>
-#include <string>
 #include <thread>
-#include <vector>
+#define MOM_TEST_CUSTOM_SYCL
+#include "fault-harness.h"
 #include "mom_env_flag.inc" // the production on/off switch parser (sycl/lib-internal.h)
 #include "claim.h"
+#include "fault-pearlhash-claim.h"
 using mom_pearlhash::kSquareAxis;
 using mom_pearlhash::pearlhash_search_target_le;
 using mom_pearlhash::ProofAxis;
@@ -46,53 +39,23 @@ struct Counters {
 } counts;
 
 static Stage failure_stage;
-static bool string_error;
-static bool cleanup_error;
+static bool string_error, cleanup_error;
 static const void* thrown_address;
 static constexpr uint32_t original_seed = 19;
 static uint32_t expected_attempt_seed = original_seed;
 
-static void require(bool condition, const char* message) {
-  if (!condition) throw std::logic_error(message);
-}
-
 static void inject(Stage stage) {
   if (failure_stage != stage) return;
-  if (string_error) {
-    try {
-      throw std::string("submitted fault");
-    } catch (const std::string& error) {
-      if (!thrown_address) thrown_address = &error;
-      throw;
-    }
-  }
-  try {
-    throw std::runtime_error("submitted fault");
-  } catch (const std::exception& error) {
-    if (!thrown_address) thrown_address = &error;
-    throw;
-  }
+  throw_fault_kind(string_error ? 1 : 0, "submitted fault", &thrown_address);
 }
 
 namespace sycl {
-enum class backend { ext_oneapi_cuda, hip };
-namespace info {
-namespace device {
-struct vendor_id {};
-} // namespace device
-namespace event {
-struct command_execution_status {};
-} // namespace event
-enum class event_command_status { submitted, running, complete };
-} // namespace info
 struct queue;
 enum class event_kind { generic, roots, a_noise, b_noise, a_preparation, b_preparation };
 struct event {
-  bool first;
-  event_kind kind;
-  const queue* owner;
-  event(bool first_value = false, event_kind kind_value = event_kind::generic, const queue* owner_value = nullptr)
-      : first(first_value), kind(kind_value), owner(owner_value) {}
+  bool first = false;
+  event_kind kind = event_kind::generic;
+  const queue* owner = nullptr;
   template <typename T> info::event_command_status get_info() {
     inject(first ? Stage::query_a : Stage::query_b);
     return info::event_command_status::complete;
@@ -112,14 +75,9 @@ struct device {
   bool is_gpu() const { return gpu; }
   template <typename T> unsigned get_info() const { return 0; }
 };
-struct PendingCopy {
-  void* destination;
-  const void* source;
-  size_t size;
-};
 struct queue {
   device selected;
-  std::vector<PendingCopy> pending;
+  PendingCopyQueue pending;
   void* key_address = nullptr;
   void* target_address = nullptr;
   const void* root_a_address = nullptr;
@@ -131,15 +89,11 @@ struct queue {
            : destination == target_address ? Stage::target_copy
            : source == root_a_address      ? Stage::readback_a
                                            : Stage::readback_b);
-    pending.push_back({destination, source, size});
+    pending.enqueue(destination, source, size);
   }
   void wait_and_throw() {
     ++counts.queue_wait;
-    for (const auto& copy : pending) {
-      std::memcpy(copy.destination, copy.source, copy.size);
-      ++counts.retired_copies;
-    }
-    pending.clear();
+    counts.retired_copies += static_cast<int>(pending.drain());
     if (cleanup_error && thrown_address) throw std::logic_error("cleanup fault");
     inject(Stage::queue);
   }
@@ -189,12 +143,6 @@ struct Buffers {
   int8_t* Ap = nullptr;
 };
 using CV = std::array<uint8_t, 32>;
-struct PearlHashClaim {
-  int row, col;
-  uint8_t jackpot[32];
-  uint32_t adjustment_factor;
-  std::string proof;
-};
 // Starts with a published claim so every path must visibly invalidate or replace it.
 struct Proof {
   uint32_t seed, b_seed;
@@ -207,12 +155,8 @@ struct Proof {
   PearlHashClaim claims[kPearlhashWinners];
 } g_pf;
 
-struct PearlHashHipSearch {
-  bool packed_k16 = false;
-  bool ensure(sycl::queue& q, const Buffers&, int, int, int, int) {
-    return q.get_device().selected == sycl::backend::hip && failure_stage != Stage::unavailable;
-  }
-  void launch(const Buffers&, uint32_t seed, int, int, int, int, bool) {
+struct NativeSearch {
+  void record_launch(uint32_t seed) {
     require(seed == expected_attempt_seed, "launch changed the attempt seed");
     ++counts.launch;
     inject(Stage::launch);
@@ -224,19 +168,16 @@ struct PearlHashHipSearch {
   void fail(const std::string&) { ++counts.fail; }
   void release() {}
 };
-struct PearlHashCudaSearch {
+struct PearlHashHipSearch : NativeSearch {
+  bool packed_k16 = false;
+  bool ensure(sycl::queue& q, const Buffers&, int, int, int, int) {
+    return q.get_device().selected == sycl::backend::hip && failure_stage != Stage::unavailable;
+  }
+  void launch(const Buffers&, uint32_t seed, int, int, int, int, bool) { record_launch(seed); }
+};
+struct PearlHashCudaSearch : NativeSearch {
   bool ensure(sycl::queue&, const Buffers&, int, int, int, int) { return failure_stage != Stage::unavailable; }
-  void launch(const Buffers&, uint32_t seed, int, int, int, bool) {
-    require(seed == expected_attempt_seed, "launch changed the attempt seed");
-    ++counts.launch;
-    inject(Stage::launch);
-  }
-  void wait(double) {
-    ++counts.wait;
-    inject(Stage::wait);
-  }
-  void fail(const std::string&) { ++counts.fail; }
-  void release() {}
+  void launch(const Buffers&, uint32_t seed, int, int, int, bool) { record_launch(seed); }
 };
 struct PearlHashEventPair {
   sycl::event a{true}, b{false};
@@ -260,29 +201,29 @@ static PearlHashEventPair k_noise(sycl::queue& a, sycl::queue& b, const Buffers&
   inject(Stage::noise);
   return {sycl::event{true, sycl::event_kind::a_noise, &a}, sycl::event{false, sycl::event_kind::b_noise, &b}};
 }
-static void fixture_compute_ab(sycl::queue&, const Buffers&, uint32_t seed, int, int, int, int, bool) {
+static void check_preparation(uint32_t seed) {
   require(seed == expected_attempt_seed, "preparation changed the attempt seed");
   ++counts.preparation;
   inject(Stage::preparation);
 }
-template <bool Dpasw = false, bool PackedCuda = false, bool PackedVolta = false, bool VoltaHalf = false, bool PascalB = false>
-static sycl::event compute_ab(sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank,
-                              bool portable, bool keep_b = false) {
+template <bool Dpasw = false, bool PackedCuda = false, bool PackedVolta = false, bool VoltaHalf = false,
+          bool PascalB = false>
+static sycl::event compute_ab(sycl::queue&, const Buffers& b, uint32_t seed, int, int, int, int, bool portable,
+                              bool keep_b = false) {
   if (keep_b)
-    require(portable && !Dpasw && !PackedVolta && !VoltaHalf && b.fixed_b_reuse, "fixed B used an incompatible producer");
+    require(portable && !Dpasw && !PackedVolta && !VoltaHalf && b.fixed_b_reuse,
+            "fixed B used an incompatible producer");
   else ++counts.b_preparation;
-  fixture_compute_ab(q, b, seed, m, n, k, rank, portable);
+  check_preparation(seed);
   return {};
 }
 template <bool PackedK16>
-static PearlHashEventPair compute_ab_amd_wmma(sycl::queue& q, sycl::queue& prep, const Buffers& b, uint32_t seed, int m,
-                                              int n, int k, int rank, const sycl::event& a_noise,
-                                              const sycl::event& b_noise) {
-  require(&q != &prep && a_noise.kind == sycl::event_kind::a_noise && a_noise.owner == &q &&
-              b_noise.kind == sycl::event_kind::b_noise && b_noise.owner == &prep,
-          "HIP preparation lost split noise queue/event ownership");
+static PearlHashEventPair compute_ab_amd_wmma(sycl::queue& q, sycl::queue& prep, const Buffers&, uint32_t seed, int,
+                                              int, int, int, const sycl::event& a_noise, const sycl::event& b_noise) {
+  TEST_REQUIRE(&q != &prep && a_noise.kind == sycl::event_kind::a_noise && a_noise.owner == &q &&
+               b_noise.kind == sycl::event_kind::b_noise && b_noise.owner == &prep);
   ++counts.preparation_dependencies;
-  fixture_compute_ab(q, b, seed, m, n, k, rank, true);
+  check_preparation(seed);
   return {sycl::event{true, sycl::event_kind::a_preparation, &q},
           sycl::event{false, sycl::event_kind::b_preparation, &prep}};
 }
@@ -290,15 +231,14 @@ static void compute_ab_cpu(const Buffers&, uint32_t, int, int, int, int) {}
 static bool cuda_sycl_search_supports_shape(int, int) { return false; }
 static size_t checked_elements(int n, int k, const char*) { return static_cast<size_t>(n) * static_cast<size_t>(k); }
 static size_t checked_chunk_count(size_t bytes, const char*) { return bytes / 1024 + (bytes % 1024 != 0); }
-static void search(sycl::queue&, const Buffers&, uint32_t seed, int, int, int, int, bool, bool = false) {
+static void search_cpu(sycl::queue&, const Buffers&, uint32_t seed, int, int, int, int, bool) {
   require(seed == expected_attempt_seed, "fallback changed the attempt seed");
   ++counts.fallback;
 }
-static void search_cpu(sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank, bool debug) {
-  search(q, b, seed, m, n, k, rank, debug);
-}
-static void search_cuda(sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank, bool debug) {
-  search(q, b, seed, m, n, k, rank, debug);
+static constexpr auto search_cuda = search_cpu;
+static void search(sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank, bool debug,
+                   bool = false) {
+  search_cpu(q, b, seed, m, n, k, rank, debug);
 }
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 #include "tensor-supports.inc"
@@ -312,10 +252,7 @@ static void search_tensor(sycl::queue&, const Buffers&, uint32_t seed, int, int,
   ++counts.tensor_search;
 }
 constexpr int pearlhash_portable_er = 4, pearlhash_portable_ec = 4;
-template <int, int, bool>
-static void search_t(sycl::queue& q, const Buffers& b, uint32_t seed, int m, int n, int k, int rank, bool debug) {
-  search(q, b, seed, m, n, k, rank, debug);
-}
+template <int, int, bool> static constexpr auto search_t = search_cpu;
 #endif
 
 #include "dispatch.inc"
@@ -328,11 +265,7 @@ static Buffers alloc_buffers(sycl::queue&, int, int, int, int, bool, bool) {
   b.Ap = &allocated;
   return b;
 }
-template <typename Fn> static void sycl_cleanup_noexcept(const char*, Fn&& fn) noexcept {
-  try {
-    fn();
-  } catch (...) {}
-}
+using test::sycl_cleanup_noexcept;
 
 struct State {
   PearlHashHipSearch hip;
@@ -348,7 +281,9 @@ struct State {
   Buffers b{};
   int m = 0, n = 0, k = 0, rank = 0;
   bool hip_jit_buffers = false, cuda_jit_buffers = false;
-  struct { void reset() {} } compact_roots{};
+  struct {
+    void reset() {}
+  } compact_roots{};
   std::array<uint8_t, 32> compact_a{}, compact_b{};
 #include "state-release.inc"
 #include "state-ensure.inc"
@@ -365,6 +300,7 @@ static void prepare_roots_cpu(const Buffers& b, uint32_t, int, int, int, const u
   std::memset(b.cA, 3, 32);
   std::memset(b.cB, 4, 32);
 }
+constexpr bool sycl_pair = false; // This fixture injects faults into legacy native paths only.
 static int run_copies(sycl::queue& q, State& st, Buffers& b, uint64_t* pseed, bool is_test) {
 #include "invalidate.inc"
 #include "state-invalidation.inc"
@@ -384,6 +320,12 @@ static int run_copies(sycl::queue& q, State& st, Buffers& b, uint64_t* pseed, bo
 #include "commit.inc"
 }
 
+template <typename Fn> static void observe(bool fault, Fn&& run) {
+  auto result = catch_search_fault(string_error, thrown_address, run);
+  require(result.caught == fault, "submitted fault was swallowed or a successful path failed");
+  require(!fault || result.same_exception, "cleanup changed exception identity or type");
+}
+
 static int check_copies(bool readback) {
   sycl::queue q{{sycl::backend::ext_oneapi_cuda, readback}, {}};
   State st{{}, {}, {q.get_device(), {}}};
@@ -401,32 +343,17 @@ static int check_copies(bool readback) {
   st.fixed_b_valid = true;
   st.fixed_b_seed = 0xfeed1234u;
   uint64_t seed = original_seed;
-  bool caught = false, same_exception = false;
   int completed = -1;
-  try {
-    completed = run_copies(q, st, b, &seed, readback);
-  } catch (const std::string& error) {
-    caught = true;
-    same_exception = string_error && &error == thrown_address;
-  } catch (const std::exception& error) {
-    caught = true;
-    same_exception = !string_error && &error == thrown_address;
-  }
   const bool fault = failure_stage != Stage::success;
-  require(caught == fault, "queued-copy fault was swallowed or healthy path failed");
+  observe(fault, [&] { completed = run_copies(q, st, b, &seed, readback); });
   require(q.pending.empty(), "queued copy outlived its stack owner");
   require(!st.fixed_b_valid, "entry invalidation retained a stale fixed-B snapshot");
   if (counts.retired_copies >= 2) {
-    for (unsigned i = 0; i < 32; ++i) {
-      require(key[i] == 7 && target[i] == (readback ? 255 : 31 - i),
-              "deferred upload changed the key or target byte order");
-    }
+    for (unsigned i = 0; i < 32; ++i) { TEST_REQUIRE(key[i] == 7 && target[i] == (readback ? 255 : 31 - i)); }
   }
   require(counts.fallback == 0 && counts.fail == 0, "queued-copy fault retried another search");
-  require(seed == original_seed && g_pf.count == 0 && g_pf.leaves_a.empty() && g_pf.leaves_b.empty(),
-          "queued-copy path committed a seed or proof");
+  TEST_REQUIRE(seed == original_seed && g_pf.count == 0 && g_pf.leaves_a.empty() && g_pf.leaves_b.empty());
   if (fault) {
-    require(same_exception, "queue drain replaced the original exception");
     require(completed == -1, "queued-copy fault reached the result commit");
     const bool uploaded = failure_stage == Stage::readback_a || failure_stage == Stage::readback_b;
     require(st.have_header == uploaded, "failed new-header upload was cached as ready");
@@ -444,8 +371,7 @@ static int check_copies(bool readback) {
     }
   } else {
     require(completed == 0 && st.have_header, "healthy upload behavior changed");
-    require(counts.derived_keys == 1 && counts.queue_wait == (readback ? 2 : 1),
-            "healthy path added a drain or lost its header");
+    TEST_REQUIRE(counts.derived_keys == 1 && counts.queue_wait == (readback ? 2 : 1));
     require(counts.retired_copies == (readback ? 4 : 2), "healthy deferred copies did not complete");
     counts = {};
     (void)run_copies(q, st, b, &seed, false);
@@ -478,261 +404,156 @@ static int run(bool dispatch, bool hip, sycl::queue& q, Buffers& b, uint64_t* ps
 #include "commit.inc"
 }
 
-struct PairObservation {
-  bool reuse; // B's producers are skipped
-  uint32_t producer_b_seed, committed_b_seed;
-  bool cache_valid;
-  uint32_t attempt_seed;
-};
-
-// This is deliberately assembled from the production state/header/seed/dispatch/commit blocks
-// by compiler-policy.js. It is a state-transition fixture, not an independent fixed-B model.
-static PairObservation run_pair_attempt(sycl::queue& q, State& st, Buffers& b, uint64_t* pseed, bool pair_dist8,
-                                        const uint8_t* input, bool is_test = false, int m = 2048,
-                                        const std::string& backend = "native", bool cuda_jit = false) {
-#include "invalidate.inc"
-#include "state-invalidation.inc"
-  constexpr int n = 2048, k = 8192, rank = 128;
-  constexpr bool hip_jit = false;
-  const bool native_requested = backend == "auto" || backend == "native";
-  st.ensure(m, n, k, rank, hip_jit, cuda_jit);
-  b.positive_inputs = true;
-  q.key_address = b.key;
-#include "pair-mode.inc"
-  const uint32_t attempt_seed = static_cast<uint32_t>(*pseed);
-  expected_attempt_seed = attempt_seed;
-  PearlHashSearchBackend search_backend;
-  try {
-#include "pair-header.inc"
-#include "fixed-b-seed.inc"
-    search_backend = attempt(q, b, attempt_seed, m, n, k, rank, backend, &st.hip,
-                             pair_dist8 || cuda_jit ? &st.cuda : nullptr, nullptr, is_test, true, tensor_search,
-                             pair_dist8, reuse_fixed_b && (pair_dist8 || retain_shared_b), nullptr, st.cuda_dot_only,
-                             tensor_fixed_b);
-#include "wait.inc"
-  }
-#include "pair-catch.inc"
-#include "commit-fixed-b.inc"
-  b.result->found = 0; // Exercise the actual no-winner commit path used by a completed attempt.
-  commit_fixed_b();
-  return {b.fixed_b_reuse, b.fixed_b_seed, st.fixed_b_seed, st.fixed_b_valid, attempt_seed};
-}
-
-static int check_pair_lifecycle() {
+// Keep the same state and buffers across attempts. The included production fragments
+// decide whether B can be reused and what gets committed after the wait.
+struct PairFixture {
   sycl::queue q{{sycl::backend::ext_oneapi_cuda, true}, {}};
   State st{{}, {}, {q.get_device(), {}}};
   Result result;
-  result.found = 0;
-  std::array<uint8_t, 32> key{}, target{};
-  Buffers b{&result, key.data(), target.data()};
-  uint8_t first_header[76] = {1}, changed_header[76] = {2};
-  failure_stage = Stage::success;
-  string_error = false;
-  cleanup_error = false;
-  thrown_address = nullptr;
-
-  uint64_t first_seed = original_seed;
-  const PairObservation first = run_pair_attempt(q, st, b, &first_seed, true, first_header);
-  require(!first.reuse && first.producer_b_seed == original_seed && first.cache_valid,
-          "first pair attempt did not commit its B seed");
-  require(first.committed_b_seed == original_seed && first.attempt_seed == original_seed,
-          "first pair commit changed the producer seed");
-
-  uint64_t second_seed = original_seed + 1;
-  const PairObservation second = run_pair_attempt(q, st, b, &second_seed, true, first_header);
-  require(second.reuse && second.producer_b_seed == original_seed && second.cache_valid,
-          "same-header pair attempt did not reuse the committed B seed");
-  require(second.attempt_seed != first.attempt_seed, "same-header pair lifecycle did not advance the A attempt seed");
-  require(second.committed_b_seed == original_seed, "pair cache hit replaced the committed B seed");
-
-  // A header changes the keyed B roots/noise and must force a fresh B miss. This catches reuse
-  // based only on the newly copied header rather than the header that was cached with fixed B.
-  uint64_t changed_seed = original_seed + 2;
-  const PairObservation changed = run_pair_attempt(q, st, b, &changed_seed, true, changed_header);
-  require(!changed.reuse && changed.producer_b_seed == changed_seed && changed.cache_valid,
-          "header change reused fixed B from the previous header");
-
-  // Switching away from the pair route invalidates the retained pair state; returning to pair
-  // mode must be a miss even when the header bytes are unchanged.
-  uint64_t ordinary_seed = original_seed + 3;
-  const PairObservation ordinary = run_pair_attempt(q, st, b, &ordinary_seed, false, changed_header);
-  require(!ordinary.reuse && !ordinary.cache_valid, "ordinary route retained pair fixed-B state");
-  uint64_t returned_seed = original_seed + 4;
-  const PairObservation returned = run_pair_attempt(q, st, b, &returned_seed, true, changed_header);
-  require(!returned.reuse && returned.producer_b_seed == returned_seed && returned.cache_valid,
-          "pair route after ordinary mode did not rebuild B");
-
-  // A producer fault is before the commit block and must leave the cache invalid. The production
-  // catch block is included above, so queued ownership is checked in the same fixture.
-  failure_stage = Stage::preparation;
-  uint64_t failed_seed = original_seed + 5;
-  bool caught = false;
-  try {
-    (void)run_pair_attempt(q, st, b, &failed_seed, true, changed_header);
-  } catch (const std::exception&) { caught = true; } catch (const std::string&) {
-    caught = true;
-  }
-  require(caught && !st.fixed_b_valid && q.pending.empty(), "pair producer fault published or retained fixed B");
-  failure_stage = Stage::success;
-  expected_attempt_seed = original_seed;
-  std::puts("PASS actual-source Pearl pair fixed-B lifecycle");
-  return 0;
-}
-
-// The Battlemage ESIMD route keeps B's seed the same way, through the same production blocks. With `retained` its
-// producers are skipped on a hit; with MOM_PEARLHASH_FIXED_B=0 in the environment (the comparison knob) the seed is
-// kept but B is prepared again. The JIT searches decline here, as they do on an Intel device.
-static int check_esimd_lifecycle(const bool retained) {
-  sycl::queue q{{sycl::backend::ext_oneapi_cuda, true}, {}};
-  State st{{}, {}, {q.get_device(), {}}};
-  Result result;
-  result.found = 0;
-  std::array<uint8_t, 32> key{}, target{};
-  Buffers b{&result, key.data(), target.data()};
-  uint8_t first_header[76] = {1}, changed_header[76] = {2};
-  failure_stage = Stage::unavailable;
-  string_error = false;
-  cleanup_error = false;
-  thrown_address = nullptr;
-  battlemage_device = true;
-
-  uint64_t first_seed = original_seed;
-  const PairObservation first = run_pair_attempt(q, st, b, &first_seed, false, first_header);
-  require(!first.reuse && first.producer_b_seed == original_seed && first.committed_b_seed == original_seed &&
-              first.cache_valid,
-          "first ESIMD attempt did not prepare and commit its own B");
-  uint64_t second_seed = original_seed + 1;
-  const PairObservation second = run_pair_attempt(q, st, b, &second_seed, false, first_header);
-  require(second.reuse == retained && second.producer_b_seed == original_seed && second.cache_valid &&
-              second.committed_b_seed == original_seed && second.attempt_seed == original_seed + 1,
-          "same-header ESIMD attempt did not keep the committed B seed");
-  require(counts.launch == 0 && counts.fallback == 2, "ESIMD lifecycle left the shared SYCL search");
-
-  // A new header changes the keyed roots and noise of B: it must be a miss with the new seed.
-  uint64_t changed_seed = original_seed + 2;
-  const PairObservation changed = run_pair_attempt(q, st, b, &changed_seed, false, changed_header);
-  require(!changed.reuse && changed.producer_b_seed == changed_seed && changed.cache_valid,
-          "header change reused fixed B from the previous header");
-
-  // A test attempt keeps nothing (its oracle rewrites B' in the portable layout), so the next attempt is a miss.
-  uint64_t test_seed = original_seed + 3;
-  const PairObservation tested = run_pair_attempt(q, st, b, &test_seed, false, changed_header, true);
-  require(!tested.reuse && tested.producer_b_seed == test_seed && !tested.cache_valid,
-          "ESIMD test attempt kept or committed a fixed B");
-  uint64_t after_test_seed = original_seed + 4;
-  const PairObservation after_test = run_pair_attempt(q, st, b, &after_test_seed, false, changed_header);
-  require(!after_test.reuse && after_test.producer_b_seed == after_test_seed && after_test.cache_valid,
-          "attempt after an ESIMD test reused B that the test oracle overwrote");
-
-  // Another Intel device keeps the single-seed contract, and coming back to Battlemage rebuilds B.
-  battlemage_device = false;
-  uint64_t ordinary_seed = original_seed + 5;
-  const PairObservation ordinary = run_pair_attempt(q, st, b, &ordinary_seed, false, changed_header);
-  require(!ordinary.reuse && ordinary.producer_b_seed == ordinary_seed && !ordinary.cache_valid,
-          "ordinary route kept ESIMD fixed-B state");
-  battlemage_device = true;
-  uint64_t returned_seed = original_seed + 6;
-  const PairObservation returned = run_pair_attempt(q, st, b, &returned_seed, false, changed_header);
-  require(!returned.reuse && returned.producer_b_seed == returned_seed && returned.cache_valid,
-          "ESIMD route after an ordinary attempt did not rebuild B");
-
-  // A producer fault comes before the commit and must leave no fixed B behind.
-  failure_stage = Stage::preparation;
-  uint64_t failed_seed = original_seed + 7;
-  bool caught = false;
-  try {
-    (void)run_pair_attempt(q, st, b, &failed_seed, false, changed_header);
-  } catch (const std::exception&) { caught = true; } catch (const std::string&) {
-    caught = true;
-  }
-  require(caught && !st.fixed_b_valid && q.pending.empty(), "ESIMD producer fault published or retained fixed B");
-  failure_stage = Stage::success;
-  battlemage_device = false;
-  expected_attempt_seed = original_seed;
-  std::puts(retained ? "PASS actual-source Pearl ESIMD fixed-B lifecycle"
-                     : "PASS actual-source Pearl ESIMD fixed-B seed kept, B prepared again");
-  return 0;
-}
-
-#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-static int check_pascal_lifecycle(const bool retained) {
-  sycl::queue q{{sycl::backend::ext_oneapi_cuda, true}, {}};
-  State st{{}, {}, {q.get_device(), {}}};
-  st.cuda_matrix = true;
-  st.cuda_sm = 61;
-  Result result;
-  std::array<uint8_t, 32> key{};
+  CV key{}, target{};
   Buffers b{&result, key.data()};
   const uint8_t first_header[76] = {1}, changed_header[76] = {2};
   uint64_t seed = original_seed;
 
-  const auto try_attempt = [&](const uint8_t* header, uint32_t b_seed, bool kept, bool cache_valid,
-                               bool shared_search = true, bool is_test = false, int m = 2048,
-                               const std::string& backend = "sycl-native") {
-    counts = {};
-    const PairObservation observation = run_pair_attempt(q, st, b, &seed, false, header, is_test, m, backend);
-    require(observation.reuse == kept && observation.producer_b_seed == b_seed && observation.cache_valid == cache_valid,
-            "Pascal attempt selected the wrong B seed or cache state");
-    require(!cache_valid || observation.committed_b_seed == b_seed, "Pascal cache committed a different B seed");
-    require(counts.roots == 1 && counts.noise == 1 && counts.preparation == 1 &&
-                counts.b_roots == !kept && counts.b_noise == !kept && counts.b_preparation == !kept,
-            "Pascal route did not prepare A and preserve B in the expected stages");
-    require(counts.tensor_search == shared_search && counts.fallback == !shared_search && counts.launch == 0,
-            "Pascal cache changed the search route");
+  void check(bool pair_dist8, const uint8_t* input, uint32_t b_seed, bool kept, bool valid, const char* message,
+             bool is_test = false, int m = 2048, const std::string& backend = "native") {
+    uint64_t* pseed = &seed;
+    const auto start = seed;
+#include "invalidate.inc"
+#include "state-invalidation.inc"
+    constexpr bool cuda_jit = false;
+    constexpr int n = 2048, k = 8192, rank = 128;
+    constexpr bool hip_jit = false;
+    const bool native_requested = backend == "auto" || backend == "native";
+    st.ensure(m, n, k, rank, hip_jit, cuda_jit);
+    b.positive_inputs = true;
+    q.key_address = b.key;
+#include "pair-mode.inc"
+    const uint32_t attempt_seed = static_cast<uint32_t>(*pseed);
+    expected_attempt_seed = attempt_seed;
+    PearlHashSearchBackend search_backend;
+    try {
+#include "pair-header.inc"
+#include "fixed-b-seed.inc"
+      search_backend =
+          attempt(q, b, attempt_seed, m, n, k, rank, backend, &st.hip, pair_dist8 || cuda_jit ? &st.cuda : nullptr,
+                  nullptr, is_test, true, tensor_search, pair_dist8, reuse_fixed_b && (pair_dist8 || retain_shared_b),
+                  nullptr, st.cuda_dot_only, tensor_fixed_b);
+#include "wait.inc"
+    }
+#include "pair-catch.inc"
+#include "commit-fixed-b.inc"
+    b.result->found = 0; // Exercise the actual no-winner commit path used by a completed attempt.
+    commit_fixed_b();
+    require(attempt_seed == start, "wrong A attempt seed");
+    require(b.fixed_b_reuse == kept && b.fixed_b_seed == b_seed && st.fixed_b_valid == valid, message);
+    require(!valid || st.fixed_b_seed == b_seed, "cache committed a different B seed");
     ++seed;
-  };
+  }
 
-  try_attempt(first_header, original_seed, false, true);
-  require(counts.allocations == 1 && counts.derived_keys == 1 && key[0] == 7,
-          "the first Pascal shape did not allocate and upload its key");
-  try_attempt(first_header, original_seed, retained, true, true, false, 2048, "auto");
-  require(counts.allocations == 0 && counts.derived_keys == 0, "a same-shape Pascal hit reallocated or uploaded its key");
-  try_attempt(changed_header, seed, false, true);
-  require(counts.allocations == 0 && counts.derived_keys == 1, "a new Pascal header did not upload its key");
-  try_attempt(changed_header, static_cast<uint32_t>(seed - 1), retained, true, true, false, 2048, "native");
-  try_attempt(changed_header, seed, false, true, true, false, 2176);
-  require(counts.allocations == 1 && counts.derived_keys == 1, "changing between admitted Pascal shapes reused state");
-  try_attempt(changed_header, static_cast<uint32_t>(seed - 1), retained, true, true, false, 2176);
-  try_attempt(changed_header, seed, false, false, true, true);
-  try_attempt(changed_header, seed, false, true);
-  // 2112 still admits the shared search, but uses the smaller work-group and may not keep B.
-  try_attempt(changed_header, seed, false, false, true, false, 2112);
-  try_attempt(changed_header, seed, false, true);
-  try_attempt(changed_header, seed, false, false, false, false, 2048, "sycl");
-  try_attempt(changed_header, seed, false, true);
-  st.cuda_sm = 75;
-  try_attempt(changed_header, seed, false, false);
-  st.cuda_sm = 61;
-  st.cuda_matrix = false;
-  try_attempt(changed_header, seed, false, false, false);
-  st.cuda_matrix = true;
-  try_attempt(changed_header, seed, false, true);
-
-  for (const Stage stage : {Stage::preparation, Stage::queue}) {
-    counts = {};
+  void check_fault(Stage stage, bool pair_dist8, const char* backend) {
     failure_stage = stage;
     thrown_address = nullptr;
-    bool caught = false;
-    try {
-      (void)run_pair_attempt(q, st, b, &seed, false, changed_header, false, 2048, "sycl-native");
-    } catch (const std::exception& error) { caught = &error == thrown_address; }
-    require(caught && !st.fixed_b_valid && q.pending.empty() && g_pf.count == 0,
-            "Pascal fault replaced the exception, left B valid, or published a claim");
-    require(counts.b_roots == !retained && counts.b_noise == !retained && counts.queue_wait == (stage == Stage::queue ? 3 : 2),
-            "Pascal fault was not reached on the retained-seed path or failed to drain the queues");
+    observe(true, [&] {
+      check(pair_dist8, changed_header, seed, false, false, "producer fault did not fire", false, 2048, backend);
+    });
+    TEST_REQUIRE(!st.fixed_b_valid && q.pending.empty() && g_pf.count == 0);
     failure_stage = Stage::success;
-    try_attempt(changed_header, seed, false, true);
   }
-  std::puts(retained ? "PASS actual-source Pearl Pascal fixed-B lifecycle"
-                     : "PASS actual-source Pearl Pascal fixed-B seed kept, B prepared again");
-  return 0;
-}
+
+  int check_fixed_b_lifecycle(bool pair_dist8, bool retained) {
+    result.found = 0;
+    b.target = target.data();
+    battlemage_device = !pair_dist8;
+    failure_stage = pair_dist8 ? Stage::success : Stage::unavailable;
+    string_error = cleanup_error = false;
+    thrown_address = nullptr;
+
+    check(pair_dist8, first_header, original_seed, false, true, "first attempt did not prepare and commit its B");
+    check(pair_dist8, first_header, original_seed, pair_dist8 || retained, true, "same-header B seed or reuse changed");
+    if (!pair_dist8) require(counts.launch == 0 && counts.fallback == 2, "ESIMD lifecycle left the shared SYCL search");
+
+    check(pair_dist8, changed_header, seed, false, true, "header change reused fixed B from the previous header");
+    if (!pair_dist8) {
+      // The test oracle rewrites B' in the portable layout, so the following attempt must miss.
+      check(false, changed_header, seed, false, false, "ESIMD test attempt kept or committed a fixed B", true);
+      check(false, changed_header, seed, false, true, "attempt reused B that the test oracle overwrote");
+    }
+
+    // Switching routes with the same header must rebuild B in both directions.
+    battlemage_device = false;
+    check(false, changed_header, seed, false, false, "ordinary route kept fixed-B state");
+    battlemage_device = !pair_dist8;
+    check(pair_dist8, changed_header, seed, false, true, "route after ordinary mode did not rebuild B");
+    check_fault(Stage::preparation, pair_dist8, "native");
+    battlemage_device = false;
+    expected_attempt_seed = original_seed;
+    if (pair_dist8) std::puts("PASS actual-source Pearl pair fixed-B lifecycle");
+    else
+      std::puts(retained ? "PASS actual-source Pearl ESIMD fixed-B lifecycle"
+                         : "PASS actual-source Pearl ESIMD fixed-B seed kept, B prepared again");
+    return 0;
+  }
+
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  int check_pascal_lifecycle(bool retained) {
+    st.cuda_matrix = true;
+    st.cuda_sm = 61;
+    const auto try_attempt = [&](const uint8_t* header, uint32_t b_seed, bool kept, bool cache_valid,
+                                 bool shared_search = true, bool is_test = false, int m = 2048,
+                                 const std::string& backend = "sycl-native") {
+      counts = {};
+      check(false, header, b_seed, kept, cache_valid, "Pascal B seed or cache state changed", is_test, m, backend);
+      require(counts.roots == 1 && counts.noise == 1 && counts.preparation == 1 && counts.b_roots == !kept &&
+                  counts.b_noise == !kept && counts.b_preparation == !kept,
+              "Pascal route did not prepare A and preserve B in the expected stages");
+      require(counts.tensor_search == shared_search && counts.fallback == !shared_search && counts.launch == 0,
+              "Pascal cache changed the search route");
+    };
+
+    try_attempt(first_header, original_seed, false, true);
+    TEST_REQUIRE(counts.allocations == 1 && counts.derived_keys == 1 && key[0] == 7);
+    try_attempt(first_header, original_seed, retained, true, true, false, 2048, "auto");
+    TEST_REQUIRE(counts.allocations == 0 && counts.derived_keys == 0);
+    try_attempt(changed_header, seed, false, true);
+    require(counts.allocations == 0 && counts.derived_keys == 1, "a new Pascal header did not upload its key");
+    try_attempt(changed_header, static_cast<uint32_t>(seed - 1), retained, true, true, false, 2048, "native");
+    try_attempt(changed_header, seed, false, true, true, false, 2176);
+    TEST_REQUIRE(counts.allocations == 1 && counts.derived_keys == 1);
+    try_attempt(changed_header, static_cast<uint32_t>(seed - 1), retained, true, true, false, 2176);
+    try_attempt(changed_header, seed, false, false, true, true);
+    try_attempt(changed_header, seed, false, true);
+    // 2112 still admits the shared search, but uses the smaller work-group and may not keep B.
+    try_attempt(changed_header, seed, false, false, true, false, 2112);
+    try_attempt(changed_header, seed, false, true);
+    try_attempt(changed_header, seed, false, false, false, false, 2048, "sycl");
+    try_attempt(changed_header, seed, false, true);
+    st.cuda_sm = 75;
+    try_attempt(changed_header, seed, false, false);
+    st.cuda_sm = 61;
+    st.cuda_matrix = false;
+    try_attempt(changed_header, seed, false, false, false);
+    st.cuda_matrix = true;
+    try_attempt(changed_header, seed, false, true);
+
+    for (const Stage stage : {Stage::preparation, Stage::queue}) {
+      counts = {};
+      check_fault(stage, false, "sycl-native");
+      TEST_REQUIRE(counts.b_roots == !retained && counts.b_noise == !retained &&
+                   counts.queue_wait == (stage == Stage::queue ? 3 : 2));
+      try_attempt(changed_header, seed, false, true);
+    }
+    std::puts(retained ? "PASS actual-source Pearl Pascal fixed-B lifecycle"
+                       : "PASS actual-source Pearl Pascal fixed-B seed kept, B prepared again");
+    return 0;
+  }
 #endif
+};
 
 // Exercise the real native winner-capture block with deferred copies, including failed readbacks.
-static int check_native_capture(bool hip) {
-  sycl::queue q{{hip ? sycl::backend::hip : sycl::backend::ext_oneapi_cuda, true}, {}};
-  const size_t chunks = checked_chunk_count(checked_elements(2048, 2048, "fixture"), "fixture");
+static int check_native(bool dispatch, bool hip, bool capture) {
+  sycl::queue q{{hip ? sycl::backend::hip : sycl::backend::ext_oneapi_cuda, capture}, {}};
+  const size_t chunks = capture ? checked_chunk_count(checked_elements(2048, 2048, "fixture"), "fixture") : 0;
   std::vector<CV> a(chunks), b(chunks);
   for (size_t i = 0; i < chunks; ++i)
     for (size_t j = 0; j < 32; ++j) {
@@ -747,31 +568,46 @@ static int check_native_capture(bool hip) {
   g_pf.leaves_a.emplace_back();
   g_pf.leaves_b.emplace_back();
   uint64_t seed = original_seed;
-  bool caught = false, same_exception = false;
-  try {
-    // found=41 keeps every winner slot; the commit reports how many it captured.
-    require(run(false, hip, q, buffers, &seed) == kPearlhashWinners, "native winner was lost");
-  } catch (const std::string& error) {
-    caught = true;
-    same_exception = string_error && &error == thrown_address;
-  } catch (const std::exception& error) {
-    caught = true;
-    same_exception = !string_error && &error == thrown_address;
-  }
-  const bool fault = failure_stage != Stage::success;
-  require(caught == fault, "native capture fault was swallowed or success failed");
+  int completed = -1;
+  const bool unavailable = !capture && failure_stage == Stage::unavailable;
+  const bool fault = failure_stage != Stage::success && !unavailable;
+  observe(fault, [&] { completed = run(dispatch, hip, q, buffers, &seed); });
   require(q.pending.empty(), "native capture left a queued copy targeting proof storage");
+  require(counts.fail == 0, "submitted fault disabled the native backend and retried");
   if (fault) {
-    require(same_exception, "native capture changed the original exception");
-    require(seed == original_seed && g_pf.count == 0,
-            "failed native capture committed a seed or exposed a stale claim");
+    require(counts.fallback == 0, "submitted fault retried the generic search");
+    require(result.found == 41 && result.chk == 73 && result.seed == 777, "submitted fault reset the result");
+    require(seed == original_seed, "submitted fault committed a winning seed");
+    require(g_pf.count == 0, "submitted fault published a proof");
+    // Capture may allocate private leaf storage before readback fails. Dispatch faults precede capture.
+    if (!capture) require(g_pf.leaves_a.empty() && g_pf.leaves_b.empty(), "dispatch retained old leaves");
+    require(completed == -1, "submitted fault reached the result commit");
   } else {
-    require(seed == result.seed && g_pf.count > 0 && g_pf.claims[0].proof.empty() && g_pf.leaves_a == a &&
-                g_pf.leaves_b == b,
-            "native capture did not retain the winning seed's exact leaves");
-    require(counts.copies == 2 && counts.retired_copies == 2, "native capture failed to finish both readbacks");
+    TEST_REQUIRE(completed == kPearlhashWinners && seed == 777 && seed == result.seed &&
+                 g_pf.count == kPearlhashWinners && g_pf.claims[0].proof.empty());
+    require(g_pf.leaves_a == a && g_pf.leaves_b == b, "wrong winning proof leaves");
+    if (capture) require(counts.copies == 2 && counts.retired_copies == 2, "capture did not finish both readbacks");
+    require(counts.fallback == unavailable, "unavailability fallback changed");
+    require(counts.launch == (dispatch && !unavailable), "native launch count changed");
+    require(counts.wait == !unavailable, "native wait count changed");
   }
-  std::puts("PASS actual-source Pearl native proof capture");
+  require(counts.roots == dispatch, "attempt was resubmitted");
+  require(counts.noise == dispatch, "noise preparation was repeated");
+  if (dispatch && hip) {
+    if (failure_stage != Stage::roots)
+      require(counts.root_dependencies == 1 && counts.noise == 1, "HIP noise lost the commitment-root dependency");
+    if (failure_stage != Stage::roots && failure_stage != Stage::noise && !unavailable)
+      require(counts.preparation_dependencies == 1, "HIP preparation lost a noise dependency");
+
+    // Each side queries before it waits. A fault on A prevents the first B query.
+    const bool before_events = failure_stage == Stage::preparation || failure_stage == Stage::query_a;
+    const bool before_b = before_events || failure_stage == Stage::event_a || failure_stage == Stage::query_b;
+    if (failure_stage <= Stage::query_b && failure_stage != Stage::queue)
+      require(counts.event_wait_a == !before_events && counts.event_wait_b == !before_b,
+              "HIP A/B completion events were not retired independently");
+  }
+  std::puts(capture ? "PASS actual-source Pearl native proof capture"
+                    : "PASS actual-source Pearl native fault boundary");
   return 0;
 }
 
@@ -791,74 +627,21 @@ static int check_pair_decline() {
   } catch (const std::string& error) {
     caught = error == "PearlHash pair-dist8 CUDA route became unavailable after admission";
   }
-  require(caught && counts.fallback == 0 && counts.launch == 0 && counts.fail == 0,
-          "admitted pair route silently changed its proof pattern or retried");
-  require(g_pf.count == 0 && g_pf.leaves_a.empty() && g_pf.leaves_b.empty(),
-          "declined pair route exposed a stale claim");
+  TEST_REQUIRE(caught && counts.fallback == 0 && counts.launch == 0 && counts.fail == 0);
+  TEST_REQUIRE(g_pf.count == 0 && g_pf.leaves_a.empty() && g_pf.leaves_b.empty());
   std::puts("PASS actual-source Pearl pair decline fails closed");
   return 0;
 }
 
-int main(int argc, char** argv) {
-  if (argc != 5) return 2;
-  const bool dispatch = std::atoi(argv[1]) != 0;
-  const bool hip = std::atoi(argv[2]) != 0;
-  failure_stage = static_cast<Stage>(std::atoi(argv[3]));
-  string_error = std::atoi(argv[4]) != 0;
-  if (std::string(argv[1]) == "pair-lifecycle") {
-    try {
-      return check_pair_lifecycle();
-    } catch (const std::exception& error) {
-      std::fprintf(stderr, "%s\n", error.what());
-      return 1;
-    }
-  }
-  if (std::string(argv[1]) == "esimd-lifecycle") {
-    try {
-      return check_esimd_lifecycle(std::atoi(argv[2]) != 0);
-    } catch (const std::exception& error) {
-      std::fprintf(stderr, "%s\n", error.what());
-      return 1;
-    }
-  }
+static int check_mode(const std::string& mode, bool hip) {
+  if (mode == "pair-lifecycle" || mode == "esimd-lifecycle")
+    return PairFixture{}.check_fixed_b_lifecycle(mode == "pair-lifecycle", hip);
 #if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  if (std::string(argv[1]) == "pascal-lifecycle") {
-    try {
-      return check_pascal_lifecycle(std::atoi(argv[2]) != 0);
-    } catch (const std::exception& error) {
-      std::fprintf(stderr, "%s\n", error.what());
-      return 1;
-    }
-  }
+  if (mode == "pascal-lifecycle") return PairFixture{}.check_pascal_lifecycle(hip);
 #endif
-  if (std::string(argv[1]) == "pair") {
-    try {
-      return check_pair_decline();
-    } catch (const std::exception& error) {
-      std::fprintf(stderr, "%s\n", error.what());
-      return 1;
-    }
-  }
-  if (std::string(argv[1]) == "capture") {
-    string_error = std::atoi(argv[4]) % 2 != 0;
-    cleanup_error = std::atoi(argv[4]) >= 2;
-    try {
-      return check_native_capture(hip);
-    } catch (const std::exception& error) {
-      std::fprintf(stderr, "%s\n", error.what());
-      return 1;
-    }
-  }
-  if (std::string(argv[1]) == "copies") {
-    string_error = std::atoi(argv[4]) % 2 != 0;
-    cleanup_error = std::atoi(argv[4]) >= 2;
-    try {
-      return check_copies(std::atoi(argv[2]) != 0);
-    } catch (const std::exception& error) {
-      std::fprintf(stderr, "%s\n", error.what());
-      return 1;
-    }
-  }
+  if (mode == "pair") return check_pair_decline();
+  if (mode == "copies") return check_copies(hip);
+  if (mode == "capture") return check_native(false, hip, true);
 #if defined(_WIN32)
   _putenv_s("MOM_PEARLHASH_STATS", "");
   _putenv_s("MOM_PEARLHASH_CHK", "");
@@ -866,78 +649,16 @@ int main(int argc, char** argv) {
   unsetenv("MOM_PEARLHASH_STATS");
   unsetenv("MOM_PEARLHASH_CHK");
 #endif
-  sycl::queue q{{hip ? sycl::backend::hip : sycl::backend::ext_oneapi_cuda}, {}};
-  Result result;
-  g_pf.leaves_a.emplace_back();
-  g_pf.leaves_b.emplace_back();
-  Buffers b{&result};
-  uint64_t seed = original_seed;
-  bool caught = false, same_exception = false;
-  int completed = -1;
-  try {
-    completed = run(dispatch, hip, q, b, &seed);
-  } catch (const std::string& error) {
-    caught = true;
-    same_exception = string_error && &error == thrown_address;
-  } catch (const std::exception& error) {
-    caught = true;
-    same_exception = !string_error && &error == thrown_address;
-  }
-  try {
-    const bool fault = failure_stage != Stage::success && failure_stage != Stage::unavailable;
-    require(caught == fault, "submitted fault was swallowed or a successful path failed");
-    require(counts.fail == 0, "submitted fault disabled the native backend and retried");
-    if (fault) {
-      require(same_exception, "submitted fault changed exception identity or type");
-      require(counts.fallback == 0, "submitted fault retried the generic search");
-      require(result.found == 41 && result.chk == 73 && result.seed == 777, "submitted fault reset the result");
-      require(seed == original_seed, "submitted fault committed a winning seed");
-      require(g_pf.count == 0 && g_pf.leaves_a.empty() && g_pf.leaves_b.empty(), "submitted fault published a proof");
-      require(completed == -1, "submitted fault reached the result commit");
-    } else {
-      require(completed == kPearlhashWinners && seed == 777 && g_pf.count == kPearlhashWinners &&
-                  g_pf.claims[0].proof.empty() && g_pf.leaves_a.empty() && g_pf.leaves_b.empty(),
-              "successful path failed to capture the winning result");
-      const bool unavailable = failure_stage == Stage::unavailable;
-      require(counts.fallback == (unavailable ? 1 : 0), "unavailability fallback changed");
-      require(counts.launch == (dispatch && !unavailable ? 1 : 0), "native launch count changed");
-      require(counts.wait == (unavailable ? 0 : 1), "native wait count changed");
-    }
-    require(counts.roots == (dispatch ? 1 : 0), "attempt was resubmitted");
-    require(counts.noise == (dispatch ? 1 : 0), "noise preparation was repeated");
-    if (dispatch && hip) {
-      if (failure_stage != Stage::roots) {
-        require(counts.root_dependencies == 1, "HIP noise did not retain the commitment-root dependency");
-        require(counts.noise == 1, "HIP split noise was not submitted exactly once");
-      }
-      if (failure_stage != Stage::roots && failure_stage != Stage::noise && failure_stage != Stage::unavailable)
-        require(counts.preparation_dependencies == 1, "HIP preparation did not retain both noise event dependencies");
+  return check_native(std::atoi(mode.c_str()) != 0, hip, false);
+}
 
-      int expected_a = -1, expected_b = -1;
-      switch (failure_stage) {
-      case Stage::success:
-      case Stage::unavailable:
-      case Stage::event_b:
-      case Stage::launch:
-      case Stage::wait: expected_a = expected_b = 1; break;
-      case Stage::event_a:
-      case Stage::query_b:
-        expected_a = 1;
-        expected_b = 0;
-        break;
-      case Stage::query_a:
-      case Stage::preparation: expected_a = expected_b = 0; break;
-      default: break;
-      }
-      if (expected_a >= 0) {
-        require(counts.event_wait_a == expected_a && counts.event_wait_b == expected_b,
-                "HIP A/B completion events were not retired independently");
-      }
-    }
-    std::puts("PASS actual-source Pearl native fault boundary");
-    return 0;
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "%s\n", error.what());
-    return 1;
-  }
+int main(int argc, char** argv) {
+  if (argc != 5) return 2;
+  failure_stage = static_cast<Stage>(std::atoi(argv[3]));
+  const int error = std::atoi(argv[4]);
+  const std::string mode = argv[1];
+  const bool transfer = mode == "capture" || mode == "copies";
+  string_error = transfer ? error % 2 != 0 : error != 0;
+  cleanup_error = transfer && error >= 2;
+  return run_checked_main([&] { return check_mode(mode, std::atoi(argv[2]) != 0); });
 }

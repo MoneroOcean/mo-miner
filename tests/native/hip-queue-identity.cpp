@@ -1,16 +1,7 @@
-#include <algorithm>
-#include <array>
-#include <cstdio>
-#include <cstdlib>
-#include <cstdint>
-#include <cstring>
-#include <memory>
+#include "hip-fixture.h"
 #include <new>
-#include <optional>
-#include <stdexcept>
-#include <string>
-#include <utility>
-#include <vector>
+#define MOM_TEST_CUSTOM_SYCL
+#include "fault-harness.h"
 
 enum class Stage {
   success,
@@ -41,48 +32,18 @@ struct Counters {
 static Stage failure_stage;
 static int error_kind;
 static const void* thrown_address;
-static bool reached_return;
 static bool checked_at_destroy;
 static int device_at_destroy = -1;
-static bool cleanup_fault, b_toom;
-static bool walk_toom = true, walk_enabled = true;
+static bool cleanup_fault, b_toom, walk_toom = true, walk_enabled = true;
 static constexpr int selected_device = 7;
-
-static void require(bool condition, const char* message) {
-  if (!condition) throw std::logic_error(message);
-}
 
 static void inject(Stage stage) {
   if (stage == Stage::success || failure_stage != stage) return;
-  // Check the original thrown object, not a reconstructed message or exception.
-  if (error_kind == 1) {
-    try {
-      throw std::string("interop fault");
-    } catch (const std::string& error) {
-      thrown_address = &error;
-      throw;
-    }
-  }
-  if (error_kind == 2) {
-    try {
-      throw 37;
-    } catch (const int& error) {
-      thrown_address = &error;
-      throw;
-    }
-  }
-  try {
-    throw std::runtime_error("interop fault");
-  } catch (const std::exception& error) {
-    thrown_address = &error;
-    throw;
-  }
+  thrown_address = nullptr;
+  throw_fault_kind(error_kind, "interop fault", &thrown_address);
 }
 
-using hipDevice_t = int;
-using hipStream_t = void*;
-using hipError_t = int;
-constexpr hipError_t hipSuccess = 0, hipErrorUnknown = 999;
+constexpr hipError_t hipErrorUnknown = 999;
 static hipError_t hipStreamGetDevice(hipStream_t, hipDevice_t* device) {
   ++counts.api;
   if (failure_stage == Stage::hip_status) {
@@ -106,19 +67,10 @@ static const char* hipGetErrorString(hipError_t status) {
 static hipError_t hipSetDevice(hipDevice_t) { return hipSuccess; }
 
 namespace sycl {
-enum class backend { hip };
 struct device {
   bool hip = true;
 };
 struct context {};
-namespace property {
-namespace queue {
-struct in_order {};
-}
-}
-struct property_list {
-  explicit property_list(property::queue::in_order) {}
-};
 struct interop_handle {
   template <backend> hipStream_t get_native_queue() {
     inject(Stage::native_queue);
@@ -132,7 +84,7 @@ struct event {
     inject(completion_stage);
   }
 };
-struct queue {
+struct queue : host::ImmediateTransfers<event> {
   bool hip = true;
   queue() = default;
   queue(context, device, property_list) {
@@ -156,8 +108,12 @@ struct queue {
 template <typename T> T* malloc_device(size_t, queue&) {
   if (failure_stage == Stage::buffer_allocation) throw std::bad_alloc();
   ++counts.allocations;
-  static T storage{};
-  return &storage;
+  static T storage[2]{};
+  return storage;
+}
+template <typename T> T* malloc_host(size_t, queue&) {
+  static T storage[2]{};
+  return storage;
 }
 template <typename T> T* aligned_alloc_device(size_t, size_t count, queue& queue) {
   return malloc_device<T>(count, queue);
@@ -175,8 +131,16 @@ using NativeProduct = int32_t;
 struct FastModData {
   uint32_t divisor = 0;
 };
-static std::optional<bool> mom_env_flag(const char*) { return walk_enabled; }
-struct Result {};
+constexpr unsigned HASH_LEN = 32, GPU_MAX_HITS = 15;
+static std::optional<bool> mom_env_flag(const char* name) {
+  if (std::strcmp(name, "MOM_OCTOPUS_CARRY") == 0) return true;
+  return walk_enabled;
+}
+struct Result {
+  uint32_t count = 0;
+  uint64_t nonce[GPU_MAX_HITS]{};
+  uint8_t hash[GPU_MAX_HITS][HASH_LEN]{};
+};
 
 struct OctopusAmdWmma {
   hipDevice_t device = -1;
@@ -200,14 +164,13 @@ struct OctopusAmdWmma {
 
 #include "gemm-context.inc"
 static sycl::event octopus_amd_walk(sycl::queue&, OctopusAmdWmma& wmma, const uint8_t*, const uint32_t*, const int8_t*,
-                                    int32_t*, uint64_t, uint32_t, const uint8_t*, void*, bool) {
+                                    int32_t*, uint64_t, uint32_t, const uint8_t*, void*, uint32_t, uint64_t = 0) {
   ++counts.walk;
   require(b_toom == wmma.walk_toom, "persistent walk received the wrong B encoding");
   return {};
 }
 static void sycl_wait_and_throw(const sycl::event event, sycl::device) { event.wait_and_throw(); }
-template <bool Toom = false>
-static sycl::event native_make_b(sycl::queue&, const uint32_t*, int8_t*, bool = false) {
+template <bool Toom = false> static sycl::event native_make_b(sycl::queue&, const uint32_t*, int8_t*, bool = false) {
   ++counts.prepare;
   inject(Stage::prepare);
   b_toom = Toom;
@@ -234,109 +197,92 @@ static sycl::event native_finish(sycl::queue&, const uint8_t*, const uint32_t*, 
 
 #include "octopus.inc"
 
-// Keep the search owner alive after the fault: destruction alone must not hide pending slot work.
-static void retry_after_fault(sycl::queue& queue, bool fail_cleanup) {
+struct SearchFixture {
   OctopusSyclNativeSearch search;
   uint8_t header[32]{};
   uint32_t points[1024]{};
   Result result;
-  cleanup_fault = fail_cleanup;
-  bool caught = false, same_exception = false;
-  try {
-    search.search(queue, header, nullptr, {}, points, 42, 5, 130, nullptr, &result, false);
-  } catch (const std::string& error) {
-    caught = true;
-    same_exception = error_kind == 1 && &error == thrown_address;
-  } catch (const std::exception& error) {
-    caught = true;
-    same_exception = error_kind == 0 && &error == thrown_address;
-  } catch (const int& error) {
-    caught = true;
-    same_exception = error_kind == 2 && &error == thrown_address;
+
+  bool run(sycl::queue& queue, uint64_t version = 42, uint32_t pages = 0) {
+    return search.search(queue, header, nullptr, {pages}, points, version, 5, 130, nullptr, &result, false);
   }
-  require(caught && same_exception, "slot cleanup replaced the original search failure");
+};
+
+template <typename Fn> static bool caught_fault(Fn run, bool status = false) {
+  if (!status) {
+    const auto fault = catch_search_fault(error_kind, thrown_address, run);
+    require(!fault.caught || fault.same_exception, "interop fault identity or type changed");
+    return fault.caught;
+  }
+  try {
+    run();
+    return false;
+  } catch (const std::string& error) {
+    TEST_REQUIRE(error == std::string("hipStreamGetDevice: ") + hipGetErrorString(error_kind));
+    return true;
+  }
+}
+
+// Keep the search owner alive after the fault: destruction alone must not hide pending slot work.
+static void retry_after_fault(sycl::queue& queue, bool fail_cleanup) {
+  SearchFixture search;
+  cleanup_fault = fail_cleanup;
+  require(caught_fault([&] { search.run(queue); }), "slot cleanup swallowed the original search failure");
   require(counts.drains == 3, "native search returned with undrained slot queues");
   require(counts.allocations == 6, "fixture did not fail after pipeline allocation");
   cleanup_fault = false;
   failure_stage = Stage::success;
-  require(search.search(queue, header, nullptr, {}, points, 42, 5, 130, nullptr, &result, false),
-          "native search could not retry after retirement");
+  require(search.run(queue), "native search could not retry after retirement");
   require(counts.allocations == 12, "retry reused the faulted pipeline allocations");
 }
 
 static void switch_b_encoding(sycl::queue& queue) {
-  OctopusSyclNativeSearch search;
-  uint8_t header[32]{};
-  uint32_t points[1024]{};
-  Result result;
+  SearchFixture search;
   for (const uint32_t pages : {1u, 1u, 2u, 2u, 1u})
-    require(search.search(queue, header, nullptr, {pages}, points, 42, 5, 130, nullptr, &result, false),
-            "gfx11 route did not produce a result");
+    require(search.run(queue, 42, pages), "gfx11 route did not produce a result");
   require(counts.prepare == (walk_enabled && walk_toom ? 3 : 1), "B encoding invalidated the cache incorrectly");
   require(counts.walk == (walk_enabled ? 3 : 0), "unexpected number of persistent walks");
 }
 
 int main(int argc, char** argv) {
-  if (argc != 4) return 2;
-  const int target = std::atoi(argv[1]);
-  failure_stage = static_cast<Stage>(std::atoi(argv[2]));
-  error_kind = std::atoi(argv[3]);
+  int target, stage;
+  if (!read_fault_args(argc, argv, {&target, &stage, &error_kind})) return 2;
+  failure_stage = static_cast<Stage>(stage);
   sycl::queue queue;
   queue.hip = failure_stage != Stage::non_hip;
   hipDevice_t device = -1;
   hipStream_t stream = nullptr;
-  bool returned = false, caught = false, same_exception = false;
-  bool status_exception = false;
-  try {
-    if (target >= 5) {
-      walk_toom = target != 6;
-      walk_enabled = target != 7;
-      switch_b_encoding(queue);
-      std::puts("PASS Octopus B encoding cache");
-      return 0;
-    }
-    if (target == 3 || target == 4) {
-      retry_after_fault(queue, target == 4);
-      std::puts("PASS actual-source HIP interop/Octopus fault boundary");
-      return 0;
-    }
-    if (target < 2) {
-      if (target == 0) mom::hip_queue_identity(queue, device, stream);
-      else mom::hip_queue_device(queue, device);
-      returned = true;
-    } else {
-      OctopusSyclNativeSearch search;
-      uint8_t header[32]{};
-      uint32_t points[1024]{};
-      Result result;
-      returned = search.search(queue, header, nullptr, {}, points, 42, 5, 130, nullptr, &result, false);
-      if (returned && (failure_stage == Stage::success || failure_stage == Stage::changed_points)) {
-        const uint64_t version = failure_stage == Stage::changed_points ? 43 : 42;
-        returned = search.search(queue, header, nullptr, {}, points, version, 5, 130, nullptr, &result, false);
-      }
-    }
-    reached_return = true;
-  } catch (const std::string& error) {
-    caught = true;
-    same_exception = error_kind == 1 && &error == thrown_address;
-    status_exception = failure_stage == Stage::hip_status &&
-                       error == std::string("hipStreamGetDevice: ") + hipGetErrorString(error_kind);
-  } catch (const std::exception& error) {
-    caught = true;
-    same_exception = error_kind == 0 && &error == thrown_address;
-  } catch (const int& error) {
-    caught = true;
-    same_exception = error_kind == 2 && &error == thrown_address;
-  }
-  try {
+  const char* success_line =
+      target >= 5 ? "PASS Octopus B encoding cache" : "PASS actual-source HIP interop/Octopus fault boundary";
+  return run_checked_test(success_line, [&] {
     const bool allocation = failure_stage == Stage::queue_allocation || failure_stage == Stage::buffer_allocation;
     const bool unavailable = failure_stage == Stage::unavailable || failure_stage == Stage::non_hip;
     const bool success = failure_stage == Stage::success || failure_stage == Stage::changed_points;
+    bool returned = false;
+    const bool caught = caught_fault([&] {
+      if (target >= 5) {
+        walk_toom = target != 6;
+        walk_enabled = target != 7;
+        switch_b_encoding(queue);
+      } else if (target == 3 || target == 4) {
+        retry_after_fault(queue, target == 4);
+      } else if (target < 2) {
+        if (target == 0) mom::hip_queue_identity(queue, device, stream);
+        else mom::hip_queue_device(queue, device);
+        returned = true;
+      } else {
+        SearchFixture search;
+        returned = search.run(queue);
+        if (returned && success) returned = search.run(queue, failure_stage == Stage::changed_points ? 43 : 42);
+      }
+    }, failure_stage == Stage::hip_status);
+    if (target >= 3) {
+      require(!caught, "unexpected fault during cache check or live-owner retry");
+      return;
+    }
     const bool fault = !allocation && !unavailable && !success;
     require(caught == fault, "submitted/interop fault was converted to unavailable");
     if (fault) {
-      require((failure_stage == Stage::hip_status ? status_exception : same_exception) && !reached_return,
-              "fault identity/type/diagnostic changed or fallback resumed");
       if (target < 2) require(device == -1 && stream == nullptr, "failed identity committed partial outputs");
       if (target == 2 && (failure_stage == Stage::submit || failure_stage == Stage::native_queue ||
                           failure_stage == Stage::interop_wait || failure_stage == Stage::hip_status)) {
@@ -344,7 +290,7 @@ int main(int argc, char** argv) {
         require(device_at_destroy == -1, "identity fault leaked a device into cleanup");
       }
     } else {
-      require(reached_return && returned == success, "success/unavailability behavior changed");
+      require(returned == success, "success/unavailability behavior changed");
     }
     if (target < 2) {
       require(counts.interop == 1, "identity query retried");
@@ -357,19 +303,11 @@ int main(int argc, char** argv) {
       require(counts.allocations == 6, "cached pipeline buffers were reallocated");
       require(counts.prepare == (failure_stage == Stage::changed_points ? 2 : 1),
               "point-version preparation cache changed");
-      require(counts.make_a == 6 && counts.gemm == 6 && counts.finish == 6 && counts.completion == 4,
-              "successful two-slot pipeline changed");
+      TEST_REQUIRE(counts.make_a == 6 && counts.gemm == 6 && counts.finish == 6 && counts.completion == 4);
     } else {
       require(counts.interop == (failure_stage == Stage::non_hip ? 0 : 1),
               "non-HIP fallback queried HIP or a failed attempt retried");
-      if (allocation || unavailable)
-        require(counts.prepare == 0 && counts.make_a == 0 && counts.finish == 0,
-                "startup unavailability submitted search work");
+      if (allocation || unavailable) TEST_REQUIRE(counts.prepare == 0 && counts.make_a == 0 && counts.finish == 0);
     }
-    std::puts("PASS actual-source HIP interop/Octopus fault boundary");
-    return 0;
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "%s\n", error.what());
-    return 1;
-  }
+  });
 }

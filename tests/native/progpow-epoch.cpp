@@ -24,5 +24,4 @@ int main() {
   check({1205100, 650});
   check({1370195, 650});
   check({UINT32_MAX, 650});
-  return 0;
 }

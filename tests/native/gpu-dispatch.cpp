@@ -1,16 +1,9 @@
 // CPU-only fake factories exercise the real selector and generated public forwards.
 #include "gpu-table.h"
 #include "runtime/gpu-dispatch.h"
-#include <array>
 #include <atomic>
-#include <cassert>
 #include <csignal>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <string>
-#include <thread>
-#include <vector>
+#include "test-threads.h"
 
 enum Lane { Hip, Cuda, Dpcpp, Intel, Opencl, Count };
 static std::array<std::atomic<unsigned>, Count> factories{}, closes{};
@@ -129,6 +122,14 @@ static void expectCounts(int lane, unsigned opened, unsigned closed) {
   }
 }
 
+// Catch only a selector refusal. A driver error or a different refusal must still fail the case.
+static bool rejectedWork(const char* prefix = "") {
+  try {
+    work(7, 11);
+    return false;
+  } catch (const std::string& message) { return message.starts_with(prefix); }
+}
+
 int main(int argc, char** argv) {
   if (argc != 2) return 2;
   const std::string mode = argv[1];
@@ -137,13 +138,7 @@ int main(int argc, char** argv) {
   expectCounts(-1, 0, 0);
   if (mode == "unused") return 0;
   if (mode == "scratch-error" || mode == "scratch-retry") {
-    bool rejected = false;
-    try {
-      work(7, 11);
-    } catch (const std::string& message) {
-      rejected = message.starts_with("Native HIP JIT needs a writable temporary directory:");
-    }
-    if (!rejected) return 7;
+    if (!rejectedWork("Native HIP JIT needs a writable temporary directory:")) return 7;
     sycl_cleanup();
     expectCounts(-1, 0, 0);
     if (mode == "scratch-error") return 0;
@@ -152,10 +147,7 @@ int main(int argc, char** argv) {
   if (mode == "registration-fault" || mode == "missing-images") {
     bool second_fault = false;
     for (unsigned i = 0; i < 2; ++i) {
-      bool rejected = false;
-      try {
-        work(7, 11);
-      } catch (const std::string&) { rejected = true; }
+      const bool rejected = rejectedWork();
       // A second-unit fault keeps the committed first unit, which the image lifetime retires at exit.
       const bool second = mode == "registration-fault" && std::getenv("MOM_TEST_REGISTRATION_FAIL") &&
                           std::strcmp(std::getenv("MOM_TEST_REGISTRATION_FAIL"), "2") == 0;
@@ -170,10 +162,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (mode == "reject" || mode == "retry") {
-    bool rejected = false;
-    try {
-      work(7, 11);
-    } catch (const std::string& message) { rejected = message.starts_with("Native GPU compiler is not linked:"); }
+    const bool rejected = rejectedWork("Native GPU compiler is not linked:");
     assert(rejected);
     sycl_cleanup();
     for (const auto& count : closes) assert(count == 0);
@@ -190,9 +179,7 @@ int main(int argc, char** argv) {
     else if (std::strcmp(key, "dpcpp-opencl") == 0) lane = Opencl;
   }
   const uint64_t expected = 0x100000003ULL + 7 + markers[lane];
-  std::vector<std::thread> threads;
-  for (unsigned i = 0; i < 16; ++i) threads.emplace_back([&] { assert(work(7, 0x100000003ULL) == expected); });
-  for (auto& thread : threads) thread.join();
+  test::parallel(16, [&](unsigned) { assert(work(7, 0x100000003ULL) == expected); });
   expectCounts(lane, 1, 0);
   const int image = lane == Dpcpp ? 0 : lane == Intel ? 1 : lane == Opencl ? 2 : -1;
   assert(active_image == (image < 0 ? nullptr : &images[image]));

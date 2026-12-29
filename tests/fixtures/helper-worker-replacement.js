@@ -3,7 +3,6 @@
 const prefix = "MOM_WORKER_MESSAGE ";
 const replacementTimeoutMs = 5000;
 
-/** @param {string} type @param {string} role @param {string} state */
 function send(type, role, state) {
   process.stdout.write(prefix + JSON.stringify({ type, value: { role, state, pid: process.pid }, thread_id: 0 }) +
 "\n");
@@ -32,44 +31,29 @@ if (process.env["MOM_CLUSTER_WORKER"] === "1") {
     }
   });
 } else {
-  process.env["MOM_USE_SUBPROCESS_WORKERS"] = "1";
   const helper = require("../../helper.js");
   const waitForWorkerCleanup = require("./worker-cleanup.js");
   global.opt = require("../../opts").create_default_opts();
-  /** @type {import("node:child_process").ChildProcessWithoutNullStreams | null} */
   let staleWorker = null;
-  /** @type {import("node:child_process").ChildProcessWithoutNullStreams | null} */
   let replacementWorker = null;
   let replacementStartedAt = 0;
-  let replacementUsable = false;
-  /** @type {number | null} */
   let staleExitedAt = null;
   let finished = false;
-  /** @type {ReturnType<typeof setTimeout> | null} */
   let watchdog = null;
 
-  /** @param {ReturnType<typeof helper.messageWorkers>[number] | undefined} target */
-  function subprocessWorker(target) { return target?.type === "subprocess" ? target.worker : null; }
+  function pauseWorker() { return helper.messageWorkers({ type: "pause" })[0]?.worker; }
 
-  /** @param {import("node:child_process").ChildProcessWithoutNullStreams | null} worker */
-  function workerExited(worker) { return !worker || worker.exitCode !== null || worker.signalCode !== null; }
-
-  /** @param {number} status @param {string} message */
   function finish(status, message = "") {
     if (finished) { return; }
     finished = true;
     if (watchdog) { clearTimeout(watchdog); }
 
-    const targets = helper.closeWorkers(0);
-    /** @type {import("node:child_process").ChildProcessWithoutNullStreams[]} */
-    const workers = [];
-    for (const target of targets) {
-      const worker = subprocessWorker(target);
+    const workers = helper.closeWorkers(0).map(({ worker }) => {
       if (!worker) { throw new Error("Unexpected non-subprocess worker target"); }
-      workers.push(worker);
-    }
+      return worker;
+    });
     if (staleWorker && !workers.includes(staleWorker)) {
-      if (!workerExited(staleWorker)) { staleWorker.kill("SIGKILL"); }
+      if (staleWorker.exitCode === null && staleWorker.signalCode === null) { staleWorker.kill("SIGKILL"); }
       workers.push(staleWorker);
     }
 
@@ -86,11 +70,10 @@ if (process.env["MOM_CLUSTER_WORKER"] === "1") {
     });
   }
 
-  /** @param {string} message */
   function fail(message) { finish(1, message); }
 
   function checkReplacement() {
-    if (finished || !replacementUsable) { return; }
+    if (finished || !replacementWorker) { return; }
     if (!staleExitedAt) {
       if (Date.now() - replacementStartedAt >= replacementTimeoutMs) {
         fail("stale worker was not force-killed within the replacement deadline");
@@ -107,14 +90,12 @@ if (process.env["MOM_CLUSTER_WORKER"] === "1") {
     finish(0);
   }
 
-  /** @param {WorkerEvent} message */
   function handleMessage(message) {
     const role = message.value["role"];
     const state = message.value["state"];
     if (typeof role !== "string" || typeof state !== "string") { return; }
     if (message.type === "test" && role === "stale" && state === "ready") {
-      const targets = helper.messageWorkers({ type: "pause" });
-      const worker = subprocessWorker(targets[0]);
+      const worker = pauseWorker();
       if (!worker) { return fail("stale worker was not available"); }
       staleWorker = worker;
       replacementStartedAt = Date.now();
@@ -122,14 +103,10 @@ if (process.env["MOM_CLUSTER_WORKER"] === "1") {
       return;
     }
     if (message.type !== "test" || role !== "current" || state !== "usable") { return; }
-    const targets = helper.messageWorkers({ type: "pause" });
-    const worker = subprocessWorker(targets[0]);
-    if (!worker) { return fail("replacement worker was not created"); }
-    replacementWorker = worker;
-    if (replacementWorker === staleWorker || !replacementWorker.pid) {
+    replacementWorker = pauseWorker();
+    if (!replacementWorker?.pid || replacementWorker === staleWorker) {
       return fail("replacement worker was not created");
     }
-    replacementUsable = true;
     checkReplacement();
   }
 
@@ -138,14 +115,11 @@ if (process.env["MOM_CLUSTER_WORKER"] === "1") {
     process.on("SIGINT", () => finish(1, "replacement fixture interrupted"));
   }
   helper.recreate_threads("cpu", handleMessage, { MOM_TEST_WORKER_ROLE: "stale" });
-  const initialTargets = helper.messageWorkers({ type: "pause" });
-  const initialWorker = subprocessWorker(initialTargets[0]);
-  if (!initialWorker) {
+  staleWorker = pauseWorker();
+  if (!staleWorker) {
     fail("stale worker was not started");
   } else {
-    const worker = initialWorker;
-    staleWorker = worker;
-    worker.once("exit", () => {
+    staleWorker.once("exit", () => {
       staleExitedAt = Date.now();
       checkReplacement();
     });

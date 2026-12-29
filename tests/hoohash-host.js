@@ -1,38 +1,18 @@
 "use strict";
 
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { spawnSync } = require("node:child_process");
-const test = require("node:test");
+const {
+  test, assert, fs, path, spawnSync, repo, buildCpp, mkdir, native, plainDirectoryTest, plainTempDir, read,
+  writeFile,
+} = require("./common/host-test");
 
 const vectors = require("./vectors/memory-hard");
 
-const root = path.join(__dirname, "..");
+const { cppWarnings, expectRun, extractBetween, spawnOk } = require("./common/cpp-source");
+const mathSource = path.join(repo, "sycl/hoohash/host-math.c");
 const strict = [ "-O2", "-fno-fast-math", "-ffp-contract=off", "-fno-builtin" ];
 const hostMath = [ "-ldl", "-lpthread", "-Wl,--no-as-needed", "-lm", "-Wl,--as-needed" ];
 
-/** @param {string} source @param {string} start @param {string} end */
-function extractBetween(source, start, end) {
-  const first = source.indexOf(start);
-  const last = source.indexOf(end, first);
-  assert.ok(first >= 0 && last > first, start);
-  return source.slice(first, last);
-}
-
-/** @param {import("node:test").TestContext} t */
-function temporaryDirectory(t) {
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "mom-hoohash-host-"));
-  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
-  return temporary;
-}
-
-/** @param {string} compiler @param {string[]} args */
-function compile(compiler, args) {
-  const result = spawnSync(process.env[compiler === "cc" ? "CC" : "CXX"] || compiler, args, { encoding: "utf8" });
-  assert.equal(result.status, 0, result.error?.message || result.stderr);
-}
+const compileC = args => spawnOk(process.env["CC"] || "cc", [ "-std=c11", ...strict, ...args ], { encoding: "utf8" });
 
 function canonicalVector() {
   const vector = vectors.find(({ name }) => name.includes("hoohash canonical-host") && name.includes("intensity=1"));
@@ -40,27 +20,23 @@ function canonicalVector() {
   return vector;
 }
 
-test.describe("HooHash host verification", { concurrency: false }, () => {
-  test("HooHash strict host verifier matches the canonical rejected-case vector", {
-    skip: process.platform === "win32",
-  }, (t) => {
-    const vector = canonicalVector();
-    const executable = path.join(temporaryDirectory(t), "hoohash-host");
-    compile("cc", [ "-std=c11", ...strict, path.join(root, "tests/reference/hoohash-host.c"),
-      path.join(root, "sycl/hoohash/host-math.c"), ...hostMath, "-o", executable ]);
+const hostOnly = { skip: process.platform === "win32" };
 
-    const verify = spawnSync(executable, [],
-      { encoding: "utf8", input: `${vector.job.blob_hex}\n${vector.expected}\n` });
-    assert.equal(verify.status, 0, "strict HooHash host verifier disagrees with canonical output");
+test.describe("HooHash host verification", { concurrency: false }, () => {
+  test("HooHash strict host verifier matches the canonical rejected-case vector", hostOnly, t => {
+    const vector = canonicalVector();
+    const executable = path.join(plainTempDir(t, "mom-hoohash-host-"), "hoohash-host");
+    compileC([ path.join(repo, "tests/reference/hoohash-host.c"), mathSource, ...hostMath, "-o", executable ]);
+
+    spawnOk(executable, [], { encoding: "utf8", input: `${vector.job.blob_hex}\n${vector.expected}\n` },
+      "strict HooHash host verifier disagrees with canonical output");
   });
 
   // The GPU filter is approximate, so a share is valid only because the mining loop recomputes every candidate, and
   // a device mines only after its search kernel passed the device check.
-  test("HooHash mining loop checks the device first and returns only nonces whose canonical hash meets the target", {
-    skip: process.platform === "win32",
-  }, (t) => {
-    const temporary = temporaryDirectory(t);
-    const source = fs.readFileSync(path.join(root, "sycl/hoohash/hoohash.cpp"), "utf8");
+  test("HooHash mining loop checks the device first and returns only nonces whose canonical hash meets the target", hostOnly, t => {
+    const temporary = plainTempDir(t, "mom-hoohash-host-");
+    const source = read("sycl/hoohash/hoohash.cpp");
     const loop = extractBetween(source, "  // A mis-lowered search kernel would report the full rate", "\n}\n");
     const accept = "    if (mom_meets_target_le(hash, target)) {\n", check = "  if (is_test || !state.filter_checked) {\n";
     assert.ok(loop.includes(accept) && loop.includes(check) && loop.trimEnd().endsWith("return hits;"));
@@ -73,47 +49,63 @@ test.describe("HooHash host verification", { concurrency: false }, () => {
       { name: "unchecked", recheck: loop.replace(check, "  if (is_test) {\n"),
         failure: /mining started without the device check/ },
     ]) {
-      const directory = path.join(temporary, name);
-      const executable = path.join(directory, "hoohash-recheck");
-      fs.mkdirSync(directory);
-      fs.writeFileSync(path.join(directory, "recheck.inc"), recheck);
-      compile("c++", [ "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-I", directory,
-        path.join(root, "tests/native/hoohash-recheck.cpp"), "-o", executable ]);
-      const run = spawnSync(executable, [], { encoding: "utf8", timeout: 20000 });
-      assert.equal(run.error, undefined);
-      assert.equal(run.status, failure ? 1 : 0, name + ": " + run.stdout + run.stderr);
-      if (failure) {
-        assert.match(run.stderr, failure);
-      } else {
+      const directory = mkdir(path.join(temporary, name));
+      writeFile(path.join(directory, "recheck.inc"), recheck);
+      const executable = buildCpp(path.join(directory, "hoohash-recheck"), [ "-I", directory, native("hoohash-recheck.cpp") ],
+        { flags: [ "-std=c++17", "-O1", ...cppWarnings ], timeout: 0 });
+      const run = expectRun(executable, [], { status: failure ? 1 : 0, stderr: failure || undefined, timeout: 20000 });
+      if (!failure) {
         assert.match(run.stdout, /^PASS actual-source HooHash host recheck/);
         assert.match(run.stdout, /^failed device check: HooHash GPU filter on gpu1 differs .* 1024 nonces; 0 searches$/m);
       }
     }
   });
 
-  test("HooHash GPU filter matches canonical math on host arithmetic", {
-    skip: process.platform === "win32",
-  }, (t) => {
-    const temporary = temporaryDirectory(t);
+  plainDirectoryTest("HooHash GPU filter matches canonical math on host arithmetic", "mom-hoohash-host-", hostOnly, (temporary) => {
     const executable = path.join(temporary, "hoohash-filter"), mathObject = path.join(temporary, "host-math.o");
-    const source = fs.readFileSync(path.join(root, "sycl/hoohash/hoohash.cpp"), "utf8");
+    const source = read("sycl/hoohash/hoohash.cpp");
     fs.writeFileSync(path.join(temporary, "first.inc"),
       extractBetween(source, "inline uint32_t prepare_first(", "\n// Retain the earliest filter candidate"));
-    compile("cc", [ "-std=c11", ...strict, "-c", path.join(root, "sycl/hoohash/host-math.c"), "-o", mathObject ]);
-    compile("c++", [ "-std=c++17", "-O2", "-fno-fast-math", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror",
-      "-I", temporary, path.join(root, "tests/native/hoohash-filter.cpp"), mathObject, ...hostMath, "-o", executable ]);
-    const run = spawnSync(executable, [ canonicalVector().job.blob_hex, "8192" ],
-      { encoding: "utf8", timeout: 120000 });
-    assert.equal(run.error, undefined);
-    assert.equal(run.status, 0, run.stdout + run.stderr);
-    assert.match(run.stdout, /^0 of 32768 filter digests differ from canonical math$/m);
+    compileC([ "-c", mathSource, "-o", mathObject ]);
+    buildCpp(executable, [ "-I", temporary, native("hoohash-filter.cpp"), mathObject, ...hostMath ],
+      { flags: [ "-std=c++17", "-O2", "-fno-fast-math", "-ffp-contract=off", ...cppWarnings ], timeout: 0 });
+    function filterCounts(blob, count) {
+      const run = spawnSync(executable, [ blob, String(count) ],
+        { encoding: "utf8", timeout: count === 1 ? 20000 : 120000 });
+      assert.equal(run.error, undefined);
+      function differences(filter) {
+        const pattern = new RegExp(`^${filter}: (\\d+) of ${count} filter digests differ from canonical math$`, "m");
+        const counted = pattern.exec(run.stdout);
+        assert.ok(counted, run.stdout + run.stderr);
+        return Number(counted[1]);
+      }
+      const generic = differences("generic"), g21 = differences("G21");
+      assert.equal(run.status, generic || g21 ? 1 : 0, run.stdout + run.stderr);
+      return { generic, g21 };
+    }
+    // Q22 rounding moves a row floor or a branch test on about one nonce in 5,000 (18 of 98,304 random nonces); a
+    // coarser fixed point or truncated coefficients exceed one in 1,024. Every vector nonce matches.
+    const canonical = canonicalVector().job.blob_hex;
+    const counts = filterCounts(canonical, 32768);
+    assert.ok(counts.generic <= 32, `generic differences: ${counts.generic}`);
+    assert.ok(counts.g21 <= 32, `G21 differences: ${counts.g21}`);
+    // The filter's division is exact on its whole range, not only on the nonces above.
+    expectRun(executable, [ "divide", "4000000" ], { timeout: 60000, stdout: /^0 of 4000000 quotients differ$/m });
+    for (const vector of vectors.filter(({ job }) => job.algo === "hoohash")) {
+      assert.deepEqual(filterCounts(vector.job.blob_hex, 1), { generic: 0, g21: 0 }, vector.name);
+    }
     // The fixture can see a difference: on this nonce a row of linear terms sums exactly to the integer 23900, the
     // reference's FP64 chain rounds just below it, and the filter is known to take the other side.
     const integerRow = "2cb9d9d2cc35304a68ca72d1d1b63dd44c49eed65233c6ea39925d55937787f7e9ed27f5f5b38c66" +
       "86200f1eb089230d6d257129fdb7b9f2116fb9ae60aac3deb551fd2627740b5c741f2722e265edcb";
-    const differing = spawnSync(executable, [ integerRow, "1" ], { encoding: "utf8", timeout: 20000 });
-    assert.equal(differing.error, undefined);
-    assert.equal(differing.status, 1, differing.stdout + differing.stderr);
-    assert.match(differing.stdout, /^4 of 4 filter digests differ from canonical math$/m);
+    assert.deepEqual(filterCounts(integerRow, 1), { generic: 1, g21: 1 });
+    // Only the Linux fixture builds the G21 specialization. Its rounding can move a row floor in either direction.
+    if (process.platform === "linux") {
+      const blob = Buffer.from(canonical, "hex");
+      blob.writeBigUInt64LE(4172866530145634458n, 72);
+      assert.deepEqual(filterCounts(blob.toString("hex"), 1), { generic: 1, g21: 0 });
+      blob.writeBigUInt64LE(4172866530145644602n, 72);
+      assert.deepEqual(filterCounts(blob.toString("hex"), 1), { generic: 0, g21: 1 });
+    }
   });
 });

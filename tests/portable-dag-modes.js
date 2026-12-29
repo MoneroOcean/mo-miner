@@ -1,60 +1,37 @@
 "use strict";
 
-const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const test = require("node:test");
+const { test, assert, fs, path, spawnSync, plainTempDir } = require("./common/host-test");
 const { extractCppBlock } = require("./common/cpp-source");
-
-/** @typedef {{kawpow: string, kawpowState: string, etchash: string, etchashState: string, autolykos: string, program: string, internal: string}} SourceVariant */
 
 test.describe("Portable DAG modes", { concurrency: false }, () => {
   const repoRoot = path.join(__dirname, "..");
   const nativeFixture = path.join(__dirname, "native", "portable-dag-test.cpp");
 
-  /**
- * @param {string} message
- * @returns {never}
- */
   function fail(message) { throw new Error(`portable DAG fixture: ${message}`); }
 
-  /**
- * @param {string} source
- * @param {RegExp} pattern
- * @param {string} label
- * @returns {string}
- */
   function extractLine(source, pattern, label) {
     const match = source.match(pattern);
     if (!match) { fail(`missing production line ${label}`); }
     return match[0].replace(/\r$/, "");
   }
 
-  /**
- * @param {string} source
- * @returns {string}
- */
-  function extractPredicate(source) {
-    const start = source.indexOf("if (epoch == new_epoch");
-    if (start < 0) { fail("missing DAG cache reuse predicate"); }
-    const open = source.indexOf("(", start);
-    let depth = 0;
-    for (let index = open; index < source.length; index++) {
-      if (source[index] === "(") { depth++; }
-      if (source[index] === ")") {
-        depth--;
-        if (depth === 0) { return source.slice(open + 1, index).replace(/\s+/g, " ").trim(); }
-      }
-    }
-    fail("unterminated DAG cache reuse predicate");
+  function epochState(name, source, stored, requested) {
+    const ensure = extractCppBlock(source, "  void ensure_epoch(");
+    const guard = ensure.match(/^[ \t]*if\s*\(\s*(ethash_epoch_ready\s*\([^;]*\))\s*\)\s*return\s*;/m);
+    if (!guard) { fail(`missing ${name} DAG cache reuse predicate`); }
+    // Compile the whole caller expression, including *this, the variant comparison and the item size.
+    return [
+      `struct ${name} {`,
+      `  uint32_t epoch, ${stored};`,
+      "  uint64_t light_cache_words, dag_words;",
+      "  const void *light_cache, *dag;",
+      `  bool ready(uint32_t new_epoch, uint32_t ${requested}, uint64_t new_cache_bytes, uint64_t new_dag_bytes) const {`,
+      `    return ${guard[1]};`,
+      "  }",
+      "};",
+    ].join("\n");
   }
 
-  /**
- * @param {SourceVariant} variant
- * @returns {string}
- */
   function generatedHeader(variant) {
     const kawpow = variant.kawpow;
     const etchash = variant.etchash;
@@ -89,35 +66,23 @@ test.describe("Portable DAG modes", { concurrency: false }, () => {
       "struct PortableResultState { sycl::queue queue; MomBufferAllocation<unsigned> portable_results;",
       extractCppBlock(variant.autolykos, "  void ensure_portable_results(") + "};",
       fastMod,
-      "inline bool etchash_cache_key_matches(",
-      "    const uint32_t epoch, const uint32_t new_epoch, const uint32_t seed_epoch,",
-      "    const uint32_t new_seed_epoch, const uint64_t light_cache_words,",
-      "    const uint64_t new_light_cache_words, const uint64_t dag_words,",
-      "    const uint64_t new_dag_words, const void* const light_cache, const void* const dag) {",
-      "  return " + extractPredicate(variant.etchashState) + ";",
-      "}",
-      "inline bool kawpow_cache_key_matches(",
-      "    const uint32_t epoch, const uint32_t new_epoch, const uint64_t light_cache_words,",
-      "    const uint64_t new_light_cache_words, const uint64_t dag_words,",
-      "    const uint64_t new_dag_words, const void* const light_cache, const void* const dag) {",
-      "  return " + extractPredicate(variant.kawpowState) + ";",
-      "}",
+      extractCppBlock(variant.dag, "inline bool ethash_dag_words_addressable"),
+      extractCppBlock(variant.epoch, "bool ethash_epoch_ready"),
+      epochState("EtchashState", variant.etchashState, "seed_epoch", "new_seed_epoch"),
+      epochState("KawpowState", variant.kawpowState, "dataset_parents", "new_parents"),
       "} // namespace portable_fixture",
       "",
     ].join("\n");
   }
 
-  /**
- * @param {boolean} crlf
- * @returns {SourceVariant}
- */
   function readSources(crlf) {
-  /** @param {string} relative @returns {string} */
     const read = (relative) => {
       const source = fs.readFileSync(path.join(repoRoot, relative), "utf8");
-      return crlf ? source.replace(/\n/g, "\r\n") : source;
+      return source.replace(/\r?\n/g, crlf ? "\r\n" : "\n");
     };
     return {
+      dag: read("sycl/ethash-dag.inc"),
+      epoch: read("sycl/ethash-epoch.inc"),
       kawpow: read("sycl/kawpow/kawpow.cpp"),
       kawpowState: read("sycl/kawpow/state.inc"),
       etchash: read("sycl/etchash/etchash.cpp"),
@@ -128,13 +93,6 @@ test.describe("Portable DAG modes", { concurrency: false }, () => {
     };
   }
 
-  /**
- * @param {SourceVariant} variant
- * @param {string} compiler
- * @param {string} root
- * @param {string} label
- * @returns {void}
- */
   function runVariant(variant, compiler, root, label) {
     const includeDir = path.join(root, label);
     fs.mkdirSync(includeDir);
@@ -156,8 +114,7 @@ test.describe("Portable DAG modes", { concurrency: false }, () => {
     skip: process.platform === "win32" ? "requires a host C++ compiler" : false,
   }, (t) => {
     const compiler = process.env["CXX"] || "c++";
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), "mom-portable-dag-"));
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const root = plainTempDir(t, "mom-portable-dag-");
     runVariant(readSources(false), compiler, root, "lf");
     runVariant(readSources(true), compiler, root, "crlf");
   });

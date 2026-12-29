@@ -7,17 +7,13 @@
 const { format } = require("node:util");
 const fs = require("node:fs");
 
-/** @type {ConsoleMethod[]} */
 const METHODS = [ "log", "info", "warn", "error" ];
 const MAX_BUFFERED_CHARACTERS = 256 * 1024;
 
-/** @typedef {"log" | "info" | "warn" | "error"} ConsoleMethod */
-/** @type {Array<{method: ConsoleMethod, text: string}>} */
 const buffered = [];
 let bufferedCharacters = 0;
 let flushed = false;
 
-/** @param {ConsoleMethod} method @param {unknown[]} args */
 function bufferConsoleOutput(method, args) {
   const text = format(...args);
   const retained = text.length > MAX_BUFFERED_CHARACTERS ? text.slice(-MAX_BUFFERED_CHARACTERS) : text;

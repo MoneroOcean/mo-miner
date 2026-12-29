@@ -1,22 +1,9 @@
-#include <algorithm>
-#include <array>
-#include <chrono>
-#include <cmath>
-#include <cstdio>
-#include <cstdint>
-#include <limits>
-#include <memory>
-#include <stdexcept>
-#include <string>
-#include <vector>
+#include "selection-fixture.h"
 
 struct ZHashSpec {
   static constexpr unsigned header_length = 1, proof_indices = 2, solution_length = 2;
 };
 #include "reports.inc"
-static void require(bool condition, const char* message) {
-  if (!condition) throw std::logic_error(message);
-}
 namespace fixture_clock {
 static unsigned reads;
 static std::array<double, 6> elapsed;
@@ -35,6 +22,12 @@ struct Control {
   int fault_call = -1, throw_call = -1, mismatch_call = -1, mismatch_kind = 0;
   SessionStatus fault = SessionStatus::device_error, safe_status = SessionStatus::solved;
   bool safe_mismatch = false, safe_throw = false, fail_allocation = false, empty = false;
+  std::uint32_t fast_roots = 0, safe_roots = 0; // zero-root counts of the fast and safe attempts
+  double safe_stage_ms = 0;
+  void overflowAt(int step) {
+    fault_call = step;
+    fault = SessionStatus::capacity_overflow;
+  }
   RunReport result(bool partition, bool safe) {
     calls.push_back(safe ? 2 : partition ? 1 : 0);
     const unsigned call = safe ? 0 : ++fast_calls;
@@ -45,18 +38,13 @@ struct Control {
     report.device_bytes = 1000 + call;
     report.root_count = call;
     report.flat_counts.fill(call);
-    report.stage_ms.fill(call);
-    if (!empty) {
-      Solution a{}, b{};
-      a.encoded = {1, 2};
-      b.encoded = {3, 4};
-      report.solutions = partition ? std::vector<Solution>{b, a} : std::vector<Solution>{a, b};
-    }
-    if ((!safe && static_cast<int>(call) == mismatch_call) || (safe && safe_mismatch)) {
-      if (mismatch_kind == 0) report.solutions.back().encoded[1] ^= 1;
-      else if (mismatch_kind == 1) report.solutions.pop_back();
-      else report.status = SessionStatus::no_solution;
-    }
+    report.stage_ms.fill(safe ? safe_stage_ms : call);
+    report.zero_root_count = safe ? safe_roots : fast_roots;
+    const bool mismatch = safe ? safe_mismatch : static_cast<int>(call) == mismatch_call;
+    if (!empty)
+      report.solutions =
+          proof_pair<Solution>(partition, mismatch && mismatch_kind == 0, mismatch && mismatch_kind == 1);
+    if (mismatch && mismatch_kind == 2) report.status = SessionStatus::no_solution;
     if (safe || static_cast<int>(call) == fault_call) {
       report.status = safe ? safe_status : fault;
       if (report.status == SessionStatus::device_error || report.status == SessionStatus::capacity_overflow)
@@ -65,60 +53,54 @@ struct Control {
     return report;
   }
 };
-struct Device {
-  bool cuda;
-};
-struct Queue {
-  Control* control;
-  bool cuda;
-  Device get_device() const { return {cuda}; }
-};
-[[maybe_unused]] static bool mom_is_cuda(Device device) { return device.cuda; }
 struct SessionOptions {};
-struct FastSession {
+template <bool Safe> struct ArenaSession {
   Control& control;
   bool cuda_partition_ = false;
-  FastSession(Queue queue, const SessionOptions&) : control(*queue.control) {
+  ArenaSession(Queue queue, const SessionOptions&) : control(*queue.control) {
     require(!control.active_fast && !control.active_safe, "overlapping arenas");
-    ++control.fast_created;
-    ++control.active_fast;
+    if (Safe && control.fail_allocation) throw std::bad_alloc();
+    if (!Safe) ++control.fast_created;
+    ++active();
   }
-  ~FastSession() { --control.active_fast; }
+  unsigned& active() { return Safe ? control.active_safe : control.active_fast; }
+  ~ArenaSession() { --active(); }
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
 #include "set_cuda_partition.inc"
-  const char* cuda_partition_plan_name() const { return "plain"; } // only named in the selection log line
+  const char* cuda_partition_plan_name() const { return "plain"; }
 #endif
   RunReport run(const std::uint8_t (&header)[ZHashSpec::header_length]) {
-    require(header[0] == 0x3a, "calibration changed its header");
-    return control.result(cuda_partition_, false);
+    require(header[0] == 0x3a, "calibration or retry changed its header");
+    return control.result(!Safe && cuda_partition_, Safe);
   }
 };
-template <typename = void> struct Session {
-  Control& control;
-  Session(Queue queue, const SessionOptions&) : control(*queue.control) {
-    require(!control.active_fast && !control.active_safe, "safe allocation before fast release");
-    if (control.fail_allocation) throw std::bad_alloc();
-    ++control.active_safe;
-  }
-  ~Session() { --control.active_safe; }
-  RunReport run(const std::uint8_t (&header)[ZHashSpec::header_length]) {
-    require(header[0] == 0x3a, "retry changed its header");
-    return control.result(false, true);
-  }
-};
+using FastSession = ArenaSession<false>;
+template <typename = void> using Session = ArenaSession<true>;
 struct MiningState {
-  using Fast = FastSession;  // StateT's session parameter
+  using Fast = FastSession; // StateT's session parameter
   Control control;
   Queue queue;
   SessionOptions session_options;
   std::unique_ptr<FastSession> fast_session;
-  bool profile;
-  bool compare_only = false;
+  bool profile, compare_only = false;
   unsigned profile_reports = 0;
+  ProfileTotals profile_totals;
+  static constexpr unsigned fast_window = 256;
+#ifdef MOM_SYCL_ADAPTIVECPP_CUDA
+#include "cuda_schedule_override.inc"
+  int cuda_schedule_ = cuda_schedule_override();
+#else
   int cuda_schedule_ = -1;
-  MiningState(bool profiling = false, bool cuda = true) : queue{&control, cuda}, profile(profiling) {
+#endif
+  MiningState(bool profiling = false, bool cuda = true) : queue{{cuda}, &control}, profile(profiling) {
     fixture_clock::reads = 0;
     fixture_clock::elapsed = {1, .9, 1, .9, .9, 1};
+    create_fast_session();
+  }
+  // Recreate an already selected schedule before exercising the retry path.
+  void restoreSchedule(int choice) {
+    cuda_schedule_ = choice;
+    fast_session.reset();
     create_fast_session();
   }
 #include "compare_retry.inc"
@@ -136,14 +118,7 @@ static void expect_calls(const MiningState& state, std::initializer_list<int> ex
 }
 
 static void expect_runtime_fault(MiningState& state, bool safe = false) {
-  try {
-    state.run(header, safe);
-  } catch (const std::runtime_error& error) {
-    require(std::string(error.what()) == (safe ? "safe runtime fault" : "fast runtime fault"),
-            "runtime fault replaced");
-    return;
-  }
-  throw std::logic_error("runtime fault masked");
+  expect_runtime_error([&] { state.run(header, safe); }, safe ? "safe runtime fault" : "fast runtime fault");
 }
 
 static void checks() {
@@ -172,8 +147,7 @@ static void checks() {
       const auto report = mismatch.run(header, false);
       require(report.status == SessionStatus::device_error && report.error == "ZHash CUDA scheduling proof mismatch",
               "full proof/status mismatch ignored");
-      require(mismatch.cuda_schedule_ == -1 && mismatch.control.fast_calls == static_cast<unsigned>(step),
-              "proof mismatch cached or continued");
+      TEST_REQUIRE(mismatch.cuda_schedule_ == -1 && mismatch.control.fast_calls == static_cast<unsigned>(step));
     }
   for (unsigned step = 2; step < 6; ++step)
     for (double invalid :
@@ -189,19 +163,15 @@ static void checks() {
   require(sum_overflow.cuda_schedule_ == 0, "nonfinite timing sum selected partition");
   MiningState empty;
   empty.control.empty = true;
-  require(empty.run(header, false).status == SessionStatus::no_solution && empty.cuda_schedule_ == 1,
-          "matching empty proof sets rejected");
+  TEST_REQUIRE(empty.run(header, false).status == SessionStatus::no_solution && empty.cuda_schedule_ == 1);
   for (int step = 1; step <= 6; ++step) {
     MiningState device;
     device.control.fault_call = step;
     const auto report = device.run(header, true);
-    require(report.status == SessionStatus::device_error && report.error == "fast reported fault",
-            "device fault masked by safe retry");
-    require(device.cuda_schedule_ == -1 && device.control.fast_calls == static_cast<unsigned>(step),
-            "device fault cached or continued");
+    TEST_REQUIRE(report.status == SessionStatus::device_error && report.error == "fast reported fault");
+    TEST_REQUIRE(device.cuda_schedule_ == -1 && device.control.fast_calls == static_cast<unsigned>(step));
     MiningState overflow;
-    overflow.control.fault_call = step;
-    overflow.control.fault = SessionStatus::capacity_overflow;
+    overflow.control.overflowAt(step);
     require(overflow.run(header, false).status == SessionStatus::solved, "bounded overflow did not retry");
     require(overflow.cuda_schedule_ == 0 && !overflow.fast_session->cuda_partition_ &&
                 overflow.control.fast_calls == static_cast<unsigned>(step) && overflow.control.calls.back() == 2,
@@ -211,9 +181,21 @@ static void checks() {
     MiningState thrown;
     thrown.control.throw_call = step;
     expect_runtime_fault(thrown);
-    require(thrown.cuda_schedule_ == -1 && thrown.control.fast_calls == static_cast<unsigned>(step),
-            "runtime fault cached or retried");
+    TEST_REQUIRE(thrown.cuda_schedule_ == -1 && thrown.control.fast_calls == static_cast<unsigned>(step));
   }
+  // MOM_ZHASH_CUDA_SCHEDULE skips the probe, also while profiling (which otherwise times only flat).
+  for (const auto& [value, choice] : {std::pair{"flat", 0}, std::pair{"partitioned", 1}}) {
+    setenv("MOM_ZHASH_CUDA_SCHEDULE", value, 1);
+    for (bool profile : {false, true}) {
+      MiningState forced(profile);
+      forced.run(header, false);
+      expect_calls(forced, {choice});
+      TEST_REQUIRE(forced.cuda_schedule_ == choice && forced.fast_session->cuda_partition_ == (choice == 1));
+    }
+  }
+  setenv("MOM_ZHASH_CUDA_SCHEDULE", "tiled", 1);
+  require(test::throws<std::string>([] { MiningState invalid; }), "invalid schedule override accepted");
+  unsetenv("MOM_ZHASH_CUDA_SCHEDULE");
 #else
   expect_calls(base, {0});
 #endif
@@ -225,26 +207,21 @@ static void checks() {
   }
   for (int choice : {0, 1}) {
     MiningState later;
-    later.cuda_schedule_ = choice;
-    later.fast_session.reset();
-    later.create_fast_session();
+    later.restoreSchedule(choice);
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
     const int effective_choice = choice;
     require(later.fast_session->cuda_partition_ == (choice == 1), "recreated session lost preference");
 #else
     const int effective_choice = 0;
 #endif
-    later.control.fault_call = 1;
-    later.control.fault = SessionStatus::capacity_overflow;
+    later.control.overflowAt(1);
     later.run(header, false);
     expect_calls(later, {effective_choice, 2});
     require(later.fast_session != nullptr, "successful safe retry failed to restore fast session");
     later.run(header, false);
     require(later.control.calls.back() == effective_choice, "safe retry lost cached schedule");
     MiningState device;
-    device.cuda_schedule_ = choice;
-    device.fast_session.reset();
-    device.create_fast_session();
+    device.restoreSchedule(choice);
     device.control.fault_call = 1;
     const auto device_report = device.run(header, true);
     require(device_report.status == SessionStatus::device_error && device_report.error == "fast reported fault" &&
@@ -252,17 +229,13 @@ static void checks() {
             "cached device fault changed preference or was masked");
     expect_calls(device, {effective_choice});
     MiningState runtime;
-    runtime.cuda_schedule_ = choice;
-    runtime.fast_session.reset();
-    runtime.create_fast_session();
+    runtime.restoreSchedule(choice);
     runtime.control.throw_call = 1;
     expect_runtime_fault(runtime);
     expect_calls(runtime, {effective_choice});
     for (auto status : {SessionStatus::device_error, SessionStatus::capacity_overflow}) {
       MiningState failure;
-      failure.cuda_schedule_ = choice;
-      failure.fast_session.reset();
-      failure.create_fast_session();
+      failure.restoreSchedule(choice);
       failure.control.safe_status = status;
       const auto report = failure.run(header, true);
       require(report.status == status && report.error == "safe reported fault", "safe fault overwritten");
@@ -272,10 +245,7 @@ static void checks() {
   }
   MiningState allocation(true);
   allocation.control.fail_allocation = true;
-  try {
-    allocation.run(header, true);
-    require(false, "safe allocation failure swallowed");
-  } catch (const std::bad_alloc&) {}
+  require(test::throws<std::bad_alloc>([&] { allocation.run(header, true); }), "safe allocation failure swallowed");
   require(!allocation.fast_session && !allocation.control.active_safe, "arena survived failed safe allocation");
   MiningState logging(true);
   logging.compare_only = logging.control.safe_mismatch = true;
@@ -292,14 +262,44 @@ static void checks() {
     if (mismatch) require(report.error == "ZHash compact and safe layouts disagree", "wrong proof mismatch error");
     expect_calls(forced, {0, 2});
   }
-  std::puts("PASS actual-source ZHash scheduling selection");
+  // MOM_ZHASH_PROFILE: fast-layout overflows that a safe retry repeated, then means over a full period.
+  MiningState profiled(true, false);
+  profiled.control.overflowAt(1);
+  profiled.run(header, false);
+  profiled.run(header, false);
+  TEST_REQUIRE(profiled.profile_totals.overflows == 1 && profiled.profile_totals.parent_misses == 0 &&
+               profiled.profile_totals.retries == 1);
+  // A fast attempt with 300 roots overflows and the safe retry finds 150: the roots over the fast window and the six
+  // stage times are the fast attempt's, the retry's device time is counted apart and not as unstaged time.
+  {
+    MiningState retried(true, false);
+    retried.control.overflowAt(1);
+    retried.control.fast_roots = 300;
+    retried.control.safe_roots = 150;
+    retried.control.safe_stage_ms = 10;
+    const RunReport report = retried.run(header, false);
+    require(report.zero_root_count == 150, "the safe retry's report is the solve's");
+    ProfileTotals& totals = retried.profile_totals;
+    totals.solve(report, 100, MiningState::fast_window);
+    TEST_REQUIRE(totals.retries == 1 && totals.overflows == 1 && totals.roots_over_window == 1 &&
+                 totals.roots_max == 300 && totals.roots == 300);
+    TEST_REQUIRE(totals.stage_ms[0] == 1 && totals.stage_ms[5] == 1 && totals.retry_ms == 60 &&
+                 totals.staged_ms == 66 && totals.wall_ms == 100 && !totals.retrying);
+  }
+  ProfileTotals totals;
+  RunReport sample;
+  sample.stage_ms = {1, 2, 3, 4, 5, 6};
+  sample.zero_root_count = 300;
+  sample.solutions.resize(2);
+  for (unsigned i = 1; i < ProfileTotals::period; ++i) {
+    totals.fast(sample, 256, false);
+    require(!totals.solve(sample, 30, 256), "profile summary before its period");
+  }
+  TEST_REQUIRE(totals.solves == ProfileTotals::period - 1 && totals.roots_over_window == totals.solves &&
+               totals.roots_max == 300 && totals.staged_ms == 21.0 * totals.solves &&
+               totals.solutions == 2.0 * totals.solves);
+  totals.fast(sample, 256, false);
+  TEST_REQUIRE(totals.solve(sample, 30, 256) && totals.solves == 0 && totals.wall_ms == 0);
 }
 
-int main() {
-  try {
-    checks();
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "FAIL: %s\n", error.what());
-    return 1;
-  }
-}
+int main() { return run_checked_test("PASS actual-source ZHash scheduling selection", checks, "FAIL: "); }

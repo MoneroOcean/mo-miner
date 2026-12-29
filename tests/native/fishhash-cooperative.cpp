@@ -1,26 +1,18 @@
-#include <algorithm>
-#include <cassert>
 #include <chrono>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <initializer_list>
-#include <limits>
-#include <optional>
-#include <string>
+#define MOM_TEST_CUSTOM_DEVICE
+#include "fault-harness.h"
 #include "../../sycl/workgroup-limits.h"
 
 constexpr unsigned FISH_TEAM = 16, FISH_STAGE_BYTES = 96, HASH_LEN = 32;
-constexpr bool mom_sycl_portable_opencl = false;
-constexpr bool fishhash_large_grf = true;
-struct Device {
+constexpr bool mom_sycl_portable_opencl = false, fishhash_large_grf = true;
+namespace sycl {
+struct device {
   unsigned local_bytes = 8192;
-  bool subgroup16 = true, gpu = true, subgroup8 = true;
-  bool bmg_g21 = false;
+  bool subgroup16 = true, gpu = true, subgroup8 = true, bmg_g21 = false;
   bool is_gpu() const { return gpu; }
 };
-namespace sycl { using device = Device; }
+} // namespace sycl
+using Device = sycl::device;
 struct Result {
   unsigned count;
   uint8_t hash[1][HASH_LEN];
@@ -68,15 +60,12 @@ int main() {
   setenv("MOM_FISHHASH_COOP", "1", 1);
   State unsupported{{}, nullptr, 0};
   int unavailableChoice = -1;
-  assert(!selectCooperative(unsupported, unavailableChoice, "fixture", true, [](bool, unsigned, bool) {
-    assert(false);
-    return 0;
-  }));
   // An explicit override skips the probe in both directions; "false" used to force it on.
   const auto unprobed = [](bool, unsigned, bool) {
     assert(false);
     return 0;
   };
+  assert(!selectCooperative(unsupported, unavailableChoice, "fixture", true, unprobed));
   State forced{{}, nullptr, 128};
   int forcedChoice = -1;
   assert(selectCooperative(forced, forcedChoice, "fixture", true, unprobed));

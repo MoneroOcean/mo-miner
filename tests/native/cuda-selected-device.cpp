@@ -1,8 +1,8 @@
 // Compile the actual tiny device-selection methods without SYCL/CUDA libraries or hardware.
+#include "cuda-fixture.h"
 #include <cassert>
 #include <cstdio>
-#include <stdexcept>
-using CUdevice = int;
+#include "test-check.h"
 namespace sycl {
 enum class backend { cuda, ext_oneapi_cuda };
 struct device {
@@ -21,10 +21,7 @@ int main() {
   for (int ordinal : {5, 11}) {
     assert(PearlSelection::native_device(sycl::device{ordinal}) == ordinal);
   }
-  unsigned failures = 0;
-  try {
-    PearlSelection::native_device(sycl::device{7, true});
-  } catch (const std::runtime_error&) { ++failures; }
-  assert(failures == 1);
+  const bool failed = test::throws<std::runtime_error>([] { PearlSelection::native_device(sycl::device{7, true}); });
+  assert(failed);
   std::puts("Selected native CUDA ordinals and interop errors preserved; GPU calls=0");
 }

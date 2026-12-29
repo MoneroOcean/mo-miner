@@ -3,182 +3,15 @@
 // for hit, for batches that end inside a team, a walk, a warp and a work-group, across a 32-bit nonce carry and the
 // 64-bit wrap, for the test-mode hit, both hashes of one walk, and a hit list past its capacity; and
 // submit_etchash_search_gpu must pick the team kernel of the shape mom::nvidia::etchash_team_search gives the SM.
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <barrier>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <deque>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <random>
-#include <string>
-#include <thread>
-#include <vector>
 
 #include "../../sycl/nvidia-features.h" // the SM gates only: the device query below stands in for the driver's
 
-// Host stand-in for the SYCL subset the search kernels use. Every work-item of a work-group runs on its own thread, so
-// the work-group barrier and the 32-lane sub-group shuffles of NVIDIA hardware synchronize for real. A work-item that
-// returns leaves its barriers, so the lanes still running complete a shuffle without it; a shuffle that reads a lane
-// which took no part (undefined on the device) fails the test, as does a local index past its range.
-namespace host {
-constexpr unsigned warp = 32;
-
-[[noreturn]] inline void fail(const char* const message) {
-  std::fprintf(stderr, "FAIL: %s\n", message);
-  std::abort();
-}
-
-struct Slot {
-  std::uint32_t value, collective; // collective: the writer's shuffle count, plus one
-};
-struct SubGroup {
-  explicit SubGroup(const unsigned lanes) : sync(lanes) {}
-  std::barrier<> sync;
-  std::array<std::array<Slot, warp>, 2> slots{};
-};
-struct WorkGroup {
-  WorkGroup(const unsigned size, const std::size_t local_words) : barrier(size), local(local_words, 0xa5a5a5a5u) {
-    for (unsigned first = 0; first < size; first += warp) sub_groups.emplace_back(std::min(size - first, warp));
-  }
-  std::barrier<> barrier;
-  std::deque<SubGroup> sub_groups; // barriers cannot move
-  std::vector<std::uint32_t> local;
-};
-inline thread_local WorkGroup* work_group = nullptr;
-inline thread_local std::uint32_t collectives = 0;
-
-// The kernel name of the last launch, as the address of kernel_tag<Name>.
-template <typename Name> inline char kernel_tag;
-inline const char* last_kernel = nullptr;
-} // namespace host
-
-namespace sycl {
-enum class memory_order { relaxed };
-enum class memory_scope { device };
-namespace access {
-enum class address_space { global_space };
-enum class fence_space { local_space };
-} // namespace access
-
-template <int Dimensions = 1> struct range {
-  range(const std::size_t value) : size(value) {}
-  std::size_t size;
-};
-template <int Dimensions = 1> struct nd_range {
-  nd_range(const range<1> global_range, const range<1> local_range)
-      : global(global_range.size), local(local_range.size) {}
-  std::size_t global, local;
-};
-struct event {};
-struct device {
-  int sm; // the compute capability the stand-in device query reports
-};
-template <typename T, int N> struct vec {
-  T values[N];
-  T& operator[](const int index) { return values[index]; }
-  const T& operator[](const int index) const { return values[index]; }
-};
-
-struct sub_group {
-  unsigned index, lane, size;
-  std::array<unsigned, 1> get_local_id() const { return {lane}; }
-};
-// Every running lane publishes its value; each reads its source once all of them have.
-inline std::uint32_t select_from_group(const sub_group sg, const std::uint32_t value, const std::uint32_t source) {
-  host::SubGroup& lanes = host::work_group->sub_groups[sg.index];
-  const std::uint32_t collective = ++host::collectives;
-  auto& slots = lanes.slots[collective % 2];
-  slots[sg.lane] = {value, collective};
-  lanes.sync.arrive_and_wait();
-  if (source >= sg.size || slots[source].collective != collective) host::fail("shuffle from a lane that took no part");
-  return slots[source].value;
-}
-
-template <int Dimensions = 1> struct nd_item {
-  std::size_t group_id;
-  unsigned local_id, local_range;
-  std::size_t get_group(int) const { return group_id; }
-  std::size_t get_local_id(int) const { return local_id; }
-  sub_group get_sub_group() const {
-    const unsigned first = local_id / host::warp * host::warp;
-    return {local_id / host::warp, local_id - first, std::min(local_range - first, host::warp)};
-  }
-  void barrier(access::fence_space) const { host::work_group->barrier.arrive_and_wait(); }
-};
-
-template <typename T, memory_order, memory_scope, access::address_space> class atomic_ref {
-public:
-  explicit atomic_ref(T& value) : value_(value) {}
-  T fetch_add(const T operand) const { return value_.fetch_add(operand, std::memory_order_relaxed); }
-
-private:
-  std::atomic_ref<T> value_;
-};
-
-class handler {
-public:
-  std::size_t reserve(const std::size_t words) {
-    const std::size_t offset = words_;
-    words_ += words;
-    return offset;
-  }
-  template <typename Name, typename Kernel> void parallel_for(const nd_range<1> launch, const Kernel kernel) {
-    host::last_kernel = &host::kernel_tag<Name>;
-    if (launch.local == 0 || launch.global % launch.local) host::fail("work-groups do not tile the range");
-    const auto size = static_cast<unsigned>(launch.local);
-    for (std::size_t group_id = 0; group_id < launch.global / launch.local; ++group_id) {
-      host::WorkGroup group(size, words_);
-      std::vector<std::thread> items;
-      for (unsigned item = 0; item < size; ++item)
-        items.emplace_back([&, item] {
-          host::work_group = &group;
-          host::collectives = 0;
-          kernel(nd_item<1>{group_id, item, size});
-          group.sub_groups[item / host::warp].sync.arrive_and_drop();
-          group.barrier.arrive_and_drop();
-        });
-      for (std::thread& item : items) item.join();
-    }
-  }
-
-private:
-  std::size_t words_ = 0;
-};
-
-template <typename T, int Dimensions = 1> class local_accessor {
-  static_assert(sizeof(T) == sizeof(std::uint32_t));
-
-public:
-  local_accessor(const range<1> size, handler& h) : offset_(h.reserve(size.size)), size_(size.size) {}
-  T& operator[](const std::size_t index) const {
-    if (index >= size_) host::fail("local accessor index past its range");
-    return reinterpret_cast<T&>(host::work_group->local[offset_ + index]);
-  }
-
-private:
-  std::size_t offset_, size_;
-};
-
-class queue {
-public:
-  explicit queue(const int sm) : device_{sm} {}
-  device get_device() const { return device_; }
-  template <typename CommandGroup> event submit(const CommandGroup command_group) {
-    handler h;
-    command_group(h);
-    return {};
-  }
-
-private:
-  device device_;
-};
-} // namespace sycl
+#define MOM_HOST_SYCL_DROP_ON_RETURN
+#include "host-sycl.h"
+#include "test-check.h"
 
 namespace mom::nvidia {
 inline int compute_capability(const sycl::device& device) { return device.sm; }
@@ -196,10 +29,14 @@ inline int compute_capability(const sycl::device& device) { return device.sm; }
 
 #include "../../sycl/pow-hits.h"
 #include "../../sycl/pow-target.h"
-#include "../../xmrig/3rdparty/libethash/ethash.h"
+#include "../../sycl/etchash/ethash.h"
+#include "../../xmrig/base/crypto/sha3.h"
 
 // device.inc's pool-seed lookup, which the search never calls.
 ethash_h256_t ethash_get_seedhash(const uint64_t) { return {}; }
+extern "C" sha3_return_t sha3_HashBuffer(unsigned, SHA3_FLAGS, const void*, unsigned, void*, unsigned) {
+  return SHA3_RETURN_BAD_PARAMS;
+}
 
 namespace mom_etchash {
 #include "../../sycl/etchash/device.inc"
@@ -258,11 +95,7 @@ Hit reference(const Dag& dag, const uint8_t header[32], const uint64_t nonce) {
   return hit;
 }
 
-unsigned failures = 0;
-void expect(const bool ok, const std::string& what) {
-  if (ok) return;
-  if (++failures <= 20) std::fprintf(stderr, "MISMATCH %s\n", what.c_str());
-}
+test::Failures expect{"MISMATCH ", stderr, 0, 20};
 
 struct Run {
   uint32_t count;
@@ -300,7 +133,8 @@ void check(const Kernel& kernel, const Dag& dag, const uint8_t header[32], const
   const Run got = launch(kernel.search, q, dag, header, start, intensity, target, is_test);
   const std::string at = std::string(kernel.name) + " " + what + ", start " + std::to_string(start) + ", intensity " +
                          std::to_string(intensity);
-  expect(got.count == want.size(), at + ": count " + std::to_string(got.count) + ", want " + std::to_string(want.size()));
+  expect(got.count == want.size(),
+         at + ": count " + std::to_string(got.count) + ", want " + std::to_string(want.size()));
   if (want.size() <= GPU_MAX_HITS) {
     expect(got.hits == want, at + ": hits differ");
   } else {
@@ -333,9 +167,8 @@ int main() {
     // Targets: the k smallest hashes (k up to the capacity, compared whole), the median (count only past the
     // capacity), and two hashes of one walk, the team's hashes 2m and 2m+1 with the lowest larger hash.
     std::vector<Hit> by_hash(all);
-    std::sort(by_hash.begin(), by_hash.end(), [](const Hit& a, const Hit& b) {
-      return std::memcmp(a.hash, b.hash, HASH_LEN) < 0;
-    });
+    std::sort(by_hash.begin(), by_hash.end(),
+              [](const Hit& a, const Hit& b) { return std::memcmp(a.hash, b.hash, HASH_LEN) < 0; });
     const uint8_t* const smallest = by_hash[std::min<uint32_t>(intensity, GPU_MAX_HITS) - 1].hash;
     const uint8_t* const median = by_hash[(intensity - 1) / 2].hash;
     const uint8_t* pair = ones;
@@ -355,12 +188,9 @@ int main() {
   // The batch limit holds before any launch.
   for (const Kernel& kernel : kernels) {
     sycl::queue q(61);
-    bool thrown = false;
-    try {
-      kernel.search(q, nullptr, 0, nullptr, {}, std::numeric_limits<uint32_t>::max(), nullptr, nullptr, false);
-    } catch (const std::string& error) {
-      thrown = error == "Etchash intensity is too large";
-    }
+    const bool thrown = test::throws<std::string>([&] {
+      kernel.search(q, nullptr, 0, nullptr, {}, UINT32_MAX, nullptr, nullptr, false);
+    }, [](const auto& error) { return error == "Etchash intensity is too large"; });
     expect(thrown, std::string(kernel.name) + ": batch limit");
   }
 
@@ -388,10 +218,6 @@ int main() {
            "dispatch at SM " + std::to_string(sm));
   }
 
-  if (failures) {
-    std::fprintf(stderr, "Etchash search: %u mismatches\n", failures);
-    return 1;
-  }
+  if (expect.count) return test::failure("Etchash search: %u mismatches\n", expect.count);
   std::printf("Etchash search kernels match the scalar reference over %zu batch shapes\n", std::size(shapes));
-  return 0;
 }

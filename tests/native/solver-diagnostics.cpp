@@ -1,11 +1,5 @@
-#include <algorithm>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <exception>
-#include <optional>
-#include <vector>
+#define MOM_TEST_CUSTOM_QUEUE
+#include "fault-harness.h"
 #include "mom_env_flag.inc" // the production on/off switch parser (sycl/lib-internal.h)
 
 static unsigned copies, waits, reports;

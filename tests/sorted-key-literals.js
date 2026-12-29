@@ -13,9 +13,7 @@ const comparison = /\.sort\(\)\.join\(\s*"([^"]*)"\s*\)\s*[!=]==\s*"([^"]*)"|"([
 
 test("sorted-key comparison literals are themselves sorted", () => {
   // Walk the tree instead of asking git: test runs also use exported archives without .git.
-  /** @type {string[]} */
   const files = [];
-  /** @param {string} dir */
   const walk = dir => {
     for (const entry of fs.readdirSync(path.join(repo, dir), { withFileTypes: true })) {
       const name = path.posix.join(dir, entry.name);

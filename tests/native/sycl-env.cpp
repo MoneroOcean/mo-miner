@@ -2,13 +2,10 @@
 // starts; the compute thread never writes the environment while other threads read it.
 #include "async-worker.h"
 
-#include <cassert>
+#include "test-common.h"
 #include <condition_variable>
-#include <cstdlib>
-#include <cstring>
 #include <mutex>
 #include <thread>
-#include <vector>
 
 static std::mutex setenv_mutex;
 static std::vector<std::thread::id> setenv_threads;
@@ -107,5 +104,4 @@ static void test_loop_thread_publication() {
 int main() {
   test_publication();
   test_loop_thread_publication();
-  return 0;
 }

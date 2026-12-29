@@ -1,9 +1,5 @@
-#include <algorithm>
+#include "test-common.h"
 #include <chrono>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <thread>
 
 using HANDLE = void*;

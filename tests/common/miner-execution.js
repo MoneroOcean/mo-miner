@@ -1,37 +1,6 @@
 "use strict";
 
-/** @typedef {{code: number | null, signal: NodeJS.Signals | null, error: Error | null, stdout: string, stderr: string}} RunResult */
-/** @typedef {{stdout?: Buffer, stderr?: Buffer}} OutputBuffers */
-/** @typedef {RunResult & {[key: symbol]: OutputBuffers | undefined}} BufferedRunResult */
-/** @typedef {import("node:events").EventEmitter & {
- * stdin: import("node:stream").Writable | null,
- * stdout: import("node:stream").Readable,
- * stderr: import("node:stream").Readable,
- * }} MinerProcess */
-/** @typedef {{skipped: true, reason: string}} SkipResult */
-/** @typedef {{skipped: false}} TestResult */
-/** @typedef {{hashrate: number, dev: string | undefined, stdout: string, stderr: string}} BenchSample */
-/** @typedef {{parseReportedAlgoParam: (reported: string) => Partial<HashJob>}} CompilerPolicy */
-/**
- * @template {MinerProcess} TChild
- * @template TTimer
- * @typedef {{compilerPolicy: CompilerPolicy, getAutoAlgoParams: (env: TestEnvironment) => Promise<Record<string, string>>,
- * runNode: (args: string[], options?: {timeoutMs?: number | undefined, env?: TestEnvironment | undefined}) => Promise<BufferedRunResult>,
- * formatFailure: (title: string, args: string[], result: RunResult) => string,
- * emitGitHubError: (title: string, message: string) => void,
- * isMissingGpuOutput: (result: RunResult) => boolean,
- * spawnMiner: (args: string[], env?: TestEnvironment) => TChild,
- * appendOutput: (result: BufferedRunResult, stream: "stdout" | "stderr", chunk: Buffer | string) => void,
- * createRunResult: () => BufferedRunResult, killProcessTree: (child: TChild, signal?: NodeJS.Signals) => boolean,
- * medianHashrate: (samples: number[]) => number | undefined, hashrateUnitMultipliers: Record<string, number>,
- * escapeRegExp: (value: string) => string, parseFormattedHashrate: (value: string, unit: string) => number,
- * setTimeout: (callback: () => void, delay: number) => TTimer,
- * clearTimeout: (timer: TTimer) => void}}
- * ExecutionDependencies<TChild, TTimer>
- */
 
-/** @template {MinerProcess} TChild @template TTimer
- * @param {ExecutionDependencies<TChild, TTimer>} dependencies */
 module.exports = ({
   compilerPolicy, getAutoAlgoParams, runNode, formatFailure, emitGitHubError,
   isMissingGpuOutput, spawnMiner, appendOutput, createRunResult, killProcessTree,
@@ -41,7 +10,6 @@ module.exports = ({
   const BENCHMARK_SHUTDOWN_GRACE_MS = 30 * 1000;
   const BENCHMARK_TEST_MARGIN_MS = 60 * 1000;
 
-  /** @param {HashDefinition} definition @returns {Promise<{job: HashJob} | SkipResult>} */
   async function resolveBenchJob(definition) {
     const job = { ...definition.job };
     if (!definition.autoDev) { return { job }; }
@@ -58,13 +26,11 @@ module.exports = ({
     throw new Error(`No auto device config detected for ${job.algo}`);
   }
 
-  /** @param {HashDefinition} definition */
   function expectedHash(definition) {
     if (definition.expected === undefined) { throw new Error(`Vector ${definition.name} has no expected hash`); }
     return Array.isArray(definition.expected) ? definition.expected.join("|") : definition.expected;
   }
 
-  /** @param {HashDefinition} definition @param {string[]} args @param {BufferedRunResult} result */
   async function maybeDebugRerun(definition, args, result) {
     if (process.platform !== "win32" || process.env["MOM_DEBUG_STARTUP"] ||
         result.error?.message?.startsWith("Timed out after")) { return result; }
@@ -83,25 +49,8 @@ module.exports = ({
     };
   }
 
-  /** @param {HashDefinition} definition @param {string[]} args @param {BufferedRunResult} result @param {string} output */
-  function assertMinerSuccess(definition, args, result, output) {
-    if (minerFailed(result)) {
-      const message = formatFailure(`${definition.name} failed`, args, result);
-      emitGitHubError(definition.name, message);
-      throw new Error(message);
-    }
-    if (!minerReportedPass(definition, result, output)) {
-      const message = formatFailure(`${definition.name} did not report a clean pass`, args, result);
-      emitGitHubError(definition.name, message);
-      throw new Error(message);
-    }
-  }
-
-  /** @param {RunResult} result */
-  function minerFailed(result) { return result.error || result.code !== 0; }
-
-  /** @param {HashDefinition} definition @param {RunResult} result @param {string} output */
-  function minerReportedPass(definition, result, output) {
+  function minerReportedPass(definition, result) {
+    const output = `${result.stdout}\n${result.stderr}`;
     if (!result.stdout.includes("PASSED") || /\bFAIL(?:ED)?\b/.test(output)) { return false; }
     const backend = definition.job.backend;
     if (definition.job.algo !== "pearlhash" || !definition.gpu ||
@@ -113,7 +62,6 @@ module.exports = ({
        lines.some(line => /^PEARLHASH_TEST search=sycl cert_version=\d+ host_seeds_match=true$/.test(line)));
   }
 
-  /** @param {HashDefinition} definition @returns {Promise<TestResult | SkipResult>} */
   async function runMinerTest(definition) {
     const job = { ...definition.job };
     const args = [ "mom.js", "test", job.algo, expectedHash(definition), "--job", JSON.stringify(job) ];
@@ -123,13 +71,16 @@ module.exports = ({
       return { skipped: true, reason: "Requested SYCL device is not available in this environment" };
     }
 
-    if (minerFailed(result)) { result = await maybeDebugRerun(definition, args, result); }
-    assertMinerSuccess(definition, args, result, `${result.stdout}\n${result.stderr}`);
+    const failed = result.error || result.code !== 0;
+    if (!failed && minerReportedPass(definition, result)) { return { skipped: false }; }
 
-    return { skipped: false };
+    if (failed) { result = await maybeDebugRerun(definition, args, result); }
+    const reason = failed ? "failed" : "did not report a clean pass";
+    const message = formatFailure(`${definition.name} ${reason}`, args, result);
+    emitGitHubError(definition.name, message);
+    throw new Error(message);
   }
 
-  /** @param {HashDefinition} definition @returns {Promise<{hashrate: number, samples: number[], dev: string | undefined, stdout: string, stderr: string} | SkipResult>} */
   async function runMinerBench(definition) {
     const resolved = await resolveBenchJob(definition);
     if ("skipped" in resolved) { return resolved; }
@@ -141,9 +92,7 @@ module.exports = ({
     const hashratePattern = new RegExp(
       `Algo ${escapeRegExp(job.algo)} \\(([^)]*)\\) hashrate: ([0-9.]+)\\s+(${unitPattern})`, "g"
     );
-    const samples = [];
-    /** @type {BufferedRunResult} */
-    const outputs = { stdout: "", stderr: "", code: null, signal: null, error: null };
+    const samples = [], outputs = createRunResult();
     let dev = job.dev;
 
     for (let i = 0; i < sampleCount; i++) {
@@ -159,7 +108,6 @@ module.exports = ({
     return { hashrate, samples, dev, stdout: outputs.stdout, stderr: outputs.stderr };
   }
 
-  /** @param {HashDefinition} definition @param {string[]} args @param {RegExp} hashratePattern @returns {Promise<BenchSample | SkipResult>} */
   function runBenchSample(definition, args, hashratePattern) {
     return new Promise((resolve, reject) => {
       const child = spawnMiner(args, {
@@ -168,13 +116,10 @@ module.exports = ({
         MOM_BENCHMARK_CONTROL_STDIN: "1",
       });
       const result = createRunResult();
-      /** @type {number | undefined} */
       let hashrate;
-      /** @type {string | undefined} */
       let dev;
       let stopping = false;
       let settled = false;
-      /** @type {ReturnType<typeof schedule> | null} */
       let shutdownTimer = null;
       const shutdownGraceMs = benchmarkShutdownGraceMs(definition);
 
@@ -213,7 +158,6 @@ module.exports = ({
         stop();
       }, benchSampleTimeoutMs(definition));
 
-      /** @param {"stdout" | "stderr"} streamName @param {Buffer | string} chunk */
       const onData = (streamName, chunk) => {
         const incoming = result[streamName].slice(-32) + chunk.toString();
         appendOutput(result, streamName, chunk);
@@ -250,25 +194,20 @@ module.exports = ({
     });
   }
 
-  /** @param {HashDefinition} definition */
   function benchSampleCount(definition) {
     const samples = Number.parseInt(String(process.env["MOM_PERF_SAMPLES"] || definition.benchSamples || 1), 10);
     return Number.isFinite(samples) && samples > 0 ? samples : 1;
   }
 
-  /** @param {HashDefinition} definition */
   function benchSampleTimeoutMs(definition) { return definition.timeoutMs || 150 * 1000; }
 
-  /** @param {HashDefinition} definition */
   function benchmarkTimeoutMs(definition) { return benchSampleCount(definition) * benchSampleTimeoutMs(definition); }
 
-  /** @param {HashDefinition} definition */
   function benchmarkShutdownGraceMs(definition) {
     // Pearl drains the active search dispatch before processing close.
     return definition.job.algo === "pearlhash" ? 180 * 1000 : BENCHMARK_SHUTDOWN_GRACE_MS;
   }
 
-  /** @param {HashDefinition} definition */
   function benchmarkTestTimeoutMs(definition) {
     const cleanupBudget = definition.job.algo === "pearlhash"
       ? benchSampleCount(definition) * benchmarkShutdownGraceMs(definition) : 0;

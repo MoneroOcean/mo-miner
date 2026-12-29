@@ -1,17 +1,11 @@
-#include <array>
-#include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <stdexcept>
-#include <vector>
+#include "test-check.h"
+
+using test::require;
 
 #define DEV          inline
 #define PEARLHASH_ER 12
-#define PEARLHASH_EC 4
-#ifndef PEARLHASH_K
-#define PEARLHASH_K 2048
-#endif
+#include "pearlhash-hip-shape.h"
+constexpr size_t tile_bytes = size_t(PEARLHASH_K) * 16;
 using v2i = std::array<uint32_t, 2>;
 struct __amdgpu_buffer_rsrc_t {
   const uint8_t* base;
@@ -41,16 +35,16 @@ static v2i __builtin_amdgcn_raw_buffer_load_b64(__amdgpu_buffer_rsrc_t resource,
 }
 
 #include "input-resource.inc"
-#include "pack-offset.inc"
+#include "../../sycl/pearlhash/layout-offsets.h"
 
 static v2i load_a(__amdgpu_buffer_rsrc_t a_resource, int kk, int lane, int i) {
-  const int a_tiles = static_cast<int>(a_resource.bytes / (uint64_t(PEARLHASH_K) * 16));
+  const int a_tiles = static_cast<int>(a_resource.bytes / tile_bytes);
   v2i a[PEARLHASH_ER];
 #include "load-a.inc"
   return a[i];
 }
 static v2i load_b(__amdgpu_buffer_rsrc_t b_resource, int kk, int lane, int j) {
-  const int b_tiles = static_cast<int>(b_resource.bytes / (uint64_t(PEARLHASH_K) * 16));
+  const int b_tiles = static_cast<int>(b_resource.bytes / tile_bytes);
   v2i b[PEARLHASH_EC];
 #include "load-b.inc"
   return b[j];
@@ -67,137 +61,86 @@ static uint32_t canonical_word(const uint64_t row, const uint64_t depth) {
   return word;
 }
 
-static void check_layout(const int k) {
-  const size_t tile_bytes = static_cast<size_t>(k) * 16;
-  std::vector<uint8_t> seen(tile_bytes, 0);
-  size_t covered = 0;
-  for (int row = 0; row < 16; ++row) {
-    for (int depth = 0; depth < k; ++depth) {
-      const size_t offset = amd_wmma_offset(static_cast<size_t>(row), static_cast<size_t>(depth), k);
-      const size_t packed = amd_wmma_offset(static_cast<size_t>(row), static_cast<size_t>(depth), k, true);
-      if (packed != static_cast<size_t>(depth / 16) * 256 + row * 16 + depth % 16)
-        throw std::runtime_error("K16 pack offset disagrees with the gfx11 vector load");
-      if (offset >= tile_bytes || seen[offset])
-        throw std::runtime_error("WMMA pack offset is out of range or aliases a byte");
-      seen[offset] = 1;
-      ++covered;
-      if ((depth & 3) == 0 && (offset & 3) != 0) throw std::runtime_error("four-byte A producer word is not aligned");
-    }
-  }
-  if (covered != tile_bytes) throw std::runtime_error("WMMA pack offset does not cover one complete tile");
-  for (const uint8_t byte : seen)
-    if (!byte) throw std::runtime_error("WMMA pack offset left an uncovered byte");
+// Each lane loads two words 16 K positions apart.
+static int lane_depth(int kk, int lane) { return kk + (lane >> 5) * 8 + ((lane >> 4) & 1) * 4; }
 
-  // Check the exact two-phase lane expression independently of the packed writes. This catches
-  // a helper that is bijective but does not match the wave64 b64 load's lane/phase decomposition.
-  for (int kk = 0; kk < k; kk += 32) {
-    for (int lane = 0; lane < 64; ++lane) {
-      for (int phase = 0; phase < 2; ++phase) {
-        for (int byte = 0; byte < 4; ++byte) {
-          const int depth = kk + (lane >> 5) * 8 + ((lane >> 4) & 1) * 4 + phase * 16 + byte;
-          const size_t helper_offset = amd_wmma_offset(static_cast<size_t>(lane & 15), static_cast<size_t>(depth), k);
-          const size_t load_offset = static_cast<size_t>(kk / 32) * 512 + static_cast<size_t>(lane) * 8 +
-                                     static_cast<size_t>(phase) * 4 + byte;
-          if (helper_offset != load_offset)
-            throw std::runtime_error("WMMA helper disagrees with wave64 two-phase load mapping");
-        }
-      }
+static void check_layout() {
+  std::vector<bool> seen(tile_bytes);
+  size_t covered = 0;
+  for (size_t row = 0; row < 16; ++row)
+    for (size_t depth = 0; depth < PEARLHASH_K; ++depth) {
+      const size_t offset = amd_wmma_offset(row, depth, PEARLHASH_K);
+      const size_t packed = amd_wmma_offset(row, depth, PEARLHASH_K, true);
+      require(packed == depth / 16 * 256 + row * 16 + depth % 16,
+              "K16 pack offset disagrees with the gfx11 vector load");
+      require(offset < tile_bytes && !seen[offset], "WMMA pack offset is out of range or aliases a byte");
+      seen[offset] = true;
+      ++covered;
+      if (depth % 4 == 0) require(offset % 4 == 0, "four-byte A producer word is not aligned");
     }
-  }
+  require(covered == tile_bytes, "WMMA pack offset does not cover one complete tile");
+  for (bool byte : seen) require(byte, "WMMA pack offset left an uncovered byte");
+
+  // Even a bijective packer must agree with both phases of the wave64 b64 load, byte for byte.
+  for (int kk = 0; kk < PEARLHASH_K; kk += 32)
+    for (int lane = 0; lane < 64; ++lane)
+      for (int byte = 0; byte < 8; ++byte) {
+        const int depth = lane_depth(kk, lane) + (byte / 4) * 16 + byte % 4;
+        const size_t offset = size_t(kk / 32) * 512 + lane * 8 + byte;
+        require(amd_wmma_offset(lane & 15, depth, PEARLHASH_K) == offset,
+                "WMMA helper disagrees with wave64 two-phase load mapping");
+      }
 }
 
-static std::vector<int8_t> pack_input(const int k, const int tiles) {
-  const size_t tile_bytes = static_cast<size_t>(k) * 16;
-  std::vector<int8_t> input(tile_bytes * static_cast<size_t>(tiles));
-  for (int tile = 0; tile < tiles; ++tile) {
-    for (int row = 0; row < 16; ++row) {
-      const uint64_t global_row = static_cast<uint64_t>(tile * 16 + row);
-      for (int depth = 0; depth < k; depth += 4) {
-        const uint32_t word = canonical_word(global_row, static_cast<uint64_t>(depth));
-        const size_t offset = static_cast<size_t>(tile) * tile_bytes +
-                              amd_wmma_offset(static_cast<size_t>(row), static_cast<size_t>(depth), k);
-        if ((offset & 3) != 0 || offset + sizeof(word) > static_cast<size_t>(tile + 1) * tile_bytes)
-          throw std::runtime_error("packed A word is not contained in its tile");
-        std::memcpy(input.data() + offset, &word, sizeof(word));
-      }
+static std::vector<int8_t> pack_input(size_t tiles) {
+  std::vector<int8_t> input(tile_bytes * tiles);
+  for (size_t row = 0; row < tiles * 16; ++row)
+    for (size_t depth = 0; depth < PEARLHASH_K; depth += 4) {
+      const uint32_t word = canonical_word(row, depth);
+      const size_t offset = amd_wmma_offset(row % 16, depth, PEARLHASH_K);
+      require(offset % 4 == 0 && offset <= tile_bytes - sizeof word, "packed A word is not contained in its tile");
+      std::memcpy(input.data() + row / 16 * tile_bytes + offset, &word, sizeof word);
     }
-  }
   return input;
 }
 
-static v2i expected_load(const int first, const int group, const int kk, const int lane) {
-  const uint64_t row = static_cast<uint64_t>(first + group) * 16 + static_cast<uint64_t>(lane & 15);
-  v2i expected{};
-  for (int phase = 0; phase < 2; ++phase) {
-    const int depth = kk + (lane >> 5) * 8 + ((lane >> 4) & 1) * 4 + phase * 16;
-    expected[phase] = canonical_word(row, static_cast<uint64_t>(depth));
-  }
-  return expected;
-}
-
-int main() try {
-  constexpr uint64_t tile_bytes = uint64_t(PEARLHASH_K) * 16;
-  constexpr int input_tiles = 19;
-  check_layout(PEARLHASH_K);
-  const std::vector<int8_t> input = pack_input(PEARLHASH_K, input_tiles);
+template <int Groups, auto load>
+static void check_operand(const int8_t* input, const char* extent_error, const char* tail_error) {
   for (const int first : {3, 7}) {
     const int before = uniform_reads;
-    const auto a_resource = pearlhash_input_resource<12>(input.data(), first);
-    const auto b_resource = pearlhash_input_resource<4>(input.data(), first);
-    if (uniform_reads != before + 4)
-      throw std::runtime_error("resource base and extent must both be explicitly wave-uniform");
-    const uint8_t* const expected_base = reinterpret_cast<const uint8_t*>(input.data()) + first * tile_bytes;
-    if (a_resource.base != expected_base || a_resource.bytes != 12 * tile_bytes || b_resource.base != expected_base ||
-        b_resource.bytes != 4 * tile_bytes)
-      throw std::runtime_error("resource changed its wide base or group extent");
-    for (int group = 0; group < 12; ++group) {
-      for (int kk = 0; kk < PEARLHASH_K; kk += 32) {
+    const auto resource = pearlhash_input_resource<Groups>(input, first);
+    require(uniform_reads == before + 2, "resource base and extent must both be explicitly wave-uniform");
+    require(resource.base == reinterpret_cast<const uint8_t*>(input) + first * tile_bytes &&
+                resource.bytes == Groups * tile_bytes,
+            "resource changed its wide base or group extent");
+    for (int group = 0; group < Groups; ++group)
+      for (int kk = 0; kk < PEARLHASH_K; kk += 32)
         for (int lane = 0; lane < 64; ++lane) {
-          const v2i expected = expected_load(first, group, kk, lane);
-          if (load_a(a_resource, kk, lane, group) != expected)
-            throw std::runtime_error("raw input differs from the independently reconstructed row/depth load");
+          const int row = (first + group) * 16 + (lane & 15), depth = lane_depth(kk, lane);
+          const v2i expected{canonical_word(row, depth), canonical_word(row, depth + 16)};
+          require(load(resource, kk, lane, group) == expected,
+                  "raw input differs from the independently reconstructed row/depth load");
         }
-      }
-    }
-    for (int group = 0; group < 4; ++group) {
-      for (int kk = 0; kk < PEARLHASH_K; kk += 32) {
-        for (int lane = 0; lane < 64; ++lane) {
-          if (load_b(b_resource, kk, lane, group) != expected_load(first, group, kk, lane))
-            throw std::runtime_error("raw input differs from the independently reconstructed row/depth load");
-        }
-      }
-    }
   }
-  for (int available = 1; available <= 12; ++available) {
-    const auto resource = pearlhash_input_resource<12>(input.data(), 3, available);
-    if (resource.bytes != uint64_t(available) * tile_bytes)
-      throw std::runtime_error("A resource extent includes masked tail rows");
-    for (int group = available; group < 12; ++group) {
-      for (const int kk : {0, PEARLHASH_K - 32}) {
-        for (const int lane : {0, 17, 48, 63}) {
-          if (load_a(resource, kk, lane, group) != load_a(resource, kk, lane, 0))
-            throw std::runtime_error("masked A tail did not reuse an in-bounds input");
-        }
-      }
-    }
+  for (int available = 1; available <= Groups; ++available) {
+    const auto resource = pearlhash_input_resource<Groups>(input, 3, available);
+    require(resource.bytes == uint64_t(available) * tile_bytes, extent_error);
+    for (int group = available; group < Groups; ++group)
+      for (const int kk : {0, PEARLHASH_K - 32})
+        for (const int lane : {0, 17, 48, 63})
+          require(load(resource, kk, lane, group) == load(resource, kk, lane, 0), tail_error);
   }
-  for (int available = 1; available <= 4; ++available) {
-    const auto resource = pearlhash_input_resource<4>(input.data(), 3, available);
-    if (resource.bytes != uint64_t(available) * tile_bytes)
-      throw std::runtime_error("B resource extent includes masked tail rows");
-    for (int group = available; group < 4; ++group) {
-      for (const int kk : {0, PEARLHASH_K - 32}) {
-        for (const int lane : {0, 17, 48, 63}) {
-          if (load_b(resource, kk, lane, group) != load_b(resource, kk, lane, 0))
-            throw std::runtime_error("masked B tail did not reuse an in-bounds input");
-        }
-      }
-    }
-  }
+}
+
+static void run() {
+  check_layout();
+  const auto input = pack_input(19);
+  check_operand<12, load_a>(input.data(), "A resource extent includes masked tail rows",
+                            "masked A tail did not reuse an in-bounds input");
+  check_operand<4, load_b>(input.data(), "B resource extent includes masked tail rows",
+                           "masked B tail did not reuse an in-bounds input");
   std::puts("PASS actual-source HIP resource flags, A12/B4 bases, extents, K32 wave64 pack offsets, and independent "
             "row/depth loads");
-  return 0;
-} catch (const std::exception& error) {
-  std::fprintf(stderr, "FAIL %s\n", error.what());
-  return 1;
 }
+
+int main() { return run_checked_main(run, "FAIL "); }

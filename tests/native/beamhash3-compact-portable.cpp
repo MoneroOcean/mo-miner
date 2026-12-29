@@ -1,9 +1,7 @@
 // Drive the extracted production beam_compact_enabled() across devices and overrides. The portable
 // worker does not compile BeamHash3's compact kernels, so it must never select compact arenas.
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <optional>
+#define MOM_TEST_CUSTOM_DEVICE
+#include "fault-harness.h"
 
 namespace sycl {
 struct device {
@@ -17,7 +15,8 @@ inline bool sycl_is_level_zero_gpu(const sycl::device& device) { return device.l
 
 #include "mom_env_flag.inc"
 
-#include "beam_compact_enabled.inc"
+#define MOM_BEAMHASH3_COMPACT_ONLY
+#include "../../sycl/beamhash3/workgroup-policy.h"
 
 int main() {
   const sycl::device devices[] = {

@@ -9,22 +9,14 @@ const fs = require("node:fs");
 const helper = require("../../helper");
 const from = new EventEmitter();
 const mode = process.env["MOM_HELPER_SHUTDOWN_MODE"] || "";
-/** @type {{closeCalls: number, closeEvents: number, emittedTypes: string[]}} */
-const observed = { closeCalls: 0, closeEvents: 0, emittedTypes: []};
-let emergencyExits = 0;
+const observed = { closeCalls: 0, closeEvents: 0, emittedTypes: [], emergencyExits: 0 };
 
 process.on("exit", (code) => {
-  fs.writeSync(1, "HELPER_SHUTDOWN_RESULT " + JSON.stringify({
-    code,
-    closeCalls: observed.closeCalls,
-    closeEvents: observed.closeEvents,
-    emittedTypes: observed.emittedTypes,
-    emergencyExits,
-  }) + "\n");
+  fs.writeSync(1, "HELPER_SHUTDOWN_RESULT " + JSON.stringify({ code, ...observed }) + "\n");
 });
 
 helper.exit_now = (code) => {
-  ++emergencyExits;
+  ++observed.emergencyExits;
   process.exit(code);
 };
 helper.create_core = () => ({

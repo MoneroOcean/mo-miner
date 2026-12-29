@@ -1,27 +1,20 @@
 "use strict";
 
 // Structural invariants for every workflow and local action; spelling is free to change.
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const { describe, test } = require("node:test");
+const {
+  test, describe, assert, fs, path, assertProperties, assertRows, testRows, testValue,
+} = require("./common/host-test");
 const { parse } = require("yaml");
 
 const repo = path.resolve(__dirname, "..");
 const workflowRoot = path.join(repo, ".github", "workflows");
 const suffixExpression = /\$\{\{ env\.MOM_NATIVE_CI_SUFFIX \}\}/g;
 
-/** @typedef {string | YamlValue[] | {[key: string]: YamlValue}} YamlValue */
-/** @typedef {{[key: string]: YamlValue}} YamlMap */
 
-/** @param {YamlValue | undefined} value @returns {YamlMap} */
 function map(value) { return value && typeof value === "object" && !Array.isArray(value) ? value : {}; }
-/** @param {YamlValue | undefined} value @returns {YamlValue[]} */
 function list(value) { return Array.isArray(value) ? value : value === undefined || value === "" ? [] : [ value ]; }
-/** @param {YamlValue | undefined} value */
 function text(value) { return typeof value === "string" ? value : ""; }
 
-/** @param {string} file */
 function load(file) {
   // Actions interprets inputs after parsing YAML. Keep scalars such as "on" and "false" as text.
   return map(parse(fs.readFileSync(file, "utf8"), { schema: "failsafe" }));
@@ -29,20 +22,17 @@ function load(file) {
 
 const workflows = Object.fromEntries(fs.readdirSync(workflowRoot).filter(name => /\.ya?ml$/.test(name)).sort()
   .map(name => [ name, load(path.join(workflowRoot, name)) ]));
-/** @type {Array<[string, YamlMap]>} */
 const actions = fs.readdirSync(path.join(repo, ".github", "actions")).map(name =>
-  /** @type {[string, YamlMap]} */ ([ name, load(path.join(repo, ".github", "actions", name, "action.yml")) ]));
+  [ name, load(path.join(repo, ".github", "actions", name, "action.yml")) ]);
 
-/** Every step in every job and local composite action.
- * @returns {Array<{where: string, step: YamlMap, job: YamlMap}>} */
+/** Every step in every job and local composite action. */
 function allSteps() {
   const steps = Object.entries(workflows).flatMap(([ file, workflow ]) => Object.entries(map(workflow["jobs"]))
     .flatMap(([ job, value ]) => list(map(value)["steps"]).map(step => ({ where: file + ":" + job, step: map(step), job: map(value) }))));
   return [ ...steps, ...actions.flatMap(([ name, action ]) => list(map(action["runs"])["steps"]).map(step => ({ where: name, step: map(step), job: {}}))) ];
 }
 
-/** Substitute ${{ matrix.<key> }} with every value of the job's matrix. @param {string} value @param {YamlMap} job
- * @returns {string[]} */
+/** Substitute ${{ matrix.<key> }} with every value of the job's matrix. */
 function matrixValues(value, job) {
   const match = /\$\{\{ matrix\.([A-Za-z0-9_-]+) \}\}/.exec(value);
   if (!match) { return [ value ]; }
@@ -58,7 +48,6 @@ function nativeCalls() {
     .map(([ id, job ]) => ({ where: file + ":" + id, with: map(map(job)["with"]) })));
 }
 
-/** @param {string} value */
 function words(value) { return value.split(/\s+/).filter(Boolean); }
 
 /** Artifact names produced anywhere, with "@" for the run suffix. */
@@ -77,34 +66,68 @@ function producedArtifacts() {
   return produced;
 }
 
-/** Expand "{a,b}" download patterns into names. @param {string} pattern @returns {string[]} */
+/** Expand "{a,b}" download patterns into names. */
 function expand(pattern) {
   const match = /^(.*)\{([^{}]*)\}(.*)$/.exec(pattern);
   return match ? (match[2] || "").split(",").flatMap(item => expand((match[1] || "") + item + (match[3] || ""))) : [ pattern ];
 }
 
-/** Concrete artifact names (or name templates) for a download step. @param {string} name @param {string} pattern */
+/** Concrete artifact names (or name templates) for a download step. */
 function downloadedNames(name, pattern) { return name ? [ name ] : expand(pattern); }
 
 describe("Workflow structure", () => {
-  test("in-place compiler jobs keep their bounded entry points, final artifacts and consumer pins", () => {
-    const calls = new Map(nativeCalls().map(row => [ row.with["name"], row.with ]));
-    for (const [ name, uploads, consumer, pins ] of /** @type {const} */ ([
-      [ "linux-jit", [ "native-linux-jit-sdk-@-static-dpcpp.tar", "native-linux-jit-runtime-proof-@.tar" ],
-        "linux-jit-runtime", [ "proof_sha256", "result_sha256", "bundle_sha256", "bundle_bytes" ]],
-      [ "windows-jit", [ "native-windows-jit-sdk-@-link.tar" ], "windows-dpcpp", [ "state_bundle_sha256" ]],
-      [ "windows-llvm", [ "native-windows-llvm-state-@-audited.tar", "native-windows-llvm-state-@-audited.json" ],
-        "windows-host", [ "bundle_sha256", "manifest_sha256", "admission_sha256" ]],
-    ])) {
-      const job = calls.get(name);
-      assert.ok(job);
-      assert.equal(text(job["timeout"]), "330");
-      assert.equal(job["run"], "scripts/run-bounded-native-ci.sh node scripts/ci/" + name + ".js" + (name === "windows-jit" ? " chain" : ""));
-      assert.deepEqual(words(text(job["upload"])), uploads);
-      const expressions = text(calls.get(consumer)?.["pins"]).split("\n").filter(line => line.includes("needs." + name + ".outputs.json"));
-      assert.deepEqual(expressions.map(line => line.split(").")[1]?.split(" ")[0]), pins);
-    }
+  const jobs = map(workflows["build-release-artifacts.yml"]?.["jobs"]);
+  const options = name => map(map(jobs[name])["with"]);
+  const pinsFrom = (consumer, producer) => text(options(consumer)["pins"]).split("\n")
+    .filter(line => line.includes("needs." + producer + ".outputs.json"))
+    .map(line => line.split(").")[1]?.split(" ")[0]);
+
+  test("Windows LLVM retains its bounded entry point, audited artifacts and consumer pins", () => {
+    const job = options("windows-llvm");
+    assertProperties(job, { timeout: "330", run: "scripts/run-bounded-native-ci.sh node scripts/ci/windows-llvm.js" });
+    assert.deepEqual(words(text(job["upload"])), [ "native-windows-llvm-state-@-audited.tar", "native-windows-llvm-state-@-audited.json" ]);
+    assert.deepEqual(pinsFrom("windows-host", "windows-llvm"), [ "bundle_sha256", "manifest_sha256", "admission_sha256" ]);
   });
+
+  test("Linux static DPC++ consumes both pinned prerequisites and supplies the descriptor and every assembly job", () => {
+    const job = options("linux-dpcpp"), artifact = "native-linux-dpcpp-static-@.tar";
+    assert.deepEqual(map(jobs["linux-dpcpp"])["needs"], [ "linux-sources", "dpcpp-cuda-inputs" ]);
+    assert.equal(job["timeout"], "150");
+    assert.deepEqual(words(text(job["download"])), [ "native-linux-sdk-state-@-sources.tar", "native-linux-dpcpp-cuda-inputs-@.tar" ]);
+    assert.deepEqual(words(text(job["upload"])), [ artifact ]);
+    const pin = (name, jobId, field) => "MOM_NATIVE_LINUX_" + name + "_SHA256=$" +
+      "{{ fromJSON(needs." + jobId + ".outputs.json)." + field + "_sha256 }}";
+    assert.deepEqual(text(job["pins"]).trim().split("\n"), [
+      pin("SOURCE_BUNDLE", "linux-sources", "bundle"),
+      pin("DPCPP_CUDA_BUNDLE", "dpcpp-cuda-inputs", "bundle"),
+      pin("DPCPP_CUDA_MANIFEST", "dpcpp-cuda-inputs", "manifest"),
+    ]);
+    assert.match(text(job["run"]), /^scripts\/run-bounded-native-ci\.sh node scripts\/run-native-ci\.js stage linux-dpcpp-static$/m);
+    assert.doesNotMatch(text(job["run"]), /seal\.js/);
+    assert.ok(list(map(jobs["linux-descriptor"])["needs"]).includes("linux-dpcpp"));
+    assertRows([ "linux-descriptor", "component-core", "component-acpp-cuda", "component-acpp-hip", "component-dpcpp",
+      "component-dpcpp-opencl", "component-oneapi", "linux-application" ], (id) =>
+      assert.ok(words(text(options(id)["download"])).includes(artifact), id));
+  });
+
+  test("Windows static DPC++ retains its source and toolchain pins and seals the component for assembly", () => {
+    const job = options("windows-dpcpp"), artifact = "native-windows-dpcpp-static-@.tar";
+    assert.deepEqual(list(map(jobs["windows-dpcpp"])["needs"]).slice().sort(),
+      [ "dpcpp-cuda-inputs", "hermes-sdk", "linux-llvm", "linux-sources", "windows-controller" ]);
+    assert.deepEqual(pinsFrom("windows-dpcpp", "linux-sources"), [ "bundle_sha256" ]);
+    assert.deepEqual(pinsFrom("windows-dpcpp", "dpcpp-cuda-inputs"), [ "bundle_sha256", "manifest_sha256" ]);
+    assert.deepEqual(pinsFrom("windows-dpcpp", "linux-llvm"), [ "tools_bundle_sha256", "tools_handoff_sha256" ]);
+    assert.deepEqual(pinsFrom("windows-dpcpp", "hermes-sdk"), [ "bundle_sha256" ]);
+    const controllerPins = [ ...text(job["pins"]).matchAll(/needs\.windows-controller\.outputs\.(\w+)/g) ].map(match => match[1]);
+    assert.deepEqual(controllerPins, [ "io_bundle_sha256", "io_handoff_sha256", "hermes_bundle_sha256", "hermes_handoff_sha256" ]);
+    assert.match(text(job["run"]), /node scripts\/ci\/windows-dpcpp\.js build[\s\S]+node scripts\/ci\/windows-dpcpp\.js seal/);
+    assert.deepEqual(words(text(job["upload"])), [ artifact ]);
+    assert.ok(words(text(options("windows-application")["download"])).includes(artifact));
+    assert.deepEqual(pinsFrom("windows-application", "windows-dpcpp"), [ "bundle_sha256", "component_manifest_sha256" ]);
+  });
+
+  testValue("release jobs no longer produce or consume source compiler or GNU header handoffs",
+    assert.doesNotMatch, () => JSON.stringify(jobs), /(?:linux|windows)-jit\b|gnu-headers|MOM_NATIVE_(?:LINUX|WINDOWS)_(?:JIT|GNU)_/);
 
   test("every workflow and action parses and every external action is pinned to a full commit", () => {
     assert.ok(Object.keys(workflows).length >= 5);
@@ -120,8 +143,8 @@ describe("Workflow structure", () => {
     }
   });
 
-  test("permissions are read-only except the tag publish and lost-runner rerun jobs", () => {
-    for (const [ file, workflow ] of Object.entries(workflows)) {
+  testRows("permissions are read-only except the tag and SDK publish and lost-runner rerun jobs", () => Object.entries(workflows),
+    ([ file, workflow ]) => {
       const top = map(workflow["permissions"]);
       assert.ok(Object.keys(top).length, file + " declares workflow permissions");
       for (const [ scope, level ] of Object.entries(top)) { assert.ok([ "actions", "contents" ].includes(scope) && level === "read", file + " " + scope); }
@@ -129,8 +152,11 @@ describe("Workflow structure", () => {
         const permissions = map(map(job)["permissions"]);
         const writes = Object.entries(permissions).filter(([ , level ]) => level !== "read");
         if (file === "release.yml" && id === "publish") {
-          assert.deepEqual(permissions, { contents: "write" });
+          assert.deepEqual(permissions, { actions: "read", contents: "write" });
           assert.match(text(map(job)["if"]), /startsWith\(github\.ref, 'refs\/tags\/'\)/);
+        } else if (file === "sdk.yml" && id === "publish") {
+          assert.deepEqual(permissions, { actions: "read", contents: "write" });
+          assert.equal(text(map(job)["if"]), "github.ref == 'refs/heads/master'");
         } else if (file === "rerun-lost-runner.yml" && id === "rerun") {
           // One automatic rerun: only a failed first attempt may trigger it.
           assert.deepEqual(permissions, { actions: "write", checks: "read" });
@@ -139,8 +165,7 @@ describe("Workflow structure", () => {
           assert.deepEqual(writes, [], file + ":" + id);
         }
       }
-    }
-  });
+    });
 
   test("every job is bounded and named, checkouts drop credentials and uploads expire", () => {
     for (const [ file, workflow ] of Object.entries(workflows)) {
@@ -176,18 +201,17 @@ describe("Workflow structure", () => {
     }
     for (const { where, step } of allSteps().filter(row => text(row.step["uses"]).startsWith("actions/download-artifact@"))) {
       const options = map(step["with"]);
-      const resolve = (/** @type {string} */ value) => value.replace(suffixExpression, "@").replace(/\$\{\{ env\.NATIVE_NAME \}\}/g, "native-linux");
+      const resolve = (value) => value.replace(suffixExpression, "@").replace(/\$\{\{ env\.NATIVE_NAME \}\}/g, "native-linux");
       const name = resolve(text(options["name"])), pattern = resolve(text(options["pattern"]));
       if ((name || pattern).includes("${{")) { continue; }
       const names = downloadedNames(name, pattern);
-      for (const name of names.filter(row => !row.includes("*"))) {
-        assert.ok(produced.has(name), where + " downloads unproduced " + name);
-      }
+      assertRows(names.filter(row => !row.includes("*")), (name) =>
+        assert.ok(produced.has(name), where + " downloads unproduced " + name));
     }
   });
 
-  test("needs and job-output references resolve, and reusable calls match callee inputs", () => {
-    for (const [ file, workflow ] of Object.entries(workflows)) {
+  testRows("needs and job-output references resolve, and reusable calls match callee inputs", () => Object.entries(workflows),
+    ([ file, workflow ]) => {
       const jobs = map(workflow["jobs"]);
       for (const [ id, job ] of Object.entries(jobs)) {
         const value = map(job), needs = list(value["needs"]).map(text), body = JSON.stringify(value);
@@ -213,7 +237,32 @@ describe("Workflow structure", () => {
         const match = /jobs\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)/.exec(text(map(output)["value"]));
         assert.ok(match && Object.hasOwn(jobs, match[1] || ""), file + " output " + key);
       }
+    });
+
+  test("SDK stage jobs restore or pack themselves and an SDK run builds nothing else", () => {
+    const { stages } = require("../scripts/ci/sdk-stage");
+    const jobs = map(workflows["build-release-artifacts.yml"]?.["jobs"]), names = Object.keys(stages);
+    assert.equal(text(map(map(map(map(workflows["build-release-artifacts.yml"]?.["on"])["workflow_call"])["inputs"])["sdk"])["default"]), "none");
+    for (const [ id, value ] of Object.entries(jobs)) {
+      const job = map(value), options = map(job["with"]);
+      if (!names.includes(id)) {
+        assert.equal(text(job["if"]), "inputs.sdk == 'none'", id + " is skipped in an SDK run");
+        assert.equal(options["stage"], undefined, id);
+        continue;
+      }
+      assert.equal(text(job["uses"]), "./.github/workflows/native-job.yml", id);
+      assert.equal(job["if"], undefined, id + " runs in every mode");
+      assert.equal(options["stage"], id);
+      assert.match(text(options["sdk"]), /^\$\{\{ inputs\.sdk \}\}$/, id);
+      assert.match(text(options["stage_deps"]), /^\$\{\{ toJSON\(needs\) \}\}$/, id);
+      // A stage is keyed on the stages it needs: each must be a stage itself, or the key would have no identity for it.
+      for (const need of list(job["needs"]).map(text)) { assert.ok(names.includes(need), id + " needs " + need + ", which is not a stage"); }
+      // Restore writes only plain uploaded files; named (zipped) uploads have no file to restore.
+      for (const row of words(text(options["upload"]))) { assert.match(row, /^[A-Za-z0-9._@-]+$/, id + " " + row); }
     }
+    const sdk = map(workflows["sdk.yml"]?.["jobs"]);
+    assert.equal(text(map(sdk["build"])["uses"]), "./.github/workflows/build-release-artifacts.yml");
+    assert.match(text(map(map(sdk["build"])["with"])["sdk"]), /'cold' \|\| 'store'/);
   });
 
   test("every script and test named by a workflow or action exists", () => {
@@ -221,7 +270,7 @@ describe("Workflow structure", () => {
       ...actions.map(([ name ]) => path.join(repo, ".github", "actions", name, "action.yml")) ];
     let count = 0;
     for (const file of sources) {
-      for (const match of fs.readFileSync(file, "utf8").matchAll(/(?:^|[\s"'=(])((?:scripts|tests)[\\/][A-Za-z0-9_./\\-]+\.(?:js|sh|ps1|bat))/g)) {
+      for (const match of fs.readFileSync(file, "utf8").matchAll(/(?:^|[\s"'=(])((?:scripts|tests)[\\/][A-Za-z0-9_./\\-]+\.(?:js|sh|ps1|bat))(?![A-Za-z0-9])/g)) {
         count += 1;
         assert.ok(fs.existsSync(path.join(repo, ...(match[1] || "").split(/[\\/]/))), path.basename(file) + " names missing " + match[1]);
       }

@@ -1,47 +1,23 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
 
-#include <algorithm>
-#include <array>
 #include <cerrno>
 #include <chrono>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
 #include <map>
 #include <mutex>
-#include <stdexcept>
-#include <string>
-#include <type_traits>
-#include <utility>
-#include <vector>
+#define MOM_TEST_CUSTOM_DEVICE
+#define MOM_TEST_CUSTOM_QUEUE
+#define MOM_TEST_CUSTOM_REQUIRE
+#define MOM_TEST_NO_INTEL_UNCOMPRESSED
+#include "fault-harness.h"
 
 #include "../../sycl/equihash-pow.h"
 
-static unsigned assertions = 0;
-static void require(bool value, const char* label) {
-  ++assertions;
-  if (value) return;
-  std::fprintf(stderr, "ZelHash state regression: %s\n", label);
-  std::abort();
-}
+static TestChecks require{"ZelHash state regression: "};
+
 static std::map<void*, size_t> live;
 static unsigned allocations = 0, fail_allocation = 0;
 static bool throw_allocation = false, fail_wait = false, fail_memset = false;
 namespace sycl {
-namespace info::device {
-struct global_mem_size {};
-struct max_mem_alloc_size {};
-struct global_mem_cache_size {};
-struct max_compute_units {};
-} // namespace info::device
-namespace property::queue {
-struct in_order {};
-} // namespace property::queue
-struct property_list {
-  template <class T> property_list(T) {}
-};
 struct device {
   uint64_t memory = 16ull << 30, max_allocation = 4ull << 30;
   bool compact = false;
@@ -56,7 +32,6 @@ struct device {
     else return max_allocation;
   }
 };
-struct event {};
 struct queue {
   device d;
   queue(device selected, property_list) : d(selected) {}
@@ -101,18 +76,12 @@ static bool mom_is_hip(const sycl::device&) { return false; }
 static bool mom_has_usm_device(const sycl::device&) { return true; }
 static bool mom_has_usm_shared(const sycl::device&) { return true; }
 #include "usm_policy.inc"
-template <class F> static void sycl_cleanup_noexcept(const char*, F action) noexcept {
-  try {
-    action();
-  } catch (...) {}
-}
+using test::sycl_cleanup_noexcept;
 static void sycl_wait_and_throw(sycl::event, const sycl::device&) {
   if (fail_memset) throw std::runtime_error("event failure");
 }
 #include "ulong_parser.inc"
-// The fixture never requests uncompressed Intel allocations (sycl/intel-uncompressed.inc).
-inline void* mom_intel_alloc_uncompressed(sycl::queue&, std::size_t) { return nullptr; }
-inline bool mom_intel_free_uncompressed(void*) noexcept { return false; }
+#include "in_order_state.inc"
 #include "usm_ptr.inc"
 namespace mom_zelhash {
 #include "zelhash_layout_math.inc"
@@ -133,36 +102,35 @@ static void reset_failure(unsigned fail = 0, bool throws = false) {
   fail_memset = false;
   fail_wait = false;
 }
-static bool entry_rejects(const uint8_t* input, uint8_t* output, const uint8_t* target, unsigned input_size,
-                          unsigned intensity, bool is_test, bool is_benchmark) {
-  try {
-    mom_equihash::pow::require_entry("zelhash", input, input_size, HEADER_LEN, output, target, intensity, is_test,
-                                     is_benchmark);
-    return false;
-  } catch (const std::string&) { return true; }
-}
 
 static void test_entry() {
   uint8_t bytes[140] = {};
-  for (bool test : {false, true})
+  for (bool testing : {false, true})
     for (bool bench : {false, true}) {
-      require(!entry_rejects(bytes, bytes, bytes, 140, 1, test, bench), "valid entry accepted");
-      require(entry_rejects(nullptr, bytes, bytes, 140, 1, test, bench), "null input rejected");
-      require(entry_rejects(bytes, nullptr, bytes, 140, 1, test, bench), "null output rejected");
-      require(entry_rejects(bytes, bytes, nullptr, 140, 1, test, bench) == (!test && !bench), "target contract");
+      const auto rejected = [&](const uint8_t* input, uint8_t* output, const uint8_t* target, unsigned length = 140,
+                                unsigned intensity = 1) {
+        return test::throws<std::string>([&] {
+          mom_equihash::pow::require_entry("zelhash", input, length, HEADER_LEN, output, target, intensity, testing,
+                                           bench);
+        });
+      };
+      require(!rejected(bytes, bytes, bytes), "valid entry accepted");
+      require(rejected(nullptr, bytes, bytes), "null input rejected");
+      require(rejected(bytes, nullptr, bytes), "null output rejected");
+      require(rejected(bytes, bytes, nullptr) == (!testing && !bench), "target contract");
       for (unsigned size : {0u, 139u, 141u, UINT32_MAX})
-        require(entry_rejects(bytes, bytes, bytes, size, 1, test, bench), "exact header length");
+        require(rejected(bytes, bytes, bytes, size), "exact header length");
       for (unsigned intensity : {0u, 2u, UINT32_MAX})
-        require(entry_rejects(bytes, bytes, bytes, 140, intensity, test, bench), "single-solve intensity");
+        require(rejected(bytes, bytes, bytes, 140, intensity), "single-solve intensity");
     }
 }
 
 static void test_capacity() {
   unsetenv("MOM_ZELHASH_SLOTS");
-  const unsigned mean = ceil_div_u64(NUM_ENTRIES, NBUCKETS);
-  const unsigned minimum = round_up(mean + ceil_sqrt(mean), 16);
+  const unsigned mean = ceil_div_u64(NUM_ENTRIES, NBUCKETS), minimum = round_up(mean + ceil_sqrt(mean), 16);
   require(MIN_SLOTS == minimum, "minimum is mean plus one deviation");
   sycl::device d;
+  const auto capacity_rejected = [&] { return test::throws<std::string>([&] { (void)zelhash_configured_slots(d); }); };
   require(zelhash_slot_capacity(d) == MAX_SLOTS, "large-device capacity");
   require(zelhash_configured_slots(d) == MAX_SLOTS, "automatic workload capacity");
   const uint64_t bytes_per_slot = uint64_t(NBUCKETS) * level_u32(0, false) * 4;
@@ -171,20 +139,12 @@ static void test_capacity() {
   d.max_allocation = bytes_per_slot * minimum - 1;
   // Discovery calls zelhash_slot_capacity without a try block; it must skip, not throw.
   require(zelhash_slot_capacity(d) == 0, "below allocation minimum skipped by discovery");
-  bool rejected = false;
-  try {
-    (void)zelhash_configured_slots(d);
-  } catch (const std::string&) { rejected = true; }
-  require(rejected, "below allocation minimum rejected by the workload");
+  require(capacity_rejected(), "below allocation minimum rejected by the workload");
   d = {};
   for (const char* value : {"junk", "1x", "0", "-1", "999999999999999999999999999999999999", "1"}) {
     setenv("MOM_ZELHASH_SLOTS", value, 1);
     require(zelhash_slot_capacity(d) == MAX_SLOTS, "invalid override leaves discovery intact");
-    rejected = false;
-    try {
-      (void)zelhash_configured_slots(d);
-    } catch (const std::string&) { rejected = true; }
-    require(rejected && allocations == 0 && live.empty(),
+    require(capacity_rejected() && allocations == 0 && live.empty(),
             "malformed or out-of-range capacity rejected without allocation");
   }
   const std::string valid = std::to_string(minimum);
@@ -192,13 +152,23 @@ static void test_capacity() {
   require(zelhash_configured_slots(d) == minimum, "minimum override");
   const std::string whitespace = " " + valid;
   setenv("MOM_ZELHASH_SLOTS", whitespace.c_str(), 1);
-  rejected = false;
-  try {
-    (void)zelhash_configured_slots(d);
-  } catch (const std::string&) { rejected = true; }
-  require(rejected && allocations == 0 && live.empty(), "leading whitespace rejected without allocation");
+  require(capacity_rejected() && allocations == 0 && live.empty(), "leading whitespace rejected without allocation");
   unsetenv("MOM_ZELHASH_SLOTS");
 }
+
+static void require_arena_rollback(State& state, const char* label) {
+  const auto rejected = capture_exception([&] { state.ensure_arenas(false); });
+  require(rejected && live.size() == 3 && !state.arenas_built, label);
+}
+
+// Reset the fault selector before constructing the state. Only I/O is live when each arena test starts.
+struct ReadyState : State {
+  static const char* fresh_device() {
+    reset_failure();
+    return "fixture";
+  }
+  ReadyState() : State(fresh_device()) { ensure_io(); }
+};
 
 static void test_lifetime() {
 #if defined(MOM_ZELHASH_CUDA_TILES)
@@ -220,9 +190,7 @@ static void test_lifetime() {
 #endif
     unsigned arena_attempts = 0;
     {
-      reset_failure();
-      State state("fixture");
-      state.ensure_io();
+      ReadyState state;
       require(live.size() == 3, "three actual I/O allocations");
       allocations = 0;
       state.ensure_arenas(false);
@@ -238,15 +206,13 @@ static void test_lifetime() {
 #endif
       const size_t slots = static_cast<size_t>(NBUCKETS) * state.slot_capacity;
       uint32_t* const level2 = state.level[2];
-      require(live.at(level2) == slots * (state.packed_l2 ? 2u : level_u32(2, state.gpu_compact)) * sizeof(uint32_t),
-              "level-2 arena bytes");
+      TEST_REQUIRE(live.at(level2) ==
+                   slots * (state.packed_l2 ? 2u : level_u32(2, state.gpu_compact)) * sizeof(uint32_t));
       if (state.packed_l2) {
         uint32_t* const tags = state.parent_tags;
         uint16_t* const snap = state.parent_snap;
-        require(live.at(tags) == static_cast<size_t>(NBUCKETS) * PARENT_TAG_WORDS * sizeof(uint32_t),
-                "one tag bitmap per group");
-        require(live.at(snap) == static_cast<size_t>(PARENT_SNAP_ROWS) * NBUCKETS * sizeof(uint16_t),
-                "one counter row per PARENT_SNAP groups");
+        TEST_REQUIRE(live.at(tags) == static_cast<size_t>(NBUCKETS) * PARENT_TAG_WORDS * sizeof(uint32_t));
+        TEST_REQUIRE(live.at(snap) == static_cast<size_t>(PARENT_SNAP_ROWS) * NBUCKETS * sizeof(uint16_t));
       } else require(!state.parent_tags && !state.parent_snap, "parent tags only in the packed layout");
 #endif
       const unsigned old_allocations = allocations;
@@ -258,10 +224,7 @@ static void test_lifetime() {
       for (unsigned fail = 1; fail <= 3; ++fail) {
         reset_failure(fail, throws);
         State state("fixture");
-        bool rejected = false;
-        try {
-          state.ensure_io();
-        } catch (...) { rejected = true; }
+        const auto rejected = capture_exception([&] { state.ensure_io(); });
         require(rejected && live.empty(), "partial I/O is failure-atomic");
         require(!state.base_h && !state.base_pending && !state.rows, "I/O pointers reset");
         reset_failure();
@@ -271,18 +234,12 @@ static void test_lifetime() {
     require(live.empty(), "I/O retry teardown");
     for (bool throws : {false, true})
       for (unsigned fail = 1; fail <= arena_attempts; ++fail) {
-        reset_failure();
-        State state("fixture");
-        state.ensure_io();
+        ReadyState state;
         reset_failure(fail, throws);
-        bool rejected = false;
-        try {
-          state.ensure_arenas(false);
-        } catch (...) { rejected = true; }
-        require(rejected && live.size() == 3 && !state.arenas_built, "partial arenas failure-atomic; I/O preserved");
+        require_arena_rollback(state, "partial arenas failure-atomic; I/O preserved");
         for (const auto& pointer : state.level) require(!pointer, "level pointer reset");
-        require(!state.l0_index && !state.nslots && !state.ref && !state.ref_count && !state.cand && !state.cand_count,
-                "arena pointers reset");
+        TEST_REQUIRE(!state.l0_index && !state.nslots && !state.ref && !state.ref_count && !state.cand &&
+                     !state.cand_count);
 #if defined(MOM_ZELHASH_CUDA_TILES)
         require(!state.parent_tags && !state.parent_snap, "parent-tag pointers reset");
 #endif
@@ -292,23 +249,15 @@ static void test_lifetime() {
       }
     require(live.empty(), "arena retry teardown");
     {
-      reset_failure();
-      State state("fixture");
-      state.ensure_io();
+      ReadyState state;
       fail_memset = true;
-      bool rejected = false;
-      try {
-        state.ensure_arenas(false);
-      } catch (...) { rejected = true; }
-      require(rejected && live.size() == 3 && !state.arenas_built, "retirement failure releases arenas");
+      require_arena_rollback(state, "retirement failure releases arenas");
       reset_failure();
       state.ensure_arenas(false);
     }
     require(live.empty(), "retirement retry teardown");
     {
-      reset_failure();
-      State state("fixture");
-      state.ensure_io();
+      ReadyState state;
       state.ensure_arenas(false);
       fail_wait = true;
     }
@@ -346,25 +295,16 @@ int main() {
   require(!State("fixture").cuda_direct, "retain tiled rounds on other architectures");
 #elif defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   configured.compact = true;
-  for (const int sm : {61, 70}) {
+  for (const int sm : {61, 70, 75, 0, 52, 60, 80, 86, 89, 120}) {
     configured.sm = sm;
     const State state("fixture");
-    require(state.packed_l2 && state.two_passes, "SM 6.1 and 7.0 pack level 2 and run two passes");
-  }
-  configured.sm = 75;
-  {
-    const State state("fixture");
-    require(state.packed_l2 && !state.two_passes, "SM 7.5 packs level 2 in one pass");
-  }
-  for (const int sm : {0, 52, 60, 80, 86, 89, 120}) {
-    configured.sm = sm;
-    const State state("fixture");
-    require(!state.packed_l2 && !state.two_passes, "other architectures keep the 16-byte level 2 in one pass");
+    const bool two_passes = sm == 61 || sm == 70;
+    TEST_REQUIRE(state.packed_l2 == (two_passes || sm == 75) && state.two_passes == two_passes);
   }
   configured.compact = false;
   configured.sm = 61;
   require(!State("fixture").packed_l2, "only CUDA devices pack level 2");
 #endif
   test_lifetime();
-  std::printf("ZelHash source-bound CPU entry/capacity/lifetime passed: %u assertions\n", assertions);
+  std::printf("ZelHash source-bound CPU entry/capacity/lifetime passed: %u assertions\n", require.assertions);
 }

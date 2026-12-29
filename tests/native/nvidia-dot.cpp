@@ -2,10 +2,8 @@
 
 #include "../../sycl/nvidia-dot.h"
 
-#include <cassert>
-#include <cstdint>
-#include <cstdio>
-#include <limits>
+#include "fixture-random.h"
+#include "test-common.h"
 
 static uint32_t oracle(uint32_t a, uint32_t b, uint32_t accumulator, bool is_signed) {
   int64_t sum = accumulator;
@@ -23,8 +21,7 @@ static uint32_t oracle(uint32_t a, uint32_t b, uint32_t accumulator, bool is_sig
 static unsigned assertions = 0;
 
 static void check(uint32_t a, uint32_t b, uint32_t accumulator) {
-  const uint32_t signed_result = oracle(a, b, accumulator, true);
-  const uint32_t unsigned_result = oracle(a, b, accumulator, false);
+  const uint32_t signed_result = oracle(a, b, accumulator, true), unsigned_result = oracle(a, b, accumulator, false);
   assert(mom::nvidia::dot4_s8<false>(a, b, accumulator) == signed_result);
   assert(mom::nvidia::dot4_s8<true>(a, b, accumulator) == signed_result);
   assert(mom::nvidia::dot4_u8<false>(a, b, accumulator) == unsigned_result);
@@ -33,8 +30,7 @@ static void check(uint32_t a, uint32_t b, uint32_t accumulator) {
 }
 
 int main() {
-  constexpr uint32_t accumulators[] = {0,           1,           0x7fffffffu,
-                                       0x80000000u, 0xfffffffeu, std::numeric_limits<uint32_t>::max()};
+  constexpr uint32_t accumulators[] = {0, 1, 0x7fffffffu, 0x80000000u, 0xfffffffeu, UINT32_MAX};
   // Every byte pair in every lane covers sign extension and pack order independently.
   for (unsigned lane = 0; lane < 4; ++lane)
     for (uint32_t a = 0; a < 256; ++a)
@@ -45,14 +41,8 @@ int main() {
     for (const uint32_t b : words)
       for (const uint32_t accumulator : accumulators) check(a, b, accumulator);
   uint32_t state = 0x93610a7u;
-  auto next = [&] {
-    state ^= state << 13;
-    state ^= state >> 17;
-    state ^= state << 5;
-    return state;
-  };
   for (unsigned i = 0; i < 20000; ++i) {
-    const uint32_t a = next(), b = next(), accumulator = next();
+    const uint32_t a = nextWord(state), b = nextWord(state), accumulator = nextWord(state);
     check(a, b, accumulator);
   }
   assert(mom::nvidia::dot4_s8<false>(0xffffffffu, 0x01010101u, 0) == 0xfffffffcu);

@@ -9,8 +9,8 @@ const hashTests = [
 ];
 
 const sourceJobAlgos = new Set([
-  "kawpow", "firopow", "evrprogpow", "meowpow", "etchash", "octopus", "autolykos2",
-  "c30", "hoohash", "walahash", "xelishashv3", "nexapow", "equihash192_7", "zhash",
+  ...require("../miner/algorithms").PROGPOW_ALGOS, "etchash", "octopus", "autolykos2",
+  "c30", "hoohash", "walahash", "xelishashv3", "nexapow", "qpow", "equihash192_7", "zhash",
 ]);
 
 // Keep source blobs when the algorithm needs header data to initialize its benchmark state;

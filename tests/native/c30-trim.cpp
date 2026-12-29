@@ -6,199 +6,20 @@
 // one, or plenty), in bucket-major, odd-pitched and tiled arenas, with 8- and 6-byte edges and with the wide seed's
 // 8-byte seed arena ahead of 6-byte trims (round 0 on C30WideEdge); no kernel writes outside
 // its buckets' slots, a trim round zeroes its input counts, and no word between spaced bucket counters changes. A seed
-// with less room than its fullest bucket must count each dropped edge as overflow. Built with MOM_C30_INTEL_LARGE_GRF,
+// with less room than its fullest bucket must count each dropped edge as overflow, a trim round tag its spill in
+// C30_TRIM_SPILL instead. Built with MOM_C30_INTEL_LARGE_GRF,
 // the Intel worker's kernels space their counters for real, and Battlemage's and Alchemist's shapes run end to end
 // from c30_seed_registers; other builds must ignore the spacing. Built with MOM_SYCL_ADAPTIVECPP_CUDA, the NVIDIA seed
 // c30_seed_staggered runs on host warps of 32 threads that meet for every sub-group shuffle.
 #include <unistd.h>
-
-#include <algorithm>
-#include <atomic>
-#include <barrier>
 #include <bit>
-#include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <mutex>
 #include <optional>
-#include <string>
-#include <thread>
-#include <type_traits>
-#include <vector>
 
-// Host stand-in for the SYCL subset of the c30 kernels. Every work-item of a work-group runs on its own thread, so
-// work-group barriers and local atomics synchronize for real. Work-groups run in turn and share one local memory,
-// refilled with a pattern before each; a local accessor aborts on any index past its range.
-namespace host {
-// The first failure ends the process; a work-item failing after it waits for that.
-[[noreturn]] inline void fail(const std::string& message) {
-  static std::mutex first;
-  first.lock();
-  std::fprintf(stderr, "FAIL: %s\n", message.c_str());
-  std::_Exit(1);
-}
-
-// A sub-group of 32 work-items: a shuffle publishes every lane's value, then reads its source's once all have.
-struct Warp {
-  std::barrier<> meet{32};
-  std::uint64_t values[32];
-};
-
-struct WorkGroup {
-  // The last work-item to finish a work-group refills the local memory before any starts the next one.
-  struct Refill {
-    std::vector<std::byte>* local;
-    void operator()() noexcept { std::fill(local->begin(), local->end(), std::byte{0xa5}); }
-  };
-  WorkGroup(const unsigned size, const std::size_t local_bytes)
-      : local(local_bytes, std::byte{0xa5}), barrier(size), done(size, Refill{&local}), warps(size / 32) {}
-  std::vector<std::byte> local;
-  std::barrier<> barrier;
-  std::barrier<Refill> done;
-  std::vector<Warp> warps;
-};
-inline thread_local WorkGroup* work_group = nullptr;
-} // namespace host
-
-namespace sycl {
-enum class memory_order { relaxed };
-enum class memory_scope { work_group, device };
-namespace access { enum class address_space { global_space, local_space }; } // namespace access
-
-template <typename T> T min(const T left, const T right) { return std::min(left, right); }
-
-struct uint2 {
-  uint2() = default;
-  uint2(const std::uint32_t x, const std::uint32_t y) : words{x, y} {}
-  std::uint32_t x() const { return words[0]; }
-  std::uint32_t y() const { return words[1]; }
-  std::uint32_t words[2];
-};
-
-template <int Dimensions = 1> struct range {
-  range(const std::size_t value) : size(value) {}
-  std::size_t size;
-};
-template <int Dimensions = 1> struct nd_range {
-  nd_range(const range<1> global_range, const range<1> local_range)
-      : global(global_range.size), local(local_range.size) {}
-  std::size_t global, local;
-};
-struct event {};
-
-struct group {};
-inline void group_barrier(group) { host::work_group->barrier.arrive_and_wait(); }
-// Local ids 32k to 32k + 31 form sub-group k, as on CUDA.
-struct sub_group {
-  unsigned warp, lane;
-};
-
-template <int Dimensions = 1> struct nd_item {
-  std::size_t group_id;
-  unsigned local_id, local_range;
-  std::size_t get_group(int) const { return group_id; }
-  sycl::group get_group() const { return {}; }
-  sycl::sub_group get_sub_group() const { return {local_id / 32, local_id % 32}; }
-  std::size_t get_local_id(int) const { return local_id; }
-  std::size_t get_local_range(int) const { return local_range; }
-  std::size_t get_global_id(int) const { return group_id * local_range + local_id; }
-};
-
-template <typename T, memory_order, memory_scope, access::address_space> class atomic_ref {
-public:
-  explicit atomic_ref(T& value) : value_(value) {}
-  T load() const { return value_.load(std::memory_order_relaxed); }
-  void store(const T operand) const { value_.store(operand, std::memory_order_relaxed); }
-  T fetch_add(const T operand) const { return value_.fetch_add(operand, std::memory_order_relaxed); }
-  T fetch_or(const T operand) const { return value_.fetch_or(operand, std::memory_order_relaxed); }
-  bool compare_exchange_strong(T& expected, const T desired) const {
-    return value_.compare_exchange_strong(expected, desired, std::memory_order_relaxed);
-  }
-
-private:
-  std::atomic_ref<T> value_;
-};
-
-class handler {
-public:
-  // Local accessors share one 16-byte-aligned allocation per work-group.
-  std::size_t reserve(const std::size_t bytes) {
-    const std::size_t offset = (end_ + 15) & ~std::size_t{15};
-    end_ = offset + bytes;
-    return offset;
-  }
-  template <typename Kernel> void parallel_for(const nd_range<1> launch, const Kernel& kernel) {
-    if (launch.global % launch.local) host::fail("an nd_range that is not a whole number of work-groups");
-    const auto size = static_cast<unsigned>(launch.local);
-    host::WorkGroup work_group(size, end_);
-    std::vector<std::thread> items;
-    for (unsigned item = 0; item < size; ++item)
-      items.emplace_back([&, item] {
-        host::work_group = &work_group;
-        for (std::size_t group_id = 0; group_id < launch.global / launch.local; ++group_id) {
-          kernel(nd_item<1>{group_id, item, size});
-          work_group.done.arrive_and_wait();
-        }
-      });
-    for (std::thread& item : items) item.join();
-  }
-  template <typename Properties, typename Kernel>
-  void parallel_for(const nd_range<1> launch, const Properties&, const Kernel& kernel) {
-    parallel_for(launch, kernel);
-  }
-
-private:
-  std::size_t end_ = 0;
-};
-
-template <typename T, int Dimensions = 1> class local_accessor {
-public:
-  local_accessor(const range<1> size, handler& h) : offset_(h.reserve(size.size * sizeof(T))), size_(size.size) {}
-  T& operator[](const std::size_t index) const {
-    if (index >= size_) host::fail("local accessor index past its range");
-    return reinterpret_cast<T*>(host::work_group->local.data() + offset_)[index];
-  }
-
-private:
-  std::size_t offset_, size_;
-};
-
-struct device {};
-
-class queue {
-public:
-  device get_device() const { return {}; }
-  template <typename CommandGroup> event submit(const CommandGroup& command_group) {
-    handler h;
-    command_group(h);
-    return {};
-  }
-};
-
-// The Intel worker's launch property of c30_seed_registers; the host ignores it.
-namespace ext::intel::experimental {
-template <unsigned Size> struct grf_size_key {};
-template <unsigned Size> inline constexpr grf_size_key<Size> grf_size{};
-} // namespace ext::intel::experimental
-namespace ext::oneapi::experimental {
-struct properties {
-  template <typename... Properties> properties(Properties...) {}
-};
-} // namespace ext::oneapi::experimental
-} // namespace sycl
+#include "host-sycl.h"
 
 // lib-internal.h's 64-bit shuffle: every lane of the warp must call it, as on the device.
-inline std::uint64_t mom_select_from_group(const sycl::sub_group& group, const std::uint64_t value,
-                                           const std::uint32_t lane) {
-  if (lane >= 32) host::fail("a shuffle from a lane past the sub-group");
-  host::Warp& warp = host::work_group->warps.at(group.warp);
-  warp.values[group.lane] = value;
-  warp.meet.arrive_and_wait();
-  const std::uint64_t result = warp.values[lane];
-  warp.meet.arrive_and_wait();
-  return result;
+inline uint64_t mom_select_from_group(const sycl::sub_group& group, const uint64_t value, const uint32_t lane) {
+  return sycl::select_from_group(group, value, lane);
 }
 inline bool mom_is_cuda(const sycl::device&) { return true; }
 
@@ -217,9 +38,7 @@ inline bool mom_is_linux_alchemist(const sycl::device&) { return false; }
 #include "../../sycl/siphash.h"
 
 // lib-internal.h's DeviceSipHash with a host rotate in place of the device builtin.
-inline std::uint64_t device_rotate(const std::uint64_t x, const std::uint64_t n) {
-  return std::rotl(x, static_cast<int>(n));
-}
+inline uint64_t device_rotate(const uint64_t x, const uint64_t n) { return std::rotl(x, static_cast<int>(n)); }
 using DeviceSipHash = mom::SipHash<device_rotate>;
 
 // types.h's graph size reduced to 2^18 edges, so that every work-item of a launch runs on a host thread.
@@ -230,7 +49,7 @@ namespace host {
 #include "c30_sip_key.inc"
 #include "c30_endpoints.inc"
 namespace {
-constexpr std::uint32_t kEdgeMask = (1u << kEdgeBits) - 1u, kEdgeBlockMask = 63u;
+constexpr uint32_t kEdgeMask = (1u << kEdgeBits) - 1u, kEdgeBlockMask = 63u;
 // Production rotate_left and edge() from host.cpp: the reference graph.
 #include "c30_host_edge.inc"
 } // namespace
@@ -242,30 +61,28 @@ constexpr std::uint32_t kEdgeMask = (1u << kEdgeBits) - 1u, kEdgeBlockMask = 63u
 #include "c30_device.inc"
 
 namespace {
-constexpr std::uint32_t kEdges = 1u << mom_c30::kEdgeBits, kBucketMask = C30_BUCKET_COUNT - 1u;
+constexpr uint32_t kEdges = 1u << mom_c30::kEdgeBits, kBucketMask = C30_BUCKET_COUNT - 1u;
 static_assert(C30_BUCKET_COUNT == 16 && MOM_C30_TRIM_LOCAL_SIZE == 512);
 
 const mom_c30::host::SipKey key{0x0123456789abcdefull, 0xfedcba9876543210ull, 0x0f1e2d3c4b5a6978ull,
                                 0x8796a5b4c3d2e1f0ull};
 
 // A round's edges per bucket of their first endpoint, each as first << 32 | second, sorted.
-using Graph = std::vector<std::vector<std::uint64_t>>;
+using Graph = std::vector<std::vector<uint64_t>>;
 
-std::uint64_t pack(const std::uint32_t first, const std::uint32_t second) {
-  return static_cast<std::uint64_t>(first) << 32 | second;
-}
+uint64_t pack(const uint32_t first, const uint32_t second) { return uint64_t(first) << 32 | second; }
 
 // The seeded graph from blocks of 64 nonces, spot-checked against host.cpp's per-nonce edge().
 Graph reference_seed() {
   Graph graph(C30_BUCKET_COUNT);
-  for (std::uint32_t first = 0; first < kEdges; first += C30_EDGE_BLOCK_SIZE) {
+  for (uint32_t first = 0; first < kEdges; first += C30_EDGE_BLOCK_SIZE) {
     mom::SipHash<mom_c30::host::rotate_left> state{key.k0, key.k1, key.k2, key.k3};
-    std::uint64_t values[C30_EDGE_BLOCK_SIZE];
-    for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i) values[i] = state.hash<4, 8>(first + i);
-    for (std::uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i) {
-      const std::uint64_t value = i == C30_EDGE_BLOCK_MASK ? values[i] : values[i] ^ values[C30_EDGE_BLOCK_MASK];
-      const std::uint32_t u = static_cast<std::uint32_t>(value) & C30_EDGE_MASK;
-      const std::uint32_t v = static_cast<std::uint32_t>(value >> 32) & C30_EDGE_MASK;
+    uint64_t values[C30_EDGE_BLOCK_SIZE];
+    for (uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i) values[i] = state.hash<4, 8>(first + i);
+    for (uint32_t i = 0; i < C30_EDGE_BLOCK_SIZE; ++i) {
+      const uint64_t value = i == C30_EDGE_BLOCK_MASK ? values[i] : values[i] ^ values[C30_EDGE_BLOCK_MASK];
+      const uint32_t u = uint32_t(value) & C30_EDGE_MASK;
+      const uint32_t v = uint32_t(value >> 32) & C30_EDGE_MASK;
       if ((first / C30_EDGE_BLOCK_SIZE) % 257 == 0) {
         const mom_c30::host::Endpoints expected = mom_c30::host::edge(key, first + i);
         if (expected.u != u || expected.v != v) host::fail("the reference graph disagrees with host.cpp's edge()");
@@ -277,32 +94,38 @@ Graph reference_seed() {
   return graph;
 }
 
-// One trim round: edges whose first endpoint has degree at least two move, reversed, to their second's bucket.
-Graph reference_trim(const Graph& input) {
+// Count endpoint degrees directly. A folded round counts all endpoints sharing a folded slot as one vertex.
+// Surviving edges move, reversed, to the bucket of their second endpoint.
+Graph reference_trim(const Graph& input, const uint32_t fold = 0) {
+  constexpr unsigned bits = mom_c30::kEdgeBits - C30_BUCKET_BITS;
+  const auto slot = [=](uint64_t edge) {
+    const auto first = uint32_t(edge >> 32) >> C30_BUCKET_BITS;
+    return fold ? (first * fold) >> (32 - bits + 3) : first;
+  };
   Graph output(C30_BUCKET_COUNT);
-  for (const auto& bucket : input)
-    for (std::size_t begin = 0, end = 0; begin < bucket.size(); begin = end) {
-      for (end = begin + 1; end < bucket.size() && bucket[end] >> 32 == bucket[begin] >> 32;) ++end;
-      if (end - begin < 2) continue;
-      for (std::size_t i = begin; i < end; ++i) {
-        const auto first = static_cast<std::uint32_t>(bucket[i] >> 32), second = static_cast<std::uint32_t>(bucket[i]);
-        output[second & kBucketMask].push_back(pack(second, first));
-      }
+  for (const auto& bucket : input) {
+    std::vector<unsigned> degree(1u << bits);
+    for (auto edge : bucket) ++degree[slot(edge)];
+    for (auto edge : bucket) {
+      if (degree[slot(edge)] < 2) continue;
+      const uint32_t first = uint32_t(edge >> 32), second = uint32_t(edge);
+      output[second & kBucketMask].push_back(pack(second, first));
     }
+  }
   for (auto& bucket : output) std::sort(bucket.begin(), bucket.end());
   return output;
 }
 
-std::uint32_t max_fill(const Graph& graph) {
-  std::size_t fill = 0;
+uint32_t max_fill(const Graph& graph) {
+  size_t fill = 0;
   for (const auto& bucket : graph) fill = std::max(fill, bucket.size());
-  return static_cast<std::uint32_t>(fill);
+  return uint32_t(fill);
 }
 
 // Room past the fullest bucket of an arena: `free` slots, rounded up to whole tiles of 2^tile_shift slots. With `odd`,
 // a bucket-major pitch is made odd, and a tiled arena passes the kernels a slot limit one below its whole tiles.
 struct Room {
-  std::uint32_t free, tile_shift;
+  uint32_t free, tile_shift;
   bool odd;
 };
 
@@ -313,31 +136,30 @@ constexpr Room group_less_one{MOM_C30_TRIM_LOCAL_SIZE - 1u, 0, false};
 
 // An arena as the kernels see it: their stride argument (the slot limit), the tile shift and its size in edges.
 struct Layout {
-  std::uint32_t limit, tile_shift;
-  std::size_t slots;
+  uint32_t limit, tile_shift;
+  size_t slots;
 };
 
-Layout layout(const std::uint32_t fill, const Room room) {
+Layout layout(const uint32_t fill, const Room room) {
   if (!room.tile_shift) {
-    const std::uint32_t pitch = (fill + room.free) | (room.odd ? 1u : 0u);
-    return {pitch, 0, std::size_t{C30_BUCKET_COUNT} * pitch};
+    const uint32_t pitch = (fill + room.free) | (room.odd ? 1u : 0u);
+    return {pitch, 0, size_t{C30_BUCKET_COUNT} * pitch};
   }
-  const std::uint32_t tile = 1u << room.tile_shift, below = room.odd ? 1u : 0u;
-  const std::uint32_t pitch = (fill + room.free + below + tile - 1u) / tile * tile;
-  return {pitch - below, room.tile_shift, std::size_t{C30_BUCKET_COUNT} * pitch};
+  const uint32_t tile = 1u << room.tile_shift, below = room.odd ? 1u : 0u;
+  const uint32_t pitch = (fill + room.free + below + tile - 1u) / tile * tile;
+  return {pitch - below, room.tile_shift, size_t{C30_BUCKET_COUNT} * pitch};
 }
 
 // The slot's arena index, written from the layout c30_arena_index documents: tiles of all buckets in turn.
-std::size_t slot_index(const Layout& layout, const std::uint32_t bucket, const std::uint32_t slot) {
-  if (!layout.tile_shift) return std::size_t{bucket} * layout.limit + slot;
-  const std::uint32_t tile_mask = (1u << layout.tile_shift) - 1u;
-  return ((std::size_t{slot >> layout.tile_shift} * C30_BUCKET_COUNT + bucket) << layout.tile_shift) +
-         (slot & tile_mask);
+size_t slot_index(const Layout& layout, const uint32_t bucket, const uint32_t slot) {
+  if (!layout.tile_shift) return size_t{bucket} * layout.limit + slot;
+  const uint32_t tile_mask = (1u << layout.tile_shift) - 1u;
+  return ((size_t{slot >> layout.tile_shift} * C30_BUCKET_COUNT + bucket) << layout.tile_shift) + (slot & tile_mask);
 }
 
 // An arena with guard slots past its end; every slot starts as a byte pattern no kernel writes.
 template <typename Edge> struct Arena {
-  static constexpr std::size_t guard = 1024;
+  static constexpr size_t guard = 1024;
   explicit Arena(const Layout& arena_layout) : layout(arena_layout), edges(arena_layout.slots + guard) {
     std::memset(static_cast<void*>(edges.data()), 0xa5, edges.size() * sizeof(Edge));
   }
@@ -347,12 +169,12 @@ template <typename Edge> struct Arena {
 
 // The edges below each bucket's count, as stored; no slot outside them may have changed.
 template <typename Edge>
-Graph read(const std::string& stage, const Arena<Edge>& arena, const std::vector<std::uint32_t>& counts) {
+Graph read(const std::string& stage, const Arena<Edge>& arena, const std::vector<uint32_t>& counts) {
   Graph graph(C30_BUCKET_COUNT);
   std::vector<bool> written(arena.edges.size());
-  for (std::uint32_t bucket = 0; bucket < C30_BUCKET_COUNT; ++bucket) {
-    for (std::uint32_t slot = 0; slot < std::min(counts[bucket], arena.layout.limit); ++slot) {
-      const std::size_t index = slot_index(arena.layout, bucket, slot);
+  for (uint32_t bucket = 0; bucket < C30_BUCKET_COUNT; ++bucket) {
+    for (uint32_t slot = 0; slot < std::min(counts[bucket], arena.layout.limit); ++slot) {
+      const size_t index = slot_index(arena.layout, bucket, slot);
       if (index >= arena.layout.slots) host::fail(stage + ": a bucket slot lies past its arena");
       written[index] = true;
       const Edge edge = arena.edges[index];
@@ -362,7 +184,7 @@ Graph read(const std::string& stage, const Arena<Edge>& arena, const std::vector
   }
   Edge pattern;
   std::memset(static_cast<void*>(&pattern), 0xa5, sizeof(Edge));
-  for (std::size_t index = 0; index < arena.edges.size(); ++index)
+  for (size_t index = 0; index < arena.edges.size(); ++index)
     if (!written[index] && std::memcmp(&arena.edges[index], &pattern, sizeof(Edge)) != 0)
       host::fail(stage + ": a kernel wrote outside its buckets' slots");
   return graph;
@@ -370,34 +192,34 @@ Graph read(const std::string& stage, const Arena<Edge>& arena, const std::vector
 
 // The bucket counts of a count array whose counters lie `stride` words apart, found through c30_counter; every other
 // word must still be zero, as the solver sums them all.
-std::vector<std::uint32_t> bucket_counts(const std::string& stage, const std::vector<std::uint32_t>& words,
-                                         const std::uint32_t stride) {
-  std::vector<std::uint32_t> counts(C30_BUCKET_COUNT);
+std::vector<uint32_t> bucket_counts(const std::string& stage, const std::vector<uint32_t>& words,
+                                    const uint32_t stride) {
+  std::vector<uint32_t> counts(C30_BUCKET_COUNT);
   std::vector<bool> counter(words.size());
-  for (std::uint32_t bucket = 0; bucket < C30_BUCKET_COUNT; ++bucket) {
-    const std::uint32_t index = c30_counter(bucket, stride);
+  for (uint32_t bucket = 0; bucket < C30_BUCKET_COUNT; ++bucket) {
+    const uint32_t index = c30_counter(bucket, stride);
     if (index >= words.size()) host::fail(stage + ": a bucket counter lies past its count array");
     counter[index] = true;
     counts[bucket] = words[index];
   }
-  for (std::size_t index = 0; index < words.size(); ++index)
+  for (size_t index = 0; index < words.size(); ++index)
     if (!counter[index] && words[index]) host::fail(stage + ": a word between the bucket counters changed");
   return counts;
 }
 
 // A kernel's buckets must hold exactly the reference's edges, and their counts its sizes.
 template <typename Edge>
-void check(const std::string& stage, const Arena<Edge>& arena, const std::vector<std::uint32_t>& words,
-           const std::uint32_t count_stride, const Graph& expected) {
-  const std::vector<std::uint32_t> counts = bucket_counts(stage, words, count_stride);
-  for (std::uint32_t bucket = 0; bucket < C30_BUCKET_COUNT; ++bucket)
+void check(const std::string& stage, const Arena<Edge>& arena, const std::vector<uint32_t>& words,
+           const uint32_t count_stride, const Graph& expected) {
+  const std::vector<uint32_t> counts = bucket_counts(stage, words, count_stride);
+  for (uint32_t bucket = 0; bucket < C30_BUCKET_COUNT; ++bucket)
     if (counts[bucket] != expected[bucket].size()) host::fail(stage + ": a bucket count differs from the reference");
   if (read(stage, arena, counts) != expected) host::fail(stage + ": a bucket's edges differ from the reference");
 }
 
 // A trim round zeroes its input counts, which the solver hands to the next round as its output counts.
-void check_zeroed(const std::string& stage, const std::vector<std::uint32_t>& words) {
-  if (std::any_of(words.begin(), words.end(), [](const std::uint32_t word) { return word != 0; }))
+void check_zeroed(const std::string& stage, const std::vector<uint32_t>& words) {
+  if (std::any_of(words.begin(), words.end(), [](const uint32_t word) { return word != 0; }))
     host::fail(stage + ": an input count was not zeroed");
 }
 
@@ -408,14 +230,14 @@ enum class Seed { shared, registers, staggered };
 struct Case {
   const char* name;
   Room seed, round0, round1;
-  std::uint32_t count_stride;
+  uint32_t count_stride;
   Seed kernel;
 };
 
 // The seed kernel a case names, into an arena of `limit` slots per bucket.
 template <typename Edge>
-void seed(const Seed kernel, const std::string& name, std::uint32_t* counts, const std::uint32_t limit, Edge* edges,
-          std::uint32_t* overflow, const std::uint32_t tile_shift, const std::uint32_t count_stride) {
+void seed(const Seed kernel, const std::string& name, uint32_t* counts, const uint32_t limit, Edge* edges,
+          uint32_t* overflow, const uint32_t tile_shift, const uint32_t count_stride) {
   sycl::queue queue;
   if (kernel == Seed::registers) {
 #if defined(MOM_C30_INTEL_LARGE_GRF)
@@ -440,16 +262,22 @@ struct Reference {
 
 // A seed of another edge size than the trims' is the wide seed: round 0 reads it and writes its output as C30WideEdge.
 template <typename SeedEdge, typename Edge = SeedEdge>
-void run(const Case& test, const Reference& reference, const char* const edge_name) {
+void run(const Case& test, const Reference& reference, const std::string& edge_name, uint32_t fold = 0) {
   const std::string name = std::string(test.name) + ", " + edge_name;
+  Graph folded;
+  if (fold) {
+    folded = reference_trim(reference.rounds[1], fold);
+    if (folded == reference.rounds[2] || (fold == 1u && max_fill(folded) <= max_fill(reference.rounds[2])))
+      host::fail(name + ": the reference does not tell folded from plain counting");
+  }
+  const Graph& expected = fold ? folded : reference.rounds[2];
   Arena<SeedEdge> seeded(layout(max_fill(reference.rounds[0]), test.seed));
   Arena<Edge> first(layout(max_fill(reference.rounds[1]), test.round0));
-  Arena<Edge> second(layout(max_fill(reference.rounds[2]), test.round1));
+  Arena<Edge> second(layout(max_fill(expected), test.round1));
   // The trim rounds swap the two count arrays as the solver does.
-  const std::size_t count_words = std::size_t{C30_BUCKET_COUNT} * test.count_stride;
-  std::vector<std::uint32_t> counts[2]{std::vector<std::uint32_t>(count_words),
-                                       std::vector<std::uint32_t>(count_words)};
-  std::uint32_t overflow = 0;
+  const size_t count_words = size_t{C30_BUCKET_COUNT} * test.count_stride;
+  std::vector<uint32_t> counts[2]{std::vector<uint32_t>(count_words), std::vector<uint32_t>(count_words)};
+  uint32_t overflow = 0;
   sycl::queue queue;
   seed(test.kernel, name, counts[0].data(), seeded.layout.limit, seeded.edges.data(), &overflow,
        seeded.layout.tile_shift, test.count_stride);
@@ -465,21 +293,21 @@ void run(const Case& test, const Reference& reference, const char* const edge_na
   check_zeroed(name + ", round 0", counts[0]);
   check(name + ", round 0", first, counts[1], test.count_stride, reference.rounds[1]);
   c30_trim(queue, first.edges.data(), counts[1].data(), first.layout.limit, counts[0].data(), second.layout.limit,
-           second.edges.data(), &overflow, first.layout.tile_shift, second.layout.tile_shift, test.count_stride);
+           second.edges.data(), &overflow, first.layout.tile_shift, second.layout.tile_shift, test.count_stride, fold);
   check_zeroed(name + ", round 1", counts[1]);
-  check(name + ", round 1", second, counts[0], test.count_stride, reference.rounds[2]);
+  check(name + ", round 1", second, counts[0], test.count_stride, expected);
   if (overflow) host::fail(name + ": overflow flagged");
 }
 
 // A seed one slot short of its fullest bucket counts each dropped edge and keeps the rest within the buckets' slots.
 void check_seed_overflow(const Graph& seeded, const Seed kernel) {
   Arena<sycl::uint2> arena(layout(max_fill(seeded) - 1u, Room{0, 0, false}));
-  std::vector<std::uint32_t> counts(C30_BUCKET_COUNT);
-  std::uint32_t overflow = 0, dropped = 0;
+  std::vector<uint32_t> counts(C30_BUCKET_COUNT);
+  uint32_t overflow = 0, dropped = 0;
   seed(kernel, "seed overflow", counts.data(), arena.layout.limit, arena.edges.data(), &overflow, 0, 1);
   const Graph kept = read("seed overflow", arena, counts);
-  for (std::uint32_t bucket = 0; bucket < C30_BUCKET_COUNT; ++bucket) {
-    const auto fill = static_cast<std::uint32_t>(seeded[bucket].size());
+  for (uint32_t bucket = 0; bucket < C30_BUCKET_COUNT; ++bucket) {
+    const auto fill = uint32_t(seeded[bucket].size());
     if (counts[bucket] != fill) host::fail("seed overflow: a bucket count differs from the reference");
     dropped += fill - std::min(fill, arena.layout.limit);
     if (kept[bucket].size() != std::min(fill, arena.layout.limit) ||
@@ -489,32 +317,40 @@ void check_seed_overflow(const Graph& seeded, const Seed kernel) {
   if (dropped == 0 || overflow != dropped) host::fail("seed overflow: the dropped edges were not counted");
 }
 
+// A trim round tags its spill instead of counting the dropped edges.
+void check_trim_spill() {
+  // Two edges of bucket 0 share their first endpoint, so both survive into bucket 0, which has room for one.
+  Arena<sycl::uint2> input({2, 0, 2u * C30_BUCKET_COUNT}), output({1, 0, C30_BUCKET_COUNT});
+  c30_edge_write(input.edges.data(), 0, 0, 0);
+  c30_edge_write(input.edges.data(), 1, 0, C30_BUCKET_COUNT);
+  uint32_t input_counts[C30_BUCKET_COUNT]{2}, output_counts[C30_BUCKET_COUNT]{}, overflow = 0;
+  sycl::queue queue;
+  c30_trim(queue, input.edges.data(), input_counts, 2, output_counts, 1, output.edges.data(), &overflow);
+  if (overflow != 0x80000000u) host::fail("trim spill: the spill was not tagged");
+}
+
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 // NVIDIA's grouped layout (c30.cpp, DeviceMemory::grouped_seed): the staggered seed writes the low group's buckets to
 // one arena and the high group's to the end of the other, each in tiles of only its own buckets. Round 0 drains the
 // high group into that second arena below the group's records, then the low group with the same output counts, and
 // round 1 trims the result. The drain's limit is as tight as its fullest bucket, with the high group right after it.
-void check_grouped(const Reference& reference, const std::uint32_t tile_shift) {
-  constexpr std::uint32_t low = C30_BUCKET_COUNT / 8u * 5u, high = C30_BUCKET_COUNT - low;
+void check_grouped(const Reference& reference, const uint32_t tile_shift) {
+  constexpr uint32_t low = C30_BUCKET_COUNT / 8u * 5u, high = C30_BUCKET_COUNT - low;
   const std::string name = "grouped, tiles of 2^" + std::to_string(tile_shift);
-  const std::uint32_t tile = 1u << tile_shift;
-  const auto whole = [&](const std::size_t slots) {
-    return static_cast<std::uint32_t>((slots + tile - 1u) / tile * tile);
-  };
+  const uint32_t tile = 1u << tile_shift;
+  const auto whole = [&](const size_t slots) { return uint32_t((slots + tile - 1u) / tile * tile); };
   Graph high_seed(C30_BUCKET_COUNT);
-  for (std::uint32_t bucket = low; bucket < C30_BUCKET_COUNT; ++bucket) high_seed[bucket] = reference.rounds[0][bucket];
-  const std::uint32_t seed_limit = whole(max_fill(reference.rounds[0]));
-  const std::uint32_t drain_limit = whole(max_fill(reference_trim(high_seed)));
-  const std::uint32_t output_limit = whole(max_fill(reference.rounds[1]));
-  const std::size_t offset = std::size_t{C30_BUCKET_COUNT} * drain_limit;
-  std::vector<sycl::uint2> seeded(std::size_t{low} * seed_limit);
-  Arena<sycl::uint2> first(
-      {output_limit, tile_shift,
-       std::max(std::size_t{C30_BUCKET_COUNT} * output_limit, offset + std::size_t{high} * seed_limit)});
+  for (uint32_t bucket = low; bucket < C30_BUCKET_COUNT; ++bucket) high_seed[bucket] = reference.rounds[0][bucket];
+  const uint32_t seed_limit = whole(max_fill(reference.rounds[0]));
+  const uint32_t drain_limit = whole(max_fill(reference_trim(high_seed)));
+  const uint32_t output_limit = whole(max_fill(reference.rounds[1]));
+  const size_t offset = size_t{C30_BUCKET_COUNT} * drain_limit;
+  std::vector<sycl::uint2> seeded(size_t{low} * seed_limit);
+  Arena<sycl::uint2> first({output_limit, tile_shift,
+                            std::max(size_t{C30_BUCKET_COUNT} * output_limit, offset + size_t{high} * seed_limit)});
   Arena<sycl::uint2> second(layout(max_fill(reference.rounds[2]), Room{0, tile_shift, false}));
-  std::vector<std::uint32_t> counts[2]{std::vector<std::uint32_t>(C30_BUCKET_COUNT),
-                                       std::vector<std::uint32_t>(C30_BUCKET_COUNT)};
-  std::uint32_t overflow = 0;
+  std::vector<uint32_t> counts[2]{std::vector<uint32_t>(C30_BUCKET_COUNT), std::vector<uint32_t>(C30_BUCKET_COUNT)};
+  uint32_t overflow = 0;
   sycl::queue queue;
   using LowEdge = C30GroupEdge<0, low>;
   using HighEdge = C30GroupEdge<low, high>;
@@ -522,11 +358,13 @@ void check_grouped(const Reference& reference, const std::uint32_t tile_shift) {
   auto* const high_edges = reinterpret_cast<HighEdge*>(first.edges.data() + offset);
   c30_seed_staggered(queue, key, counts[0].data(), seed_limit, low_edges, &overflow, tile_shift, 1, high_edges);
   Graph graph(C30_BUCKET_COUNT);
-  for (std::uint32_t bucket = 0; bucket < C30_BUCKET_COUNT; ++bucket) {
+  for (uint32_t bucket = 0; bucket < C30_BUCKET_COUNT; ++bucket) {
     const bool upper = bucket >= low;
-    for (std::uint32_t slot = 0; slot < counts[0][bucket]; ++slot) {
-      const std::uint32_t index =
+    if (counts[0][bucket] > seed_limit) host::fail(name + ": grouped seed count exceeds its bucket");
+    for (uint32_t slot = 0; slot < counts[0][bucket]; ++slot) {
+      const uint32_t index =
           c30_group_index(upper ? bucket - low : bucket, slot, seed_limit, tile_shift, upper ? high : low);
+      if (index >= (upper ? high : low) * seed_limit) host::fail(name + ": grouped slot outside its arena");
       const sycl::uint2 edge = upper ? first.edges[offset + index] : seeded[index];
       graph[bucket].push_back(pack(edge.x(), edge.y()));
     }
@@ -536,8 +374,7 @@ void check_grouped(const Reference& reference, const std::uint32_t tile_shift) {
   c30_trim(queue, high_edges, counts[0].data(), seed_limit, counts[1].data(), drain_limit,
            reinterpret_cast<HighEdge*>(first.edges.data()), &overflow, tile_shift, tile_shift);
   // The high group's records are spent: mark their slots unwritten again for the arena's final check.
-  std::memset(static_cast<void*>(first.edges.data() + offset), 0xa5,
-              std::size_t{high} * seed_limit * sizeof(sycl::uint2));
+  std::memset(static_cast<void*>(first.edges.data() + offset), 0xa5, size_t{high} * seed_limit * sizeof(sycl::uint2));
   c30_trim(queue, low_edges, counts[0].data(), seed_limit, counts[1].data(), output_limit,
            reinterpret_cast<LowEdge*>(first.edges.data()), &overflow, tile_shift, tile_shift);
   check_zeroed(name + ", round 0", counts[0]);
@@ -599,8 +436,13 @@ int main() {
     run<sycl::uint2, C30PackedEdge>(test, reference, "8-byte seed, 6-byte trims");
   }
   check_seed_overflow(reference.rounds[0], overflow_seed);
+  // The multiplier 1 folds 2^9 endpoints together. The solver's first multiplier leaves far fewer edges.
+  for (const uint32_t fold : {1u, 0x9e3779b1u + 4u * 16u * 0x7feb352du})
+    run<sycl::uint2>({"folded round 1", full, full, full, 1, Seed::shared}, reference,
+                     "multiplier " + std::to_string(fold), fold);
+  check_trim_spill();
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  for (const std::uint32_t tile_shift : {6u, 10u}) check_grouped(reference, tile_shift);
+  for (const uint32_t tile_shift : {6u, 10u}) check_grouped(reference, tile_shift);
 #endif
   std::puts("C30 seed and dense trim rounds: PASS");
 }

@@ -69,7 +69,9 @@ static void compile(const Variant& variant, const std::string& directory) {
   const std::string triple = variant.ptx ? "nvptx64-nvidia-cuda" : "amdgcn-amd-amdhsa";
   const std::string ir = std::string("define ") + (variant.ptx ? "ptx_kernel" : "amdgpu_kernel") +
                          " void @probe(ptr addrspace(1) %out, i32 %value) {\n"
-                         "entry:\n %sum = add i32 %value, 7\n store i32 %sum, ptr addrspace(1) %out\n ret void\n}\n";
+                         "entry:\n" +
+                         (variant.ptx ? "" : " call void asm sideeffect \"s_nop 0\", \"\"()\n") +
+                         " %sum = add i32 %value, 7\n store i32 %sum, ptr addrspace(1) %out\n ret void\n}\n";
   llvm::SMDiagnostic diagnostic;
   auto module = llvm::parseAssemblyString(ir, diagnostic, context);
   if (!module) { throw std::runtime_error("Cannot parse JIT fixture"); }
@@ -155,6 +157,7 @@ int main(int argc, char** argv) {
     LLVMInitializeAMDGPUTarget();
     LLVMInitializeAMDGPUTargetMC();
     LLVMInitializeAMDGPUAsmPrinter();
+    LLVMInitializeAMDGPUAsmParser();
     for (const Variant variant : {Variant{"sm_61", "+ptx64", true},
                                   {"sm_120", "+ptx87", true},
                                   {"gfx900", "", false},

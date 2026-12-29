@@ -4,20 +4,10 @@
 // count and winners with the openings pearl_verify would recompute from the host's own axes. It also checks what the
 // GPU cannot report: every value the kernel declares wave-uniform, and every address it loads as a scalar, must be
 // the same in all 32 lanes of a wave.
-#include <array>
-#include <condition_variable>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <mutex>
-#include <stdexcept>
-#include <thread>
-#include <vector>
+#include "test-threads.h"
 
-#include "proof-axis.h"
-
-#define PEARLHASH_ER 13
-#define PEARLHASH_EC 4
+#define PEARLHASH_ER       13
+#define PEARLHASH_EC       4
 #define PEARLHASH_K_UNROLL 1
 #ifndef PEARLHASH_K
 #define PEARLHASH_K 512
@@ -26,12 +16,7 @@
 #define PEARLHASH_RANK 32
 #endif
 
-using mom_pearlhash::kAmdLaneCols;
-using mom_pearlhash::kAmdLaneRows;
-
-static void require(bool condition, const char* message) {
-  if (!condition) throw std::runtime_error(message);
-}
+#include "pearlhash-lane-oracle.h"
 
 // ---- device model ----
 constexpr unsigned block_threads = PEARLHASH_ER * 32, wave_lanes = 32;
@@ -41,8 +26,7 @@ struct Index {
 static thread_local Index threadIdx, blockIdx;
 static constexpr Index blockDim{block_threads};
 static std::mutex model_mutex;
-static std::condition_variable model_arrived;
-static unsigned barrier_waiting = 0, barrier_generation = 0;
+static test::Barrier model_barrier(block_threads);
 static bool uniform_fault = false;
 // Per wave, the uniform values and scalar-load addresses its first lane produced, in program order.
 static std::array<std::vector<uint64_t>, block_threads / wave_lanes> wave_uniform;
@@ -58,17 +42,7 @@ static uint64_t uniform(uint64_t value) {
   return value;
 }
 // All threads of the block arrive before any continues (every kernel path reaches each barrier with the whole block).
-static void sync_threads() {
-  std::unique_lock<std::mutex> lock(model_mutex);
-  const unsigned generation = barrier_generation;
-  if (++barrier_waiting == block_threads) {
-    barrier_waiting = 0;
-    ++barrier_generation;
-    model_arrived.notify_all();
-    return;
-  }
-  model_arrived.wait(lock, [&] { return barrier_generation != generation; });
-}
+static void sync_threads() { model_barrier.arrive_and_wait(); }
 struct b_words {
   int x, y;
 };
@@ -90,39 +64,35 @@ struct a_line {
 static int pearlhash_dot4(int a, int b, int c) {
   for (int byte = 0; byte < 4; ++byte)
     c = static_cast<int>(static_cast<uint32_t>(c) + static_cast<uint32_t>(static_cast<int8_t>(a >> (8 * byte)) *
-                                                                         static_cast<int8_t>(b >> (8 * byte))));
+                                                                          static_cast<int8_t>(b >> (8 * byte))));
   return c;
 }
-static int atomicAdd(int* address, int value) { return __atomic_fetch_add(address, value, __ATOMIC_SEQ_CST); }
-static uint32_t atomicAdd(uint32_t* address, uint32_t value) {
+template <typename T> static T atomicAdd(T* address, T value) {
   return __atomic_fetch_add(address, value, __ATOMIC_SEQ_CST);
 }
-#define __device__ static
+#define __device__      static
 #define __forceinline__ inline
 #define __global__
 #define __launch_bounds__(...)
-#define __shared__ static
-#define __syncthreads() sync_threads()
+#define __shared__                            static
+#define __syncthreads()                       sync_threads()
 #define __builtin_amdgcn_readfirstlane(value) static_cast<int>(uniform(static_cast<uint32_t>(value)))
-#define __builtin_amdgcn_sched_barrier(mask) static_cast<void>(0)
+#define __builtin_amdgcn_sched_barrier(mask)  static_cast<void>(0)
 #include "kernel-prelude.inc"
 #include "kernel-scalar.inc"
 // ---- end of device model ----
 
-#include "matrix-offset.inc"
+#include "../../sycl/pearlhash/layout-offsets.h"
 
 int main() {
-  try {
+  return run_checked_main([] {
     // Two complete row groups and a two-tile tail; three column groups (odd, so the row-major group walk). The slice
     // starts at a whole row group, as hip-jit.inc launches it.
-    constexpr int group_rows = PEARLHASH_ER * 16, group_cols = PEARLHASH_EC * 16;
-    constexpr int m = 2 * group_rows + 32, n = 3 * group_cols, row_offset = 3 * group_rows;
-    constexpr int k = PEARLHASH_K, checkpoints = PEARLHASH_K / PEARLHASH_RANK;
+    constexpr int m = 2 * group_rows + 32, n = 3 * group_cols, row_offset = 3 * group_rows, k = PEARLHASH_K;
     std::vector<int8_t> a(size_t(m) * k), bt(size_t(n) * k);
     uint32_t state = 0x9e3779b9u;
     const auto next = [&] {
-      state ^= state << 13, state ^= state >> 17, state ^= state << 5;
-      return static_cast<int8_t>(state >> 9 & 127); // the native route's operands are in [0, 127]
+      return static_cast<int8_t>(nextWord(state) >> 9 & 127); // the native route's operands are in [0, 127]
     };
     for (auto& value : a) value = next();
     for (auto& value : bt) value = next();
@@ -149,16 +119,12 @@ int main() {
     const unsigned blocks = unsigned((m + group_rows - 1) / group_rows) * unsigned((n / group_cols + 1) / 2) * 2;
     for (unsigned block = 0; block < blocks; ++block) {
       for (auto& seen : wave_uniform) seen.clear();
-      barrier_waiting = 0;
-      std::vector<std::thread> threads;
-      for (unsigned thread = 0; thread < block_threads; ++thread)
-        threads.emplace_back([&, thread] {
-          threadIdx.x = thread;
-          blockIdx.x = block;
-          uniform_cursor = 0;
-          pearlhash_wmma_hash_fused(ap.data(), bp.data(), key, target, &result, 19, m, n, row_offset, 1);
-        });
-      for (auto& thread : threads) thread.join();
+      test::run_threads(block_threads, [&](unsigned thread) {
+        threadIdx.x = thread;
+        blockIdx.x = block;
+        uniform_cursor = 0;
+        pearlhash_wmma_hash_fused(ap.data(), bp.data(), key, target, &result, 19, m, n, row_offset, 1);
+      });
     }
     require(!uniform_fault, "a wave-uniform value or scalar load address differs between lanes");
 
@@ -180,29 +146,23 @@ int main() {
     for (uint32_t row_tile = 0; row_tile < kAmdLaneRows.tiles(m); ++row_tile)
       for (uint32_t col_tile = 0; col_tile < kAmdLaneCols.tiles(n); ++col_tile) {
         const uint32_t row = kAmdLaneRows.origin(row_tile), column = kAmdLaneCols.origin(col_tile);
-        uint32_t transcript[16] = {};
-        for (int t = 0; t < checkpoints; ++t) {
-          uint32_t part = 0;
-          for (uint32_t r = 0; r < kAmdLaneRows.count(); ++r)
-            for (uint32_t c = 0; c < kAmdLaneCols.count(); ++c)
-              part ^= cells[(size_t(t) * m + row + kAmdLaneRows.component(r)) * n + column + kAmdLaneCols.component(c)];
-          transcript[t % 16] = rotl32(transcript[t % 16], 13) ^ part;
-        }
-        checksum += tile_mix(uint32_t(row_offset) + row, column, transcript);
+        const auto transcript = opening_transcript(cells, m, n, row, column);
+        checksum += tile_mix(uint32_t(row_offset) + row, column, transcript.data());
         uint32_t jackpot[8];
         ++openings;
-        if (!tile_wins(transcript, key, target, jackpot)) continue;
+        if (!tile_wins(transcript.data(), key, target, jackpot)) continue;
         ++winners;
         origins.push_back({uint32_t(row_offset) + row, column});
         jackpots.emplace_back();
         std::memcpy(jackpots.back().data(), jackpot, sizeof jackpot);
       }
-    require(openings == 2 * 3 * 64 && winners > kPearlHashWinners && winners < openings,
-            "reference openings or target selectivity changed");
+    TEST_REQUIRE(openings == 2 * 3 * 64 && winners > 16 && winners < openings);
     require(result.chk == checksum, "kernel checksum differs from the opened cells");
     require(result.found == winners, "kernel winner count differs from the opened cells");
+    // Every winner is a share: dozens per attempt must all be kept, not only the first few.
+    require(winners <= kPearlHashWinners, "kernel dropped winners past its result slots");
     require(result.seed == 19, "kernel did not record the winning seed");
-    for (int slot = 0; slot < kPearlHashWinners; ++slot) {
+    for (int slot = 0; slot < winners; ++slot) {
       const PearlHashWinner& winner = result.winners[slot];
       size_t index = 0;
       while (index < origins.size() && (origins[index][0] != winner.row || origins[index][1] != winner.col)) ++index;
@@ -213,9 +173,5 @@ int main() {
     }
     std::printf("CPU scalar-operand kernel oracle passed: K=%d rank=%d checkpoints=%d openings=%d winners=%d\n",
                 PEARLHASH_K, PEARLHASH_RANK, checkpoints, openings, winners);
-    return 0;
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "%s\n", error.what());
-    return 1;
-  }
+  });
 }

@@ -1,88 +1,80 @@
 // Host C++17 regression for Equihash 192,7 compact parent-bin records, exact L1 codecs, scalar vs listed/by-slot
 // resolver traversal, and continuation/selection bounds.
 
-#include <algorithm>
-#include <array>
-#include <cassert>
-#include <cstdint>
-#include <cstdio>
-#include <vector>
+#include "test-common.h"
 
 #include "sycl/equihash-core.h"
 
+namespace eq = mom_equihash;
 namespace {
 
-using Spec = mom_equihash::Equihash192_7;
+using Spec = eq::Equihash192_7;
 
 template <unsigned I, unsigned ChildLocalBits, unsigned ParentBucketBits, unsigned ParentLocalBits>
-using Bin = mom_equihash::ParentBinRecord<Spec, 8 - I, ChildLocalBits, Spec::collision_bits, ParentBucketBits,
-                                          ParentLocalBits, 7 - I>;
+using Bin =
+    eq::ParentBinRecord<Spec, 8 - I, ChildLocalBits, Spec::collision_bits, ParentBucketBits, ParentLocalBits, 7 - I>;
 
 template <typename Record>
 void record_roundtrip(const unsigned expected_bytes, const unsigned expected_align, const unsigned expected_tag) {
-  static_assert(mom_equihash::keeps_parent_bin<Record>);
+  static_assert(eq::keeps_parent_bin<Record>);
   assert(sizeof(Record) == expected_bytes);
   assert(alignof(Record) == expected_align);
   assert(Record::tag_bits == expected_tag);
 
   constexpr unsigned F = Record::field_count;
-  const std::uint32_t max_bucket = (1u << (Spec::collision_bits - Record::local_bits)) - 1u;
-  const std::uint32_t max_local = (1u << Record::local_bits) - 1u;
-  const std::uint32_t max_parent = (1u << Record::parent_bucket_bits) - 1u;
-  const std::uint32_t max_bin = (1u << Record::parent_local_bits) - 1u;
-  const std::uint32_t tag_mask = Record::tag_bits ? ((1u << Record::tag_bits) - 1u) : 0u;
+  const uint32_t max_bucket = (1u << (Spec::collision_bits - Record::local_bits)) - 1u;
+  const uint32_t max_local = (1u << Record::local_bits) - 1u;
+  const uint32_t max_parent = (1u << Record::parent_bucket_bits) - 1u;
+  const uint32_t max_bin = (1u << Record::parent_local_bits) - 1u;
+  const uint32_t tag_mask = Record::tag_bits ? ((1u << Record::tag_bits) - 1u) : 0u;
 
-  const std::uint32_t patterns[] = {0u, 0xffffffu, 0xaaaaaau, 0x555555u};
-  for (const std::uint32_t base_pat : patterns) {
-    for (const std::uint32_t out_bucket : {0u, max_bucket}) {
-      for (const std::uint32_t parent_bucket : {0u, max_parent}) {
-        for (const std::uint32_t parent_bin : {0u, max_bin, max_bin & ~tag_mask, 0x35au & max_bin}) {
-          std::uint32_t fields[F]{};
+  const auto verify = [&](const uint32_t (&fields)[F], unsigned bucket, unsigned parent, unsigned bin) {
+    Record record{};
+    eq::store_parent_bin_record(record, fields, parent, bin);
+    for (unsigned i = 0; i < F; ++i) assert(eq::load_bucket_collision_field(record, bucket, i) == fields[i]);
+    assert(eq::load_parent_bin_bucket(record) == parent);
+    assert(eq::load_parent_bin_tag(record) == (bin & tag_mask));
+    return record;
+  };
+  const uint32_t patterns[] = {0u, 0xffffffu, 0xaaaaaau, 0x555555u};
+  for (const uint32_t base_pat : patterns)
+    for (const uint32_t out_bucket : {0u, max_bucket}) {
+      for (const uint32_t parent_bucket : {0u, max_parent})
+        for (const uint32_t parent_bin : {0u, max_bin, max_bin & ~tag_mask, 0x35au & max_bin}) {
+          uint32_t fields[F]{};
           fields[0] = (out_bucket << Record::local_bits) | (base_pat & max_local);
           for (unsigned i = 1; i < F; ++i) fields[i] = (base_pat ^ (0x10101u * i)) & 0xffffffu;
 
-          Record clean{}, dirty{};
-          for (std::uint32_t& w : dirty.words) w = ~0u;
-          mom_equihash::store_parent_bin_record(clean, fields, parent_bucket, parent_bin);
-          mom_equihash::store_parent_bin_record(dirty, fields, parent_bucket, parent_bin);
+          const auto clean = verify(fields, out_bucket, parent_bucket, parent_bin);
+          Record dirty{};
+          for (uint32_t& w : dirty.words) w = ~0u;
+          eq::store_parent_bin_record(dirty, fields, parent_bucket, parent_bin);
           for (unsigned w = 0; w < Record::word_count; ++w) assert(clean.words[w] == dirty.words[w]);
 
           // High bin bits outside tag_bits must not affect the stored record.
           Record flipped{};
-          mom_equihash::store_parent_bin_record(flipped, fields, parent_bucket, parent_bin ^ (max_bin & ~tag_mask));
+          eq::store_parent_bin_record(flipped, fields, parent_bucket, parent_bin ^ (max_bin & ~tag_mask));
           for (unsigned w = 0; w < Record::word_count; ++w) assert(clean.words[w] == flipped.words[w]);
-
-          for (unsigned i = 0; i < F; ++i)
-            assert(mom_equihash::load_bucket_collision_field(clean, out_bucket, i) == fields[i]);
-          assert(mom_equihash::load_parent_bin_bucket(clean) == parent_bucket);
-          assert(mom_equihash::load_parent_bin_tag(clean) == (parent_bin & tag_mask));
         }
-      }
     }
-  }
 
   // One-hot bit check across every field.
   for (unsigned f = 0; f < F; ++f) {
     const unsigned width = f == 0 ? Record::local_bits : Spec::collision_bits;
     for (unsigned bit = 0; bit < width; ++bit) {
-      std::uint32_t fields[F]{};
+      uint32_t fields[F]{};
       fields[f] = 1u << bit;
-      Record rec{};
-      mom_equihash::store_parent_bin_record(rec, fields, 0u, 0u);
-      for (unsigned i = 0; i < F; ++i)
-        assert(mom_equihash::load_bucket_collision_field(rec, 0u, i) == fields[i]);
-      assert(mom_equihash::load_parent_bin_bucket(rec) == 0u);
-      assert(mom_equihash::load_parent_bin_tag(rec) == 0u);
+      verify(fields, 0, 0, 0);
     }
   }
 
   // L4 ends exactly at bit 96: max fields + max parent bucket must fill all 3 words with ~0u for any bin.
   if constexpr (Record::field_count == 4 && Record::word_count == 3) {
     static_assert(Record::tag_bits == 0);
-    std::uint32_t fields[4]{max_local, 0xffffffu, 0xffffffu, 0xffffffu};
-    for (const std::uint32_t bin : {0u, max_bin, 0x2a5u & max_bin}) {
+    uint32_t fields[4]{max_local, 0xffffffu, 0xffffffu, 0xffffffu};
+    for (const uint32_t bin : {0u, max_bin, 0x2a5u & max_bin}) {
       Record rec{};
-      mom_equihash::store_parent_bin_record(rec, fields, max_parent, bin);
+      eq::store_parent_bin_record(rec, fields, max_parent, bin);
       assert(rec.words[0] == ~0u && rec.words[1] == ~0u && rec.words[2] == ~0u);
     }
   }
@@ -90,214 +82,142 @@ void record_roundtrip(const unsigned expected_bytes, const unsigned expected_ali
 
 void exact_l1() {
   // 13-bit HIP exact L1 (4616 slots, 32 B aligned on HIP, 28 B on Intel)
-  using WideL1 = mom_equihash::PackedBucketCollisionRecord<Spec, 7, 11, 13, 4616>;
+  using WideL1 = eq::PackedBucketCollisionRecord<Spec, 7, 11, 13, 4616>;
 #ifdef MOM_SYCL_HAS_HIP
   static_assert(sizeof(WideL1) == 32);
 #endif
-  const std::pair<std::uint32_t, std::uint32_t> wide_pairs[] = {
-      {0u, 1u}, {1023u, 1024u}, {4095u, 4096u}, {4614u, 4615u},
-  };
-  for (const auto& [left, right] : wide_pairs) {
-    std::uint32_t fields[7]{(8191u << 11) | 0x5a5u, 0x112233u, 0x445566u, 0x778899u, 0xaabbccu, 0xddeeffu, 0x010203u};
+  for (const unsigned left : {0u, 1023u, 4095u, 4614u}) {
+    const unsigned right = left + 1;
+    uint32_t fields[7]{(8191u << 11) | 0x5a5u, 0x112233u, 0x445566u, 0x778899u, 0xaabbccu, 0xddeeffu, 0x010203u};
     WideL1 rec{};
-    mom_equihash::store_bucket_collision(rec, fields, 8191u, left, right);
-    for (unsigned i = 0; i < 7; ++i) assert(mom_equihash::load_bucket_collision_field(rec, 8191u, i) == fields[i]);
-    assert(mom_equihash::load_bucket_collision_parent(rec, false) == 8191u * 4616u + left);
-    assert(mom_equihash::load_bucket_collision_parent(rec, true) == 8191u * 4616u + right);
+    eq::store_bucket_collision(rec, fields, 8191u, left, right);
+    for (unsigned i = 0; i < 7; ++i) assert(eq::load_bucket_collision_field(rec, 8191u, i) == fields[i]);
+    assert(eq::load_bucket_collision_parent(rec, false) == 8191u * 4616u + left);
+    assert(eq::load_bucket_collision_parent(rec, true) == 8191u * 4616u + right);
   }
 
   // Intel tiled Hybrid L1 (14-bit, 2432 slots, exact two-slot 24 B)
-  using IntelL1 = mom_equihash::PackedBucketCollisionRecord<Spec, 7, 10, 14, 2432>;
+  using IntelL1 = eq::PackedBucketCollisionRecord<Spec, 7, 10, 14, 2432>;
   static_assert(IntelL1::word_count == 6);
-  std::uint32_t fields[7]{(16383u << 10) | 0x3ffu, 0xabcdefu, 0x123456u, 0x654321u, 0xfedcba, 0x0f0f0fu, 0xf0f0f0u};
+  uint32_t fields[7]{(16383u << 10) | 0x3ffu, 0xabcdefu, 0x123456u, 0x654321u, 0xfedcba, 0x0f0f0fu, 0xf0f0f0u};
   IntelL1 irec{};
-  mom_equihash::store_bucket_collision(irec, fields, 16383u, 2430u, 2431u);
-  for (unsigned i = 0; i < 7; ++i) assert(mom_equihash::load_bucket_collision_field(irec, 16383u, i) == fields[i]);
-  assert(mom_equihash::load_bucket_collision_parent(irec, false) == 16383u * 2432u + 2430u);
-  assert(mom_equihash::load_bucket_collision_parent(irec, true) == 16383u * 2432u + 2431u);
+  eq::store_bucket_collision(irec, fields, 16383u, 2430u, 2431u);
+  for (unsigned i = 0; i < 7; ++i) assert(eq::load_bucket_collision_field(irec, 16383u, i) == fields[i]);
+  assert(eq::load_bucket_collision_parent(irec, false) == 16383u * 2432u + 2430u);
+  assert(eq::load_bucket_collision_parent(irec, true) == 16383u * 2432u + 2431u);
 
   // 25-bit level-0 leaf extrema
-  using L0 = mom_equihash::PackedBucketLevel0Record<Spec, 11>;
-  for (const std::uint32_t leaf : {0u, 1u, (1u << 24) - 1u, (1u << 25) - 1u}) {
-    std::uint32_t row_fields[Spec::rounds]{};
+  using L0 = eq::PackedBucketLevel0Record<Spec, 11>;
+  for (const uint32_t leaf : {0u, 1u, (1u << 24) - 1u, (1u << 25) - 1u}) {
+    uint32_t row_fields[Spec::rounds]{};
     for (unsigned i = 0; i < Spec::rounds; ++i) row_fields[i] = (0x12345u * (i + 1)) & 0xffffffu;
     L0 rec{};
-    mom_equihash::store_bucket_level0(rec, row_fields, leaf);
-    assert(mom_equihash::load_bucket_level0_leaf(rec) == leaf);
-    const std::uint32_t b = row_fields[0] >> 11;
-    for (unsigned i = 0; i < Spec::rounds; ++i)
-      assert(mom_equihash::load_bucket_level0_field(rec, b, i) == row_fields[i]);
+    eq::store_bucket_level0(rec, row_fields, leaf);
+    assert(eq::load_bucket_level0_leaf(rec) == leaf);
+    const uint32_t b = row_fields[0] >> 11;
+    for (unsigned i = 0; i < Spec::rounds; ++i) assert(eq::load_bucket_level0_field(rec, b, i) == row_fields[i]);
   }
 }
 
-// Simulate ResolveParentBinsKernel against an all-pairs scalar oracle.
-template <typename Child, typename Parent, unsigned ParentLocalBits, unsigned ChildLocalBits>
-void check_resolver(const std::vector<Parent>& parents, const std::uint32_t parent_bucket, const Child& target,
-                    const std::uint32_t target_bucket, const bool expect_found, const std::uint32_t exp_a,
-                    const std::uint32_t exp_b) {
-  const auto bucket_for = [](const std::uint32_t field) { return field >> ChildLocalBits; };
-  const auto local_bin = [](const std::uint32_t field) { return field & ((1u << ParentLocalBits) - 1u); };
-  const auto collide = [&](const Parent& a, const Parent& b, Child& out, std::uint32_t& next_field) -> bool {
-    std::uint32_t vals[Child::field_count]{};
-    std::uint32_t nz = 0;
-    for (unsigned i = 0; i < Child::field_count; ++i) {
-      vals[i] = mom_equihash::load_bucket_collision_field(a, parent_bucket, i + 1) ^
-                mom_equihash::load_bucket_collision_field(b, parent_bucket, i + 1);
-      nz |= vals[i];
-    }
-    if (nz == 0) return false;
-    next_field = vals[0];
-    mom_equihash::store_parent_bin_record(out, vals, parent_bucket,
-                                          mom_equihash::load_bucket_collision_field(a, parent_bucket, 0));
-    return true;
+// The scalar oracle enumerates all pairs. The listed traversal filters by tag and links by the remaining bin bits.
+// Both must recover the exact same ordered parent pairs, even with reverse insertion.
+template <typename Child, typename Parent>
+void check_resolver(const std::vector<Parent>& parents, const uint32_t parent_bucket, const Child& target,
+                    const uint32_t target_bucket, unsigned expected_matches) {
+  static_assert(Parent::local_bits == 11 && Child::local_bits == 11);
+  using Pair = std::pair<unsigned, unsigned>;
+  using Matches = std::vector<Pair>;
+  const auto field = [&](unsigned slot, unsigned i) {
+    return eq::load_bucket_collision_field(parents[slot], parent_bucket, i);
+  };
+  const auto bin = [&](unsigned slot) { return field(slot, 0) & ((1u << Parent::local_bits) - 1u); };
+  const auto collect = [&](Matches& matches, unsigned a, unsigned b) {
+    uint32_t values[Child::field_count];
+    for (unsigned i = 0; i < Child::field_count; ++i) values[i] = field(a, i + 1) ^ field(b, i + 1);
+    if ((values[0] >> Child::local_bits) != target_bucket ||
+        std::all_of(std::begin(values), std::end(values), [](auto word) { return word == 0; }))
+      return;
+    Child rebuilt{};
+    eq::store_parent_bin_record(rebuilt, values, parent_bucket, field(a, 0));
+    if (std::equal(std::begin(rebuilt.words), std::end(rebuilt.words), target.words))
+      matches.push_back(std::minmax(a, b));
   };
 
-  // Scalar all-pairs oracle.
-  unsigned oracle_matches = 0;
-  std::uint32_t oracle_a = ~0u, oracle_b = ~0u;
-  for (std::uint32_t i = 0; i < parents.size(); ++i) {
-    const unsigned bi = local_bin(mom_equihash::load_bucket_collision_field(parents[i], parent_bucket, 0));
-    for (std::uint32_t j = i + 1; j < parents.size(); ++j) {
-      const unsigned bj = local_bin(mom_equihash::load_bucket_collision_field(parents[j], parent_bucket, 0));
-      if (bi != bj) continue;
-      Child rebuilt{};
-      std::uint32_t field = 0;
-      if (!collide(parents[i], parents[j], rebuilt, field) || bucket_for(field) != target_bucket) continue;
-      bool same = true;
-      for (unsigned w = 0; w < Child::word_count; ++w) same = same && rebuilt.words[w] == target.words[w];
-      if (same) {
-        if (oracle_matches == 0) {
-          oracle_a = i;
-          oracle_b = j;
-        }
-        ++oracle_matches;
-      }
-    }
-  }
+  Matches oracle;
+  for (unsigned i = 0; i < parents.size(); ++i)
+    for (unsigned j = i + 1; j < parents.size(); ++j)
+      if (bin(i) == bin(j)) collect(oracle, i, j);
+  assert(oracle.size() == expected_matches);
+  if (expected_matches == 1) assert(oracle.front() == Pair(0, 1));
 
-  // Test both forward and reversed insertion order into the hash table.
-  for (const bool reverse_insert : {false, true}) {
-    constexpr unsigned tag_bits = Child::tag_bits;
-    constexpr unsigned tag_mask = tag_bits ? ((1u << tag_bits) - 1u) : 0u;
-    constexpr unsigned heads = 1u << (ParentLocalBits - tag_bits);
-    const std::uint32_t tag = mom_equihash::load_parent_bin_tag(target);
-    std::vector<std::uint32_t> head(heads, 0u);
-    std::vector<std::uint16_t> link(parents.size(), 0u), slot_of(parents.size(), 0u);
-    std::uint32_t listed_count = 0;
-
-    for (std::size_t k = 0; k < parents.size(); ++k) {
-      const std::uint32_t slot = static_cast<std::uint32_t>(reverse_insert ? (parents.size() - 1 - k) : k);
-      const unsigned bin = local_bin(mom_equihash::load_bucket_collision_field(parents[slot], parent_bucket, 0));
-      if ((bin & tag_mask) != tag) continue;
-      const std::uint32_t at = listed_count++;
-      slot_of[at] = static_cast<std::uint16_t>(slot);
-      link[at] = static_cast<std::uint16_t>(head[bin >> tag_bits]);
-      head[bin >> tag_bits] = at + 1u;
+  for (const bool reverse : {false, true}) {
+    constexpr unsigned bits = Child::tag_bits;
+    const uint32_t tag = eq::load_parent_bin_tag(target);
+    std::vector<uint32_t> head(1u << (Parent::local_bits - bits));
+    std::vector<uint16_t> link, slots;
+    assert(parents.size() <= UINT16_MAX);
+    for (unsigned k = 0; k < parents.size(); ++k) {
+      const unsigned slot = reverse ? parents.size() - 1 - k : k, key = bin(slot);
+      if ((key & ((1u << bits) - 1u)) != tag) continue;
+      slots.push_back(slot);
+      link.push_back(head[key >> bits]);
+      head[key >> bits] = slots.size();
     }
-
-    const std::uint32_t total = listed_count;
-    unsigned matches = 0;
-    std::uint32_t out_a = ~0u, out_b = ~0u;
-    for (std::uint32_t i = 0; i < total; ++i) {
-      const std::uint32_t a_slot = slot_of[i];
-      for (unsigned next = link[i]; next != 0; next = link[next - 1u]) {
-        const std::uint32_t b_slot = slot_of[next - 1u];
-        Child rebuilt{};
-        std::uint32_t field = 0;
-        if (!collide(parents[a_slot], parents[b_slot], rebuilt, field) || bucket_for(field) != target_bucket) continue;
-        bool same = true;
-        for (unsigned w = 0; w < Child::word_count; ++w) same = same && rebuilt.words[w] == target.words[w];
-        if (same) {
-          if (matches == 0) {
-            out_a = std::min(a_slot, b_slot);
-            out_b = std::max(a_slot, b_slot);
-          }
-          ++matches;
-        }
-      }
-    }
-
-    assert(matches == oracle_matches);
-    const bool found = matches == 1;
-    assert(found == expect_found);
-    if (found) {
-      assert(out_a == oracle_a && out_b == oracle_b);
-      assert(out_a == exp_a && out_b == exp_b && out_a < out_b);
-    }
+    Matches listed;
+    for (unsigned i = 0; i < slots.size(); ++i)
+      for (unsigned next = link[i]; next; next = link[next - 1]) collect(listed, slots[i], slots[next - 1]);
+    std::sort(listed.begin(), listed.end());
+    assert(listed == oracle);
   }
 }
 
 void resolve_pairs() {
-  // L3 (16 B, tag_bits=8) over L2 (20 B, 11-bit bin) -> tests listed mode (BySlot=false).
   using L2 = Bin<2, 11, 13, 11>;
   using L3 = Bin<3, 11, 13, 11>;
   using L4 = Bin<4, 11, 13, 11>;
-  const std::uint32_t pb = 42u;
-  auto make_l2 = [&](std::uint32_t bin, std::uint32_t f1, std::uint32_t f2, std::uint32_t f3, std::uint32_t f4,
-                     std::uint32_t f5) {
-    std::uint32_t f[6]{(pb << 11) | bin, f1, f2, f3, f4, f5};
-    L2 r{};
-    mom_equihash::store_parent_bin_record(r, f, 7u, 11u);
-    return r;
+  constexpr unsigned pb = 42;
+  // L3 over L2: slots 0-1 and 2-3 have distinct bins sharing tag 0x23. Slots 4-5 give the same low words
+  // in a different child bucket. Form the target directly from the fixture's expected XOR fields.
+  const auto make_l2 = [](unsigned bin, unsigned first, bool odd) {
+    uint32_t fields[]{(pb << 11) | bin,
+                      first,
+                      odd ? 0x111111u : 0x100001u,
+                      odd ? 0x222222u : 0x200002u,
+                      odd ? 0x333333u : 0x300003u,
+                      odd ? 0x444444u : 0x400004u};
+    L2 record{};
+    eq::store_parent_bin_record(record, fields, 7, 11);
+    return record;
   };
-  auto make_l3_from = [&](const L2& a, const L2& b, std::uint32_t& out_bucket) {
-    std::uint32_t v[5]{};
-    for (unsigned i = 0; i < 5; ++i)
-      v[i] = mom_equihash::load_bucket_collision_field(a, pb, i + 1) ^
-             mom_equihash::load_bucket_collision_field(b, pb, i + 1);
-    out_bucket = v[0] >> 11;
-    L3 r{};
-    mom_equihash::store_parent_bin_record(r, v, pb, mom_equihash::load_bucket_collision_field(a, pb, 0));
-    return r;
-  };
+  std::vector<L2> parents{make_l2(0x123, 0x005111, false), make_l2(0x123, 0x005222, true),
+                          make_l2(0x323, 0x005111, false), make_l2(0x323, 0x005222, true),
+                          make_l2(0x123, 0x009111, false), make_l2(0x123, 0x001222, true)};
+  L3 target3{};
+  const uint32_t fields3[]{0x333, 0x11110, 0x22220, 0x33330, 0x44440};
+  eq::store_parent_bin_record(target3, fields3, pb, 0x123);
+  check_resolver(parents, pb, target3, 0, 2);
+  parents[3] = make_l2(0x323, 0x005223, true);
+  check_resolver(parents, pb, target3, 0, 1);
+  check_resolver(parents, pb, target3, 1, 0); // wrong bucket
 
-  // Slots 0 & 1: unique match in bin 0x123 (tag 0x23).
-  // Slots 2 & 3: different full bin 0x323 sharing the same 8-bit tag 0x23.
-  // Slots 4 & 5: same bin 0x123, producing same low words in a DIFFERENT child bucket (f1 xor = 0x008333 vs 0x000333).
-  std::vector<L2> parents = {
-      make_l2(0x123u, 0x005111u, 0x100001u, 0x200002u, 0x300003u, 0x400004u),
-      make_l2(0x123u, 0x005222u, 0x111111u, 0x222222u, 0x333333u, 0x444444u),
-      make_l2(0x323u, 0x005111u, 0x100001u, 0x200002u, 0x300003u, 0x400004u),
-      make_l2(0x323u, 0x005222u, 0x111111u, 0x222222u, 0x333333u, 0x444444u),
-      make_l2(0x123u, 0x009111u, 0x100001u, 0x200002u, 0x300003u, 0x400004u),
-      make_l2(0x123u, 0x001222u, 0x111111u, 0x222222u, 0x333333u, 0x444444u),
+  // L4 over L3: with zero tag bits the search scans every bin. The pair in bin 0x255 adds a duplicate match.
+  const auto make_l3 = [](unsigned bin, unsigned first, bool odd) {
+    uint32_t fields[]{(pb << 11) | bin, first, odd ? 0x020404u : 0x020202u, odd ? 0x030505u : 0x030303u,
+                      odd ? 0x040606u : 0x040404u};
+    L3 record{};
+    eq::store_parent_bin_record(record, fields, 9, 5);
+    return record;
   };
-  std::uint32_t out_b = 0;
-  const L3 tgt = make_l3_from(parents[0], parents[1], out_b);
-  // Slots 2 and 3 collide to the same fields in bin 0x323, which shares tag 0x23 -> 2 matches (ambiguous -> reject).
-  check_resolver<L3, L2, 11, 11>(parents, pb, tgt, out_b, false, 0, 0);
-  // Change slot 3's field 1 so bin 0x323 is a disjoint pair with the same tag -> unique match (0, 1).
-  parents[3] = make_l2(0x323u, 0x005223u, 0x111111u, 0x222222u, 0x333333u, 0x444444u);
-  check_resolver<L3, L2, 11, 11>(parents, pb, tgt, out_b, true, 0, 1);
-  // Wrong child bucket -> 0 matches.
-  check_resolver<L3, L2, 11, 11>(parents, pb, tgt, out_b ^ 1u, false, 0, 0);
-
-  // L4 (12 B, tag_bits=0) over L3 (16 B, 11-bit bin).
-  auto make_l3 = [&](std::uint32_t bin, std::uint32_t f1, std::uint32_t f2, std::uint32_t f3, std::uint32_t f4) {
-    std::uint32_t f[5]{(pb << 11) | bin, f1, f2, f3, f4};
-    L3 r{};
-    mom_equihash::store_parent_bin_record(r, f, 9u, 5u);
-    return r;
-  };
-  std::vector<L3> l3s = {
-      make_l3(0x055u, 0x010101u, 0x020202u, 0x030303u, 0x040404u),
-      make_l3(0x055u, 0x010303u, 0x020404u, 0x030505u, 0x040606u),
-      make_l3(0x155u, 0x010101u, 0x020202u, 0x030303u, 0x040404u),
-      make_l3(0x155u, 0x010304u, 0x020404u, 0x030505u, 0x040606u),
-  };
-  std::uint32_t v4[4]{};
-  for (unsigned i = 0; i < 4; ++i)
-    v4[i] = mom_equihash::load_bucket_collision_field(l3s[0], pb, i + 1) ^
-            mom_equihash::load_bucket_collision_field(l3s[1], pb, i + 1);
-  const std::uint32_t b4 = v4[0] >> 11;
-  L4 tgt4{};
-  mom_equihash::store_parent_bin_record(tgt4, v4, pb, 0x055u);
-  check_resolver<L4, L3, 11, 11>(l3s, pb, tgt4, b4, true, 0, 1);
-  check_resolver<L4, L3, 11, 11>(l3s, pb, tgt4, b4 ^ 1u, false, 0, 0);
-  // Add a duplicate match in another bin (0x255) -> ambiguous.
-  l3s.push_back(make_l3(0x255u, 0x010101u, 0x020202u, 0x030303u, 0x040404u));
-  l3s.push_back(make_l3(0x255u, 0x010303u, 0x020404u, 0x030505u, 0x040606u));
-  check_resolver<L4, L3, 11, 11>(l3s, pb, tgt4, b4, false, 0, 0);
+  std::vector<L3> next{make_l3(0x055, 0x010101, false), make_l3(0x055, 0x010303, true), make_l3(0x155, 0x010101, false),
+                       make_l3(0x155, 0x010304, true)};
+  L4 target4{};
+  const uint32_t fields4[]{0x202, 0x606, 0x606, 0x202};
+  eq::store_parent_bin_record(target4, fields4, pb, 0x055);
+  check_resolver(next, pb, target4, 0, 1);
+  check_resolver(next, pb, target4, 1, 0);
+  next.push_back(make_l3(0x255, 0x010101, false));
+  next.push_back(make_l3(0x255, 0x010303, true));
+  check_resolver(next, pb, target4, 0, 2);
 }
 
 void bounds() {
@@ -312,12 +232,12 @@ void bounds() {
   assert(2496u <= sel_limit && !(2497u <= sel_limit));
 
   // Packed compact recovery slices: 64 packed candidates (248 words each) + 1024 raw roots (6 words each) = 22,016 words.
-  constexpr std::size_t raw = 1024, packed = 64;
-  constexpr std::size_t off_r4 = 0, off_r3 = 8 * packed, off_r2 = 24 * packed, off_r1 = 56 * packed,
-                        off_r0 = 120 * packed, off_res6 = 248 * packed, off_res5 = off_res6 + 2 * raw;
+  constexpr size_t raw = 1024, packed = 64;
+  constexpr size_t off_r4 = 0, off_r3 = 8 * packed, off_r2 = 24 * packed, off_r1 = 56 * packed, off_r0 = 120 * packed,
+                   off_res6 = 248 * packed, off_res5 = off_res6 + 2 * raw;
   static_assert(off_r3 - off_r4 == 8 * packed && off_r2 - off_r3 == 16 * packed && off_r1 - off_r2 == 32 * packed &&
-                off_r0 - off_r1 == 64 * packed && off_res6 - off_r0 == 128 * packed &&
-                off_res5 - off_res6 == 2 * raw && off_res5 + 4 * raw == 22016);
+                off_r0 - off_r1 == 64 * packed && off_res6 - off_r0 == 128 * packed && off_res5 - off_res6 == 2 * raw &&
+                off_res5 + 4 * raw == 22016);
   assert(off_res5 + (raw - 1) * 4 + 3 == 22015);
 }
 
@@ -342,5 +262,4 @@ int main() {
   resolve_pairs();
   bounds();
   std::puts("Equihash 192,7 compact records: PASS");
-  return 0;
 }

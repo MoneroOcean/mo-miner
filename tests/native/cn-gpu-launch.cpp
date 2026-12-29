@@ -1,20 +1,10 @@
 #include "../../sycl/cn-gpu/launch.h"
 
-#include <array>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <vector>
+#include "test-check.h"
 
 namespace {
 
-void require(const bool condition, const char* const label) {
-  if (!condition) {
-    std::fprintf(stderr, "CN/GPU launch regression: %s\n", label);
-    std::abort();
-  }
-}
+static TestChecks require{"CN/GPU launch regression: "};
 
 void check_batch(const unsigned batch) {
   const unsigned padded = cn_gpu_padded_batch(batch);
@@ -31,39 +21,35 @@ void check_batch(const unsigned batch) {
     const uint64_t items = static_cast<uint64_t>(padded) * cn_gpu_lanes_per_hash;
     require(items % group_size == 0, "recurrence launch divides exactly");
     const uint64_t groups = items / group_size;
-    require((groups - 1) * hashes_per_group + hashes_per_group - 1 == padded - 1,
-            "last group stays inside allocated hashes");
+    TEST_REQUIRE((groups - 1) * hashes_per_group + hashes_per_group - 1 == padded - 1);
 
     // Exhaust small launches; integer-limit cases above need no huge allocation or GPU.
     if (padded > 2048) continue;
     std::vector<unsigned> lanes(padded * cn_gpu_lanes_per_hash);
-    for (uint64_t group = 0; group < groups; ++group) {
+    for (uint64_t group = 0; group < groups; ++group)
       for (unsigned lid = 0; lid < group_size; ++lid) {
-        const unsigned sub = lid / cn_gpu_lanes_per_hash;
-        const unsigned lane = lid % cn_gpu_lanes_per_hash;
+        const unsigned sub = lid / cn_gpu_lanes_per_hash, lane = lid % cn_gpu_lanes_per_hash;
         const uint64_t hash = group * hashes_per_group + sub;
         require(hash < padded, "no unallocated padding hash");
         require(sub * cn_gpu_lanes_per_hash + lane < group_size, "local-memory slice stays inside workgroup");
         ++lanes[hash * cn_gpu_lanes_per_hash + lane];
       }
-    }
     for (const unsigned count : lanes) require(count == 1, "every hash lane executes exactly once");
   }
 }
 
+constexpr uint64_t reserve = 512ULL << 20, scratch_bytes = 2ULL << 20;
+constexpr uint64_t bytes_per_hash = scratch_bytes + 200 + 135 + 32;
+
 void check_intel_batch(const unsigned compute_units, const bool native_width8, const uint64_t global_mem,
                        const uint64_t max_alloc, const unsigned requested, const unsigned expected,
                        const char* const label) {
-  constexpr uint64_t reserve = 512ULL << 20;
-  constexpr uint64_t scratch_bytes = 2ULL << 20;
-  constexpr uint64_t bytes_per_hash = scratch_bytes + 200 + 135 + 32;
   const unsigned batch = cn_gpu_intel_level_zero_batch(compute_units, native_width8, global_mem, max_alloc, requested);
   require(batch == expected, label);
   if (!batch) return;
   const unsigned padded = cn_gpu_padded_batch(batch);
   require(padded != 0, "Intel batch padding does not overflow");
-  require(static_cast<uint64_t>(padded) * scratch_bytes <= max_alloc,
-          "padded Intel scratch fits the largest allocation");
+  TEST_REQUIRE(static_cast<uint64_t>(padded) * scratch_bytes <= max_alloc);
   require(global_mem > reserve && static_cast<uint64_t>(padded) * bytes_per_hash <= global_mem - reserve,
           "padded Intel buffers fit after the memory reserve");
 }
@@ -73,22 +59,16 @@ void check_intel_batch(const unsigned compute_units, const bool native_width8, c
 int main() {
   constexpr unsigned max_batch = std::numeric_limits<unsigned>::max();
   constexpr uint64_t GiB = 1ULL << 30;
-  constexpr uint64_t reserve = 512ULL << 20;
-  constexpr uint64_t scratch_bytes = 2ULL << 20;
-  constexpr uint64_t bytes_per_hash = scratch_bytes + 200 + 135 + 32;
-  constexpr uint64_t max_memory = std::numeric_limits<uint64_t>::max();
+  constexpr uint64_t max_memory = UINT64_MAX;
   static_assert(cn_gpu_lanes_per_hash == 16);
   static_assert(cn_gpu_padded_batch(1) == 2);
   static_assert(cn_gpu_padded_batch(8) == 8);
   static_assert(cn_gpu_whole_aes_groups(2925) == 2880 && cn_gpu_whole_aes_groups(3584) == 3584);
   static_assert(cn_gpu_whole_aes_groups(63) == 63 && cn_gpu_whole_aes_groups(0) == 0);
-  require(std::strcmp(cn_gpu_intel_backend(false, true), "sycl-native") == 0,
-          "known native width8 uses its optimized recurrence worker");
-  require(std::strcmp(cn_gpu_intel_backend(false, false), "sycl-l0") == 0,
-          "unknown or mixed widths retain portable Level Zero");
+  TEST_REQUIRE(std::strcmp(cn_gpu_intel_backend(false, true), "sycl-native") == 0);
+  TEST_REQUIRE(std::strcmp(cn_gpu_intel_backend(false, false), "sycl-l0") == 0);
   for (const bool width8 : {false, true})
-    require(std::strcmp(cn_gpu_intel_backend(true, width8), "sycl-opencl") == 0,
-            "required OpenCL takes priority over width tuning");
+    TEST_REQUIRE(std::strcmp(cn_gpu_intel_backend(true, width8), "sycl-opencl") == 0);
   require(cn_gpu_padded_batch(0) == 0, "reject empty batch");
   require(cn_gpu_padded_batch(max_batch) == 0, "reject overflowing padding");
   for (unsigned batch = 1; batch <= 65; ++batch) check_batch(batch);
@@ -108,14 +88,13 @@ int main() {
   check_intel_batch(512, true, reserve + bytes_per_hash, 8 * GiB, 0, 0,
                     "one hash of capacity cannot fit its even padding");
   check_intel_batch(512, true, 16 * GiB, scratch_bytes, 0, 0, "one scratch allocation cannot fit even padding");
-  for (const bool needs_opencl : {false, true}) {
+  for (const bool needs_opencl : {false, true})
     for (const bool all_width8 : {false, true}) {
       const char* const backend = cn_gpu_intel_backend(needs_opencl, all_width8);
       const bool native_width8 = std::strcmp(backend, "sycl-native") == 0;
       check_intel_batch(512, native_width8, 16 * GiB, 8 * GiB, 0, !needs_opencl && all_width8 ? 4096 : 1536,
                         "mixed, unknown, or required-OpenCL transport stays shallow");
     }
-  }
   for (const bool width8 : {false, true}) {
     check_intel_batch(max_batch, width8, max_memory, max_memory, 0, max_batch - 1,
                       "compute-unit multiplication never wraps");

@@ -1,15 +1,7 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
 
-#include <algorithm>
-#include <array>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <initializer_list>
-#include <utility>
-#include <vector>
-
+#include "test-check.h"
+#include "fixture-random.h"
 #include "../../sycl/blake2b.h"
 #include "../../sycl/equihash-core.h"
 
@@ -34,19 +26,11 @@ inline void store_aligned_u32x4(uint32_t* out, uint32_t a, uint32_t b, uint32_t 
 } // namespace mom_zelhash
 
 using namespace mom_zelhash;
-static unsigned assertions = 0;
-static void require(bool condition, const char* message) {
-  ++assertions;
-  if (condition) return;
-  std::fprintf(stderr, "ZelHash layout regression: %s\n", message);
-  std::abort();
-}
+static TestChecks require{"ZelHash layout regression: "};
+
 static uint32_t random_word() {
   static uint32_t state = 0xa3c59ac3u;
-  state ^= state << 13;
-  state ^= state >> 17;
-  state ^= state << 5;
-  return state;
+  return nextWord(state);
 }
 
 template <bool GPU_COMPACT>
@@ -55,8 +39,7 @@ static uint32_t recover_leaf(const std::vector<uint32_t>& records, const std::ve
                              uint32_t* low_index = nullptr) {
   constexpr unsigned PROOF = 1u << K;
   const unsigned lid = 0;
-  const uint32_t valid[] = {valid_input};
-  const uint32_t node_bucket[] = {bucket}, node_slot[] = {slot};
+  const uint32_t valid[] = {valid_input}, node_bucket[] = {bucket}, node_slot[] = {slot};
   uint32_t next_slot[] = {0xabcdef12u};
   [[maybe_unused]] uint32_t next_bucket[] = {0xabcdef12u};
   struct Levels {
@@ -74,8 +57,7 @@ static void test_layout() {
   require(MAX_SLOTS < (1u << 14) && MAX_SLOTS % 16 == 0, "encoded slot width");
   require(NBUCKETS < (1u << 16), "encoded bucket width");
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  require(MAX_SLOTS == 6144 && NBUCKETS == 11799 && NRESTBINS == 2844 && ROUND_WG == 1024,
-          "ACPP CUDA tiled rounds in 48-KiB 1024-lane work-groups");
+  TEST_REQUIRE(MAX_SLOTS == 6144 && NBUCKETS == 11799 && NRESTBINS == 2844 && ROUND_WG == 1024);
 #elif defined(MOM_SYCL_HAS_CUDA)
   require(MAX_SLOTS == 8192 && NBUCKETS == 8759, "native CUDA geometry preserved");
 #elif defined(MOM_SYCL_HAS_HIP)
@@ -125,8 +107,7 @@ static void test_layout() {
       require(physical < seen.size() && !seen[physical], "CUDA tile bijection");
       seen[physical] = true;
     }
-  require(cuda_record_pos(NBUCKETS - 1, MAX_SLOTS - 1) + 1 == static_cast<size_t>(NBUCKETS) * MAX_SLOTS,
-          "last CUDA slot extent");
+  TEST_REQUIRE(cuda_record_pos(NBUCKETS - 1, MAX_SLOTS - 1) + 1 == static_cast<size_t>(NBUCKETS) * MAX_SLOTS);
 #endif
 #if defined(MOM_SYCL_HAS_CUDA)
   // Packed level 2 of the direct rounds: both followers, the exact bin and two parent-bucket bits in eight bytes.
@@ -137,8 +118,7 @@ static void test_layout() {
     require(high_bits_rest(w0, w1) == rest && (w0 & 0x1ffffffu) == f3 && (w1 & 0x1ffffffu) == f4, "packed level 2");
     require((w1 >> 30) == (parent & 3u), "packed level-2 parent bits");
   }
-  require(PARENT_SNAP_ROWS * PARENT_SNAP >= NBUCKETS && (PARENT_SNAP_ROWS - 1u) * PARENT_SNAP < NBUCKETS,
-          "one counter row per PARENT_SNAP groups");
+  TEST_REQUIRE(PARENT_SNAP_ROWS * PARENT_SNAP >= NBUCKETS && (PARENT_SNAP_ROWS - 1u) * PARENT_SNAP < NBUCKETS);
   // Neighbouring slots of a bucket and one slot of neighbouring buckets (what a time window holds) spread over the
   // tag space: 1024 keys leave at least 1000 distinct 16-bit tags (about 1016 for uniform tags).
   require(PARENT_TAG_BITS == 16u && PARENT_TAG_WORDS * 32u == 1u << PARENT_TAG_BITS, "one bitmap bit per tag");
@@ -155,17 +135,14 @@ static void test_layout() {
     require(distinct >= 1000, "parent tags spread over a time window");
   }
 #endif
-  const unsigned capacity = 16;
-  const unsigned bucket = 2, slot = 7;
+  const unsigned capacity = 16, bucket = 2, slot = 7;
   const size_t position = static_cast<size_t>(bucket) * capacity + slot;
   std::vector<uint32_t> records((position + 1) * level_u32(0, false));
   std::vector<uint32_t> indices(position + 1, 123456u);
   const uint32_t fields[5] = {};
   dense_l0_store(records.data() + position * level_u32(0, false), fields, 7654321u);
-  require(recover_leaf<false>(records, indices, bucket, slot, capacity) == 7654321u,
-          "noncompact recovery reads embedded index");
-  require(recover_leaf<false>(records, indices, bucket, slot, capacity, false) == 0xabcdef12u,
-          "invalid node does not touch leaf");
+  TEST_REQUIRE(recover_leaf<false>(records, indices, bucket, slot, capacity) == 7654321u);
+  TEST_REQUIRE(recover_leaf<false>(records, indices, bucket, slot, capacity, false) == 0xabcdef12u);
 #if defined(MOM_EQ_ALIGNED_GPU_RECORDS)
 #if defined(MOM_EQ_FORWARD_MAP) && defined(MOM_ZELHASH_CUDA_TILES)
   {
@@ -175,25 +152,21 @@ static void test_layout() {
     const uint32_t leaf_fields[5] = {1u, 2u, 3u, 4u, 5u};
     dense_l0_store_compact(compact_records.data() + compact_position * level_u32(0, true), leaf_fields, 0x2b5a3c7u);
     uint32_t low = 0;
-    require(recover_leaf<true>(compact_records, {}, bucket, slot, capacity, true, &low) == 0xffffffffu &&
-                low == (0x2b5a3c7u & 0xffffu),
-            "CUDA recovery takes the record's low leaf-index bits");
+    TEST_REQUIRE(recover_leaf<true>(compact_records, {}, bucket, slot, capacity, true, &low) == 0xffffffffu &&
+                 low == (0x2b5a3c7u & 0xffffu));
     require(recover_leaf<true>({}, {}, NBUCKETS - 1u, MAX_SLOTS - 1u, MAX_SLOTS, false) == 0xabcdef12u,
             "invalid compact node does not touch the leaf");
   }
 #elif defined(MOM_EQ_FORWARD_MAP)
-  require(recover_leaf<true>(records, indices, bucket, slot, capacity) == (bucket << 14 | slot),
-          "CUDA recovery produces forward inversion target");
+  TEST_REQUIRE(recover_leaf<true>(records, indices, bucket, slot, capacity) == (bucket << 14 | slot));
   for (const auto& [edge_bucket, edge_slot] : {std::pair{0u, 0u}, std::pair{NBUCKETS - 1u, MAX_SLOTS - 1u}}) {
     const auto key = recover_leaf<true>({}, {}, edge_bucket, edge_slot, MAX_SLOTS);
-    require((key >> 14) == edge_bucket && (key & 0x3fffu) == edge_slot && key != 0xffffffffu,
-            "forward recovery boundary key and sentinel separation");
+    TEST_REQUIRE((key >> 14) == edge_bucket && (key & 0x3fffu) == edge_slot && key != 0xffffffffu);
   }
   require(recover_leaf<true>({}, {}, NBUCKETS - 1u, MAX_SLOTS - 1u, MAX_SLOTS, false) == 0xabcdef12u,
           "invalid compact node does not touch forward target");
 #else
-  require(recover_leaf<true>(records, indices, bucket, slot, capacity) == indices[position],
-          "ACPP compact recovery reads separate index");
+  TEST_REQUIRE(recover_leaf<true>(records, indices, bucket, slot, capacity) == indices[position]);
 #endif
 #endif
 }
@@ -218,8 +191,8 @@ static void test_hash() {
       mom_equihash::hash_words_from_tail<void>(base.h, (uint64_t)m0.lo | ((uint64_t)m0.hi << 32), m1.lo, hash_index,
                                                digest);
       for (unsigned word = 0; word < 8; ++word)
-        require(native[2 * word] == (uint32_t)digest[word] && native[2 * word + 1] == (uint32_t)(digest[word] >> 32),
-                "Equihash tail hash equals u64 reference");
+        TEST_REQUIRE(native[2 * word] == (uint32_t)digest[word] &&
+                     native[2 * word + 1] == (uint32_t)(digest[word] >> 32));
     }
     for (unsigned block = 0; block < 4; ++block) {
       uint32_t accumulated[16] = {};
@@ -248,5 +221,5 @@ static void test_hash() {
 int main() {
   test_layout();
   test_hash();
-  std::printf("ZelHash source-bound CPU layout/recovery/hash passed: %u assertions\n", assertions);
+  std::printf("ZelHash source-bound CPU layout/recovery/hash passed: %u assertions\n", require.assertions);
 }

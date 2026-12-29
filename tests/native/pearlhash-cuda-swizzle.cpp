@@ -3,12 +3,7 @@
 // CPU-only oracle for the CTA coordinate equations in sycl/pearlhash/cuda-kernel.inc.
 // It intentionally does not copy CUTE layouts or test the separate 64-bit B-offset path.
 
-#include <array>
-#include <cassert>
-#include <cstdint>
-#include <cstdio>
-#include <utility>
-#include <vector>
+#include "test-common.h"
 
 struct CtaCoordinate {
   int row, column;
@@ -48,7 +43,7 @@ static void check_profile(const char* name, int m, int n, int k, bool expect_swi
     assert(first.column >= 0 && first.column < grid_n);
   }
 
-  for (int block_y = 0; block_y < grid_n; ++block_y) {
+  for (int block_y = 0; block_y < grid_n; ++block_y)
     for (int block_x = 0; block_x < grid_m; ++block_x) {
       const CtaCoordinate mapped = source_swizzle(block_x, block_y, m, n, k);
       assert(mapped.row >= 0 && mapped.row < grid_m);
@@ -62,7 +57,6 @@ static void check_profile(const char* name, int m, int n, int k, bool expect_swi
       seen[index] = 1;
       if (!expect_swizzle) assert(mapped.row == block_x && mapped.column == block_y);
     }
-  }
   for (const uint8_t present : seen) assert(present);
   if (expect_swizzle) assert(moved);
   std::printf("PASS %s grid=%dx%d branch=%s ctas=%zu\n", name, grid_m, grid_n, expect_swizzle ? "swizzled" : "fallback",

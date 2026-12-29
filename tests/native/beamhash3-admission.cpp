@@ -1,24 +1,10 @@
-#include <algorithm>
-#include <array>
-#include <cassert>
+#include "sycl-profile.h"
 #include <cerrno>
-#include <cstddef>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <initializer_list>
-#include <limits>
-#include <optional>
-#include <string>
-#include <type_traits>
+#define MOM_TEST_CUSTOM_DEVICE
+#include "fault-harness.h"
 #include "../../sycl/workgroup-limits.h"
 
 namespace sycl {
-namespace info::device {
-struct local_mem_size {};
-struct max_work_group_size {};
-template <int Dimensions> struct max_work_item_sizes {};
-} // namespace info::device
 struct device {
   std::size_t local_memory = 64 * 1024;
   bool cuda = false;
@@ -48,8 +34,8 @@ static int compute_capability(const sycl::device& device) { return device.cuda ?
 constexpr std::size_t GENERIC_COLLISION_LOCAL_BYTES = 20000, GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM = 200;
 constexpr std::size_t COMPACT_COLLISION_LOCAL_BYTES = 24000, COMPACT_SEED_LOCAL_BYTES_PER_ITEM = 100;
 
-// Production beam_compact_enabled and beamhash3_workgroup from sycl/beamhash3/layout.inc.
-#include "beamhash3_workgroup.inc"
+// Production beam_compact_enabled and beamhash3_workgroup from sycl/beamhash3/workgroup-policy.h.
+#include "../../sycl/beamhash3/workgroup-policy.h"
 
 // Discovery calls beamhash3_workgroup without a try block, so a short device must yield 0.
 static unsigned workgroup(const std::size_t local_memory, const bool cuda, const int cuda_sm = 0) {
@@ -76,16 +62,8 @@ int main() {
   assert(workgroup(256 * COMPACT_SEED_LOCAL_BYTES_PER_ITEM, true) == 256);
 
   constexpr std::size_t local_memory = 1024 * GENERIC_SCATTER_LOCAL_BYTES_PER_ITEM;
-#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  constexpr unsigned sm70_default = 128;
-#else
-  constexpr unsigned sm70_default = 256;
-#endif
-#if defined(MOM_SYCL_ADAPTIVECPP)
-  constexpr unsigned generic_cuda_default = 640;
-#else
-  constexpr unsigned generic_cuda_default = 768;
-#endif
+  constexpr unsigned sm70_default = profile::linuxCuda ? 128 : 256;
+  constexpr unsigned generic_cuda_default = profile::adaptive ? 640 : 768;
   assert(workgroup(local_memory, true, 70) == sm70_default);
   assert(workgroup(local_memory, true, 75) == 256);
   assert(workgroup(local_memory, true) == 256);

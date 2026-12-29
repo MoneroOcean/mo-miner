@@ -16,13 +16,12 @@ if (selectedAlgo && selectedTests.length === 0) { throw new Error(`Unknown perf 
 
 // Algos whose auto config must resolve to a GPU with a named intensity.
 const gpuIntensityAlgos = new Set([
-  "kawpow", "firopow", "evrprogpow", "meowpow", "etchash", "octopus", "autolykos2", "verthash",
+  ...require("../miner/algorithms").PROGPOW_ALGOS, "etchash", "octopus", "autolykos2", "verthash",
   "hoohash",
   "walahash", "equihash192_7",
   "xelishashv3", "nexapow",
 ]);
 
-/** @param {string} algo @param {string | undefined} dev */
 function assertGpuIntensityDev(algo, dev) {
   if (!gpuIntensityAlgos.has(algo)) { return; }
   if (typeof dev !== "string") { throw new Error(`${algo} did not report a GPU device`); }
@@ -30,7 +29,6 @@ function assertGpuIntensityDev(algo, dev) {
     `${algo} should be auto-detected on a GPU with an intensity`);
 }
 
-/** @param {{samples?: number[]}} result */
 function sampleSummary(result) {
   if (!result.samples || result.samples.length <= 1) { return ""; }
   return ` median of ${result.samples.length} samples [${result.samples.map(formatHashrate).join(", ")}]`;

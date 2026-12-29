@@ -1,14 +1,4 @@
-#include <array>
-#include <cstdint>
-#include <cstdio>
-
-namespace sycl {
-struct uint2 {
-  std::uint32_t low, high;
-  std::uint32_t x() const { return low; }
-  std::uint32_t y() const { return high; }
-};
-} // namespace sycl
+#include "fault-harness.h"
 
 namespace {
 #ifndef MOM_C30_TEST_BUCKET_BITS
@@ -69,10 +59,6 @@ int main() {
                                                        C30_EDGE_MASK};
   for (const std::uint32_t u : endpoints)
     for (const std::uint32_t v : endpoints)
-      if (!check_layout(u, v)) {
-        std::fprintf(stderr, "c30 edge layout mismatch: %u, %u\n", u, v);
-        return 1;
-      }
+      if (!check_layout(u, v)) return test::failure("c30 edge layout mismatch: %u, %u\n", u, v);
   std::puts("Cortex c30 edge layout test: PASS");
-  return 0;
 }

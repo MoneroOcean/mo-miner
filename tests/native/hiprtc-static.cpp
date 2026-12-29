@@ -1,14 +1,7 @@
 // Exercise the maintained compiler adapter without a HIP SDK, GPU, or shared library.
-#include <cassert>
-#include <cstddef>
-#include <cstdio>
-#include <cstring>
-#include <string>
-#include <vector>
+#include "hip-fixture.h"
+#include "test-common.h"
 
-using hiprtcProgram = void*;
-using hiprtcResult = int;
-constexpr int HIPRTC_SUCCESS = 0;
 unsigned library_queries = 0, creates = 0, destroys = 0;
 bool compile_options_match = false;
 [[maybe_unused]] constexpr int RTLD_NOW = 1, RTLD_LOCAL = 0;
@@ -28,10 +21,7 @@ hiprtcResult hiprtcCreateProgram(hiprtcProgram* output, const char*, const char*
 }
 hiprtcResult hiprtcCompileProgram(hiprtcProgram program, int count, const char* const* options) {
   assert(program == &creates && count == 3);
-  if (options) {
-    compile_options_match = std::strcmp(options[0], "-O3") == 0 && std::strcmp(options[1], "--std=c++17") == 0 &&
-                            std::strcmp(options[2], "--offload-arch=gfx1201") == 0;
-  }
+  if (options) compile_options_match = hipCompileOptions(count, options, "--offload-arch=gfx1201");
   return 7;
 }
 hiprtcResult hiprtcGetProgramLogSize(hiprtcProgram, std::size_t* size) {

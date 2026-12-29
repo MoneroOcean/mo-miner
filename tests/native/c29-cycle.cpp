@@ -1,14 +1,10 @@
 #include "../../sycl/c29/cycle.h"
 
-#include <algorithm>
-#include <cassert>
-#include <cstddef>
-#include <cstdint>
+#include "test-common.h"
+#include <cmath>
 #include <random>
 #include <set>
 #include <unordered_map>
-#include <utility>
-#include <vector>
 
 namespace {
 
@@ -18,20 +14,13 @@ struct Edge {
   uint32_t x() const { return u; }
 
   uint32_t y() const { return v; }
+  bool operator==(const Edge& other) const { return u == other.u && v == other.v; }
 };
 
 std::set<uint64_t> canonical_edge_set(const std::vector<Edge>& edges) {
   std::set<uint64_t> result;
   for (const Edge& edge : edges) result.insert(static_cast<uint64_t>(edge.u) << 32 | edge.v);
   return result;
-}
-
-void assert_ordered_cycle(const std::vector<Edge>& actual, const std::vector<Edge>& expected) {
-  assert(actual.size() == expected.size());
-  for (std::size_t index = 0; index < expected.size(); ++index) {
-    assert(actual[index].u == expected[index].u);
-    assert(actual[index].v == expected[index].v);
-  }
 }
 
 std::vector<Edge> make_ring(const uint32_t half, const uint32_t offset = 0) {
@@ -44,39 +33,31 @@ std::vector<Edge> make_ring(const uint32_t half, const uint32_t offset = 0) {
   return edges;
 }
 
-void assert_single_ring(const std::vector<Edge>& edges, const uint32_t target, const std::set<uint64_t>& expected) {
-  const auto cycles = mom_c29::find_cycles(edges, target);
-  assert(cycles.size() == 1);
-  assert(cycles.front().size() == target);
-  assert(canonical_edge_set(cycles.front()) == expected);
-}
-
-void assert_valid_ring_cycles(const std::vector<std::vector<Edge>>& cycles, const uint32_t target,
-                              const std::set<uint64_t>& expected) {
-  assert(!cycles.empty());
-  for (const auto& cycle : cycles) {
-    assert(cycle.size() == target);
-    assert(canonical_edge_set(cycle) == expected);
-  }
-}
-
 void test_ring_length(const uint32_t half) {
   const uint32_t target = half * 2;
   const std::vector<Edge> canonical = make_ring(half);
   const std::set<uint64_t> expected = canonical_edge_set(canonical);
   assert(canonical.size() == target);
 
-  assert_single_ring(canonical, target, expected);
+  const auto check = [&](const std::vector<Edge>& edges, bool duplicates = false) {
+    const auto cycles = mom_c29::find_cycles(edges, target);
+    assert(duplicates ? !cycles.empty() : cycles.size() == 1);
+    for (const auto& cycle : cycles) {
+      assert(cycle.size() == target);
+      assert(canonical_edge_set(cycle) == expected);
+    }
+  };
+  check(canonical);
 
   std::vector<Edge> reversed = canonical;
   std::reverse(reversed.begin(), reversed.end());
-  assert_single_ring(reversed, target, expected);
+  check(reversed);
 
   std::mt19937 rng(0xc29d2026U);
   for (uint32_t shuffle_index = 0; shuffle_index < 16; ++shuffle_index) {
     std::vector<Edge> shuffled = canonical;
     std::shuffle(shuffled.begin(), shuffled.end(), rng);
-    assert_single_ring(shuffled, target, expected);
+    check(shuffled);
   }
 
   const std::vector<Edge> second_ring = make_ring(half, 1000);
@@ -93,14 +74,12 @@ void test_ring_length(const uint32_t half) {
   assert(actual_sets.count(expected) == 1);
   assert(actual_sets.count(canonical_edge_set(second_ring)) == 1);
 
-  const auto wrong_target_cycles = mom_c29::find_cycles(canonical, target - 2);
-  assert(wrong_target_cycles.empty());
+  assert(mom_c29::find_cycles(canonical, target - 2).empty());
 
   std::vector<Edge> duplicates = canonical;
   duplicates.insert(duplicates.end(), canonical.begin(), canonical.end());
   // A closing edge is not inserted into the forest, so repeating it may emit the cycle again.
-  const auto duplicate_cycles = mom_c29::find_cycles(duplicates, target);
-  assert_valid_ring_cycles(duplicate_cycles, target, expected);
+  check(duplicates, true);
 }
 
 // The 2-core by definition: drop every edge with an endpoint of degree one until none is left.
@@ -120,12 +99,6 @@ std::vector<Edge> reference_core(std::vector<Edge> edges) {
     edges.swap(kept);
   }
   return edges;
-}
-
-void assert_same_edges(const std::vector<Edge>& actual, const std::vector<Edge>& expected) {
-  assert(actual.size() == expected.size());
-  for (std::size_t index = 0; index < expected.size(); ++index)
-    assert(actual[index].u == expected[index].u && actual[index].v == expected[index].v);
 }
 
 // The 2-core of a larger graph through adjacency lists, in linear time, for graphs too big for reference_core.
@@ -178,16 +151,17 @@ void test_peel() {
   graph.push_back({1u << 30, 0xffffffffu});
   std::mt19937 rng(0xc29d2027U);
   for (uint32_t shuffle_index = 0; shuffle_index < 8; ++shuffle_index) {
-    assert_same_edges(mom_c29::peel_to_core(graph), reference_core(graph));
-    assert(canonical_edge_set(mom_c29::peel_to_core(graph)) == canonical_edge_set(ring));
-    const auto cycles = mom_c29::find_cycles(mom_c29::peel_to_core(graph), 42);
+    const auto core = mom_c29::peel_to_core(graph);
+    assert(core == reference_core(graph));
+    assert(canonical_edge_set(core) == canonical_edge_set(ring));
+    const auto cycles = mom_c29::find_cycles(core, 42);
     assert(cycles.size() == 1 && canonical_edge_set(cycles.front()) == canonical_edge_set(ring));
     std::shuffle(graph.begin(), graph.end(), rng);
   }
 
   // Equal ids on opposite sides are different vertices, and a repeated edge is a cycle of two that stays.
   const std::vector<Edge> sides = {{1, 2}, {2, 1}, {2, 2}, {1, 1}, {7, 7}, {8, 8}, {8, 8}, {1, 9}};
-  assert_same_edges(mom_c29::peel_to_core(sides), reference_core(sides));
+  assert(mom_c29::peel_to_core(sides) == reference_core(sides));
   assert(mom_c29::peel_to_core(sides).size() == 6);
 
   // Random sparse graphs near the cycle threshold, with ids that share their low bits and ids that do not.
@@ -198,7 +172,7 @@ void test_peel() {
     for (uint32_t index = 0; index < vertices + round; ++index)
       random_graph.push_back({vertex(), vertex() + (round & 1u)});
     const std::vector<Edge> core = mom_c29::peel_to_core(random_graph);
-    assert_same_edges(core, reference_core(random_graph));
+    assert(core == reference_core(random_graph));
     for (const uint32_t length : {2u, 4u, 6u, 8u}) {
       const auto before = mom_c29::find_cycles(random_graph, length), after = mom_c29::find_cycles(core, length);
       // The same cycles in the same order; a cycle may start its walk at another vertex, as the forest's roots differ.
@@ -234,73 +208,58 @@ void test_peel() {
       big.push_back({static_cast<uint32_t>(rng() % vertices) << 3, static_cast<uint32_t>(rng() % vertices) * 7u});
     const std::vector<Edge> core = mom_c29::peel_to_core(big, scratch);
     assert(!core.empty() && core.size() < big.size());
-    assert_same_edges(core, reference_core_linear(big));
-    assert_same_edges(mom_c29::peel_to_core(big), core);
+    assert(core == reference_core_linear(big));
+    assert(mom_c29::peel_to_core(big) == core);
   }
-  assert_same_edges(mom_c29::peel_to_core(graph, scratch), reference_core(graph));
+  assert(mom_c29::peel_to_core(graph, scratch) == reference_core(graph));
+}
+
+// The trimmer stops at a depth that deepens with the host's backlog, and the shallowest depth must leave fewer edges
+// than the handoff holds. Mean-field trimming of the random graph (alpha_0 = 1, alpha_{t+1} = 1 - exp(-alpha_t)) keeps
+// alpha_{t-1} alpha_t of the edges after round t; real graphs and folded rounds keep a few percent more.
+void test_trim_depth() {
+  // A handoff the publish kernel writes over PCIe starts deeper, where it is a tenth the size.
+  assert(mom_c29::trim_pairs(0, true) == 12 && mom_c29::trim_pairs(0, false) == 42);
+  for (const bool copies : {true, false}) {
+    for (std::size_t behind = 1; behind < 8; ++behind)
+      assert(mom_c29::trim_pairs(behind, copies) >= mom_c29::trim_pairs(behind - 1, copies));
+    assert(mom_c29::trim_pairs(3, copies) == 80 && mom_c29::trim_pairs(1000, copies) == 80);
+  }
+  assert(mom_c29::trim_pairs(1, false) == 80);
+  const uint32_t rounds = 3 + 2 * mom_c29::trim_pairs(0, true);
+  double previous = 1.0, alpha = 1.0 - std::exp(-1.0);
+  for (uint32_t round = 1; round < rounds; ++round) previous = std::exchange(alpha, 1.0 - std::exp(-alpha));
+  assert(previous * alpha * mom_c29::kNumEdges * 1.5 < mom_c29::kHandoffEdges);
+}
+
+// The same closing edge twice should yield the same ordered walk twice.
+void check_closing_edge(std::vector<Edge> edges, const std::vector<Edge>& members, const std::vector<Edge>& ordered) {
+  for (unsigned copies : {1u, 2u}) {
+    if (copies == 2) edges.push_back(edges.back());
+    const auto cycles = mom_c29::find_cycles(edges, 4);
+    assert(cycles.size() == copies);
+    for (const auto& cycle : cycles) {
+      assert(cycle.size() == 4);
+      assert(canonical_edge_set(cycle) == canonical_edge_set(members));
+      assert(cycle == ordered);
+    }
+  }
 }
 
 } // namespace
 
 int main() {
+  test_trim_depth();
   test_peel();
   // Equal numeric IDs on opposite bipartite sides must not be treated as a path intersection.
-  const std::vector<Edge> edges = {
-      {7, 6}, {4, 5}, {5, 7}, {4, 4}, {5, 5}, {6, 6}, {4, 6}, {5, 4},
-  };
-  const auto cycles = mom_c29::find_cycles(edges, 4);
-  assert(cycles.size() == 1);
-  assert(cycles.front().size() == 4);
-  const std::set<uint64_t> expected = {
-      (uint64_t{4} << 32) | 4,
-      (uint64_t{4} << 32) | 5,
-      (uint64_t{5} << 32) | 4,
-      (uint64_t{5} << 32) | 5,
-  };
-  assert(canonical_edge_set(cycles.front()) == expected);
-  const std::vector<Edge> expected_order = {
-      {5, 4},
-      {4, 4},
-      {4, 5},
-      {5, 5},
-  };
-  assert_ordered_cycle(cycles.front(), expected_order);
-
-  std::vector<Edge> repeated_edges = edges;
-  repeated_edges.push_back(edges.back());
-  const auto repeated_cycles = mom_c29::find_cycles(repeated_edges, 4);
-  assert(repeated_cycles.size() == 2);
-  for (const auto& cycle : repeated_cycles) assert_ordered_cycle(cycle, expected_order);
+  check_closing_edge({{7, 6}, {4, 5}, {5, 7}, {4, 4}, {5, 5}, {6, 6}, {4, 6}, {5, 4}}, {{4, 4}, {4, 5}, {5, 4}, {5, 5}},
+                     {{5, 4}, {4, 4}, {4, 5}, {5, 5}});
 
   // Closing a non-target cycle must not replace an edge in the spanning forest and hide a later
   // target-length cycle in the same component.
-  const std::vector<Edge> mixed_cycles = {
-      {1, 1}, {6, 3}, {1, 3}, {2, 8}, {6, 8}, {2, 1}, {7, 8}, {7, 3},
-  };
-  const auto target_cycles = mom_c29::find_cycles(mixed_cycles, 4);
-  assert(target_cycles.size() == 1);
-  const std::set<uint64_t> expected_target = {
-      (uint64_t{6} << 32) | 3,
-      (uint64_t{6} << 32) | 8,
-      (uint64_t{7} << 32) | 3,
-      (uint64_t{7} << 32) | 8,
-  };
-  assert(canonical_edge_set(target_cycles.front()) == expected_target);
-  const std::vector<Edge> expected_target_order = {
-      {7, 3},
-      {7, 8},
-      {6, 8},
-      {6, 3},
-  };
-  assert_ordered_cycle(target_cycles.front(), expected_target_order);
-
-  std::vector<Edge> repeated_mixed_cycles = mixed_cycles;
-  repeated_mixed_cycles.push_back(mixed_cycles.back());
-  const auto repeated_target_cycles = mom_c29::find_cycles(repeated_mixed_cycles, 4);
-  assert(repeated_target_cycles.size() == 2);
-  for (const auto& cycle : repeated_target_cycles) assert_ordered_cycle(cycle, expected_target_order);
+  check_closing_edge({{1, 1}, {6, 3}, {1, 3}, {2, 8}, {6, 8}, {2, 1}, {7, 8}, {7, 3}}, {{6, 3}, {6, 8}, {7, 3}, {7, 8}},
+                     {{7, 3}, {7, 8}, {6, 8}, {6, 3}});
 
   test_ring_length(16);
   test_ring_length(21);
-  return 0;
 }

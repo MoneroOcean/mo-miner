@@ -2,39 +2,37 @@
 
 #include "../../native/cpu-scheduling.h"
 
-#include <cassert>
-#include <string>
-#include <vector>
+#include "test-common.h"
 
 namespace {
 
-constexpr unsigned KiB = 1024;
-constexpr unsigned MiB = 1024 * KiB;
+constexpr unsigned KiB = 1024, MiB = 1024 * KiB;
 
 struct SchedulingCase {
   const char* algo;
-  unsigned max_cpu_batch, socket_count, thread_count;
-  unsigned l3cache, batch_mem;
+  unsigned socket_count, thread_count, l3cache, batch_mem;
   std::vector<unsigned> expected_threads;
   const char* expected_devices;
 };
 
 void test_scheduling_cases() {
   const SchedulingCase cases[] = {
-      {"rx/0", 1, 2, 8, 8 * MiB, 2 * MiB, {2, 2}, "cpu*2^2"},
-      {"rx/arq", 5, 1, 32, MiB, 2 * MiB, {1}, "cpu"},
-      {"ghostrider", 5, 2, 2, 32 * MiB, 2 * MiB, {8, 8}, "cpu*8^2"},
-      {"argon2/chukwa", 5, 1, 2, 8 * MiB, MiB, {1, 1}, "cpu^2"},
-      {"cn/0", 5, 1, 3, 10 * MiB, 2 * MiB, {2, 2, 1}, "cpu*2^2,cpu"},
+      {"rx/0", 2, 8, 8 * MiB, 2 * MiB, {2, 2}, "cpu*2^2"},
+      {"rx/wow", 1, 32, MiB, 2 * MiB, {1}, "cpu"},
+      // panthera is a RandomX configuration: one process per socket, not one per thread.
+      {"panthera", 1, 16, 32 * MiB, 256 * KiB, {16}, "cpu*16"},
+      {"ghostrider", 2, 2, 32 * MiB, 2 * MiB, {8, 8}, "cpu*8^2"},
+      // The L3 cache limits the eight-hash processes, but never below one: GhostRider has no smaller batch.
+      {"ghostrider", 1, 4, 4 * MiB, 2 * MiB, {8, 8}, "cpu*8^2"},
+      {"ghostrider", 1, 2, MiB, 2 * MiB, {8}, "cpu*8"},
   };
 
-  for (const auto& test : cases) {
-    const auto threads = mom::cpu::cpu_thread_batches(test.algo, test.max_cpu_batch, test.socket_count,
-                                                      test.thread_count, test.l3cache, test.batch_mem);
-    assert(std::vector<unsigned>(threads.begin(), threads.end()) == test.expected_threads);
+  for (const auto& [algo, sockets, count, cache, memory, expected, names] : cases) {
+    const auto threads = mom::cpu::cpu_thread_batches(algo, sockets, count, cache, memory);
+    assert(std::vector<unsigned>(threads.begin(), threads.end()) == expected);
     std::string devices;
     mom::cpu::append_grouped_cpu_devs(devices, threads);
-    assert(devices == test.expected_devices);
+    assert(devices == names);
   }
 }
 
@@ -43,6 +41,9 @@ void test_result_separator() {
   mom::cpu::add_result_dev(devices, "cpu");
   mom::cpu::add_result_dev(devices, "cpu*2");
   assert(devices == "cpu,cpu*2");
+  devices.clear();
+  mom::cpu::append_grouped_cpu_devs(devices, {2, 2, 1});
+  assert(devices == "cpu*2^2,cpu");
 }
 
 } // namespace
@@ -50,5 +51,4 @@ void test_result_separator() {
 int main() {
   test_scheduling_cases();
   test_result_separator();
-  return 0;
 }

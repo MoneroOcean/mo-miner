@@ -3,14 +3,12 @@
 #define MOM_WORKER_HEADER "../../native/async-worker.h"
 #endif
 #include MOM_WORKER_HEADER
-#include <condition_variable>
 #include <functional>
-#include <stdexcept>
-#include <vector>
+#include "test-check.h"
+#include "test-threads.h"
 
-static void require(bool valid, const char* message) {
-  if (!valid) { throw std::runtime_error(message); }
-}
+using test::require;
+
 struct State {
   std::mutex mutex;
   std::condition_variable changed;
@@ -109,11 +107,7 @@ static void run(const std::string& name) {
   } else if (name == "terminalPost") {
     Worker worker(state);
     bool rejected = false;
-    state->terminalHook = [&] {
-      try {
-        worker.post({"late", {}});
-      } catch (const std::string&) { rejected = true; }
-    };
+    state->terminalHook = [&] { rejected = test::throws<std::string>([&] { worker.post({"late", {}}); }); };
     worker.post({"return", {}});
     wait(state);
     require(rejected, "terminal callback could post into a finished worker");
@@ -127,23 +121,18 @@ static void run(const std::string& name) {
       Worker worker(state);
       worker.post({"saved", {{"value", "retained"}}});
     }
-    require(state->finishes == 1 && state->destroyed == 1 && state->events.size() == 2 &&
-                state->events[0].values.at("value") == "retained",
-            "destruction cancelled owned events");
+    TEST_REQUIRE(state->finishes == 1 && state->destroyed == 1 && state->events.size() == 2 &&
+                 state->events[0].values.at("value") == "retained");
   } else if (name == "retryStart") {
     state->failStart = true;
     {
       Worker worker(state);
-      bool failed = false;
-      try {
-        worker.post({"first", {}});
-      } catch (const std::runtime_error&) { failed = true; }
-      require(failed, "failed channel startup was ignored");
+      require(test::throws<std::runtime_error>([&] { worker.post({"first", {}}); }),
+              "failed channel startup was ignored");
       worker.post({"close", {}});
       wait(state);
     }
-    require(state->starts == 2 && state->finishes == 1 && state->events.size() == 1,
-            "failed startup was not retryable");
+    TEST_REQUIRE(state->starts == 2 && state->finishes == 1 && state->events.size() == 1);
   } else if (name == "string" || name == "standard" || name == "unknown") {
     Worker worker(state);
     worker.post({name, {}});
@@ -181,27 +170,19 @@ static void run(const std::string& name) {
     public:
       Empty() : AsyncWorker(nullptr) {}
     };
-    try {
-      Empty worker;
-    } catch (const std::invalid_argument&) { return; }
-    throw std::runtime_error("missing channel was accepted");
+    require(test::throws<std::invalid_argument>([] { Empty worker; }), "missing channel was accepted");
   } else if (name == "queue") {
     MessageQueue<Message> queue;
-    std::vector<std::thread> producers;
-    for (unsigned producer = 0; producer < 4; ++producer) {
-      producers.emplace_back([&, producer] {
-        for (unsigned index = 0; index < 100; ++index) {
-          queue.write({std::to_string(producer), {{"index", std::to_string(index)}}});
-        }
-      });
-    }
-    for (auto& producer : producers) { producer.join(); }
+    test::parallel(4, [&](unsigned producer) {
+      for (unsigned index = 0; index < 100; ++index)
+        queue.write({std::to_string(producer), {{"index", std::to_string(index)}}});
+    });
     unsigned next[4]{};
     const auto messages = queue.drain();
     require(messages.size() == 400 && queue.drain().empty(), "queue dropped or duplicated messages");
     for (const auto& message : messages) {
       const auto producer = static_cast<unsigned>(std::stoul(message.name));
-      require(producer < 4 && std::stoul(message.values.at("index")) == next[producer]++, "producer FIFO changed");
+      TEST_REQUIRE(producer < 4 && std::stoul(message.values.at("index")) == next[producer]++);
     }
   } else {
     throw std::runtime_error("unknown fixture case");
@@ -210,11 +191,8 @@ static void run(const std::string& name) {
 
 int main(int argc, char** argv) {
   if (argc != 2) { return 2; }
-  try {
+  return run_checked_main([&] {
     run(argv[1]);
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "%s\n", error.what());
-    return 1;
-  }
-  return 0;
+    return 0;
+  });
 }

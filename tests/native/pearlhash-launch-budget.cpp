@@ -1,9 +1,5 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean
-#include <algorithm>
-#include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <string>
+#include "test-check.h"
 #include "launch-budget.inc"
 
 int main() {
@@ -18,11 +14,7 @@ int main() {
       if (covered != count) return 1;
     }
   }
-  for (const int k : {0, -1}) {
-    try {
-      (void)pearlhash_portable_launch_groups(k, true);
-      return 1;
-    } catch (const std::string&) {}
-  }
+  for (const int k : {0, -1})
+    if (!test::throws<std::string>([k] { pearlhash_portable_launch_groups(k, true); })) return 1;
   std::puts("PearlHash portable launch work is bounded with complete tile coverage");
 }

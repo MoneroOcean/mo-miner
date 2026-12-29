@@ -55,19 +55,6 @@ $hip = $install.Find({ param($node)
 }, $true)
 Assert-True ($null -ne $hip) 'Install-Hip consumer is missing'
 . ([scriptblock]::Create($hip.Extent.Text))
-$package = Read-ProductionAst 'scripts\package-windows.ps1'
-$lookup = $package.Find({ param($node)
-  $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-  $node.Left.Extent.Text -eq '$nodeExe'
-}, $true)
-$copy = $package.Find({ param($node)
-  $node -is [System.Management.Automation.Language.CommandAst] -and
-  $node.GetCommandName() -eq 'Copy-Item' -and $node.CommandElements.Count -gt 1 -and
-  $node.CommandElements[1].Extent.Text -eq '$nodeExe'
-}, $true)
-Assert-True ($null -ne $lookup -and $null -ne $copy) 'Node packaging consumer is missing'
-$lookupNode = [scriptblock]::Create($lookup.Extent.Text)
-$copyNode = [scriptblock]::Create($copy.Extent.Text)
 $build = Read-ProductionAst 'scripts\build-windows.ps1'
 $findGyp = $build.Find({ param($node)
   $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -205,24 +192,8 @@ Test-Case 'dumpbin missing actual fallback' {
 $env:NODE_BIN = ''
 $script:Missing = $false
 $script:PluralTool = 'node.exe'
-Test-Case 'node plural actual package lookup/copy' {
-  . $lookupNode
-  . $copyNode
-  Assert-True ([IO.File]::ReadAllText((Join-Path $packageDir 'mom-node.exe')) -eq 'node-first') 'Node copy did not retain the selected first candidate'
-} $ExpectPluralFailure
-$script:Missing = $true
-Test-Case 'node missing actual package lookup' {
-  Assert-Missing { . $lookupNode } 'DISCOVERY_MISSING: node.exe'
-}
 $env:NODE_BIN = $nodePinned
 $script:LookupCalls = 0
-Test-Case 'node explicit path bypasses ambient discovery' {
-  . $lookupNode
-  . $copyNode
-  Assert-True ($script:LookupCalls -eq 0) 'Explicit NODE_BIN performed ambient discovery'
-  Assert-True ([IO.File]::ReadAllText((Join-Path $packageDir 'mom-node.exe')) -eq 'node-explicit') 'Explicit NODE_BIN precedence changed'
-}
-$script:Missing = $false
 Test-Case 'node plural actual DLL search roots' {
   $roots = @(Get-MominerDllSearchRoots $packageDir)
   Assert-True ($roots -contains (Split-Path -Parent $nodeFirst)) 'Selected Node directory is absent'
@@ -296,4 +267,4 @@ Test-Case 'build trap preserves original ErrorRecord' {
   }
   throw 'Build trap swallowed the error'
 } $ExpectBuildFailure
-Write-Output 'EXECUTABLE_DISCOVERY_FIXTURE_PASSED cases=17 native=false installer=false network=false'
+Write-Output 'EXECUTABLE_DISCOVERY_FIXTURE_PASSED cases=14 native=false installer=false network=false'

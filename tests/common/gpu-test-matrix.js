@@ -9,61 +9,34 @@ const path = require("node:path");
 const compilerPolicy = require("../../compiler-policy");
 const { validateDirectory } = require("../../scripts/check-portable-opencl");
 const {
-  gpuDeviceDiscoveryKey,
-  getFirstSyclCpuDevice,
-  getGpuDevices,
-  hasReleaseExecutable,
-  runMinerTest,
-  runNode,
+  gpuDeviceDiscoveryKey, getFirstSyclCpuDevice, getGpuDevices, hasReleaseExecutable, runMinerTest, runNode,
 } = require("./miner-command");
 const {
-  TEST_TIMEOUT_MS,
-  cloneForDiscreteGpu,
-  cloneForIntelIntegrated,
-  cloneForOctopusCoalescedWalk,
-  cloneForOpenclSycl,
-  configuredDeviceSupports,
-  fastVectorFor,
-  gpuVectorsFor,
-  openclSyclEnv,
-  requestedAlgos,
-  requestedVendors,
-  supportedVendors,
+  TEST_TIMEOUT_MS, canonicalVendors, cloneForDiscreteGpu, cloneForIntelIntegrated, cloneForOctopusCoalescedWalk,
+  cloneForOpenclSycl, configuredDeviceSupports, fastVectorFor, gpuVectorsFor, openclSyclEnv, requestedAlgos,
+  requestedVendors, supportedVendors,
 } = require("./gpu-test-modes");
-
-/** @typedef {{dev: string, description: string, integrated: boolean}} GpuDevice */
-/** @typedef {{skipped: true, reason: string}} SkippedDiscovery */
-/** @typedef {{skipped: false, devices: GpuDevice[], params: Record<string, string>}} GpuDiscovery */
-/** @typedef {SkippedDiscovery | GpuDiscovery} GpuDiscoveryResult */
-/** @typedef {{skipped: false, dev: string, description: string} | SkippedDiscovery} CpuDiscoveryResult */
-/** @typedef {{algo?: string, integrated?: boolean | null, backend?: string, env?: Record<string, string | undefined>}} DiscoveryOptions */
-/** @typedef {{name: string, vendor?: string, reason?: string, required?: boolean, definitions: HashVectorDefinition[], select?: (definition: HashVectorDefinition) => HashVectorDefinition}} MatrixCase */
-/** @typedef {{discrete: MatrixCase[], serial: MatrixCase[]}} MatrixLane */
-/** @typedef {Map<string, MatrixLane>} MatrixPlan */
-/** @typedef {(algo: string, vendor: string) => Promise<GpuDiscoveryResult>} DiscreteDiscover */
-/** @typedef {{openclGpu: (algo: string) => Promise<GpuDiscoveryResult>, openclCpu: () => Promise<CpuDiscoveryResult>, intelIntegrated: (algo: string, backend: string) => Promise<GpuDiscoveryResult>}} SharedDiscover */
-/** @typedef {import("node:test").TestContext} TestContext */
 
 const BACKEND_TIMEOUT_MS = 3 * 60 * 60 * 1000;
 const ALGO_TIMEOUT_MS = 4 * 60 * 60 * 1000;
 const MATRIX_TIMEOUT_MS = 8 * 60 * 60 * 1000;
 const boundedIntegratedPortableAlgos = new Set([ "c29", "zelhash", "equihash192_7", "zhash" ]);
 
-/** @param {MatrixPlan} plan @param {string} backend @param {"discrete" | "serial"} kind @param {MatrixCase} testCase @param {string} [vendor] */
-function addCase(plan, backend, kind, testCase, vendor = "other") {
+// All portable transports belong to the same SYCL scheduling group. Selectors keep the exact backend.
+function addCase(plan, route, kind, testCase, vendor = "other") {
+  const backend = route === "native" || route === "sycl-native" ? route : "sycl";
   if (!plan.has(backend)) { plan.set(backend, { discrete: [], serial: []}); }
   const lane = plan.get(backend);
   if (!lane) { throw new Error(`Missing matrix lane ${backend}`); }
   lane[kind].push({ ...testCase, vendor });
 }
 
-/** @param {MatrixPlan} plan @returns {{name: string, lane: MatrixLane}[]} */
 function orderedLanes(plan) {
-  const lanes = [];
+  const lanes = [], backends = [ ...plan.keys() ].sort();
   // Vendor order must span backend groups, including native fallback and OpenCL cases.
   // CPU/unknown-device cases follow the hardware vendors; mixed concurrency has its own suite.
   for (const vendor of [ ...supportedVendors, "other" ]) {
-    for (const backend of [ ...plan.keys() ].sort()) {
+    for (const backend of backends) {
       const source = plan.get(backend);
       if (!source) { throw new Error(`Missing matrix lane ${backend}`); }
       const lane = {
@@ -76,13 +49,10 @@ function orderedLanes(plan) {
   return lanes;
 }
 
-/** @param {string} name @param {string} reason @param {boolean} [required] @returns {MatrixCase} */
 function unavailableCase(name, reason, required = false) { return { name, reason, required, definitions: []}; }
 
-/** @param {string} name @param {HashVectorDefinition[]} definitions @param {(definition: HashVectorDefinition) => HashVectorDefinition} select @returns {MatrixCase} */
 function deviceCase(name, definitions, select) { return { name, definitions, select }; }
 
-/** @param {string} description */
 function deviceVendor(description) {
   if (/\bNVIDIA\b/i.test(description)) { return "nvidia"; }
   if (/\bAMD\b|\bRadeon\b/i.test(description)) { return "amd"; }
@@ -90,7 +60,6 @@ function deviceVendor(description) {
   return "other";
 }
 
-/** @param {TestContext} t @param {MatrixCase} testCase */
 async function runCase(t, testCase) {
   if (testCase.reason) {
     await t.test(testCase.name, { skip: testCase.required ? false : testCase.reason }, () => {
@@ -110,18 +79,15 @@ async function runCase(t, testCase) {
   }
 }
 
-/** @param {TestContext} t @param {string} backend @param {MatrixLane} lane */
 async function runBackend(t, backend, lane) {
   await t.test(backend, { timeout: BACKEND_TIMEOUT_MS, concurrency: true }, async (backendTest) => {
-    // A case owns one physical discrete device and runs all of that algorithm's vectors in order. Different devices are
-    // independent and intentionally run together. Register vector tests directly under the backend so the device
-    // identity is visible without another suite level. Each case owns one physical discrete GPU. Run two cases at a
-    // time to use parallel hardware without putting all three host cards under load together.
+    // Register vectors directly under the backend to show device identity. Keep each device's vectors in order
+    // and wait for both cases to finish before propagating failure. Two at a time avoids loading all three host GPUs.
     for (let i = 0; i < lane.discrete.length; i += 2) {
       const results = await Promise.allSettled(lane.discrete.slice(i, i + 2)
         .map((testCase) => runCase(backendTest, testCase)));
       const failure = results.find((result) => result.status === "rejected");
-      if (failure && failure.status === "rejected") { throw failure.reason; }
+      if (failure) { throw failure.reason; }
     }
 
     // CPU and integrated GPUs share host memory and/or the desktop display. Keep every such case
@@ -130,7 +96,6 @@ async function runBackend(t, backend, lane) {
   });
 }
 
-/** @param {Record<string, string> | undefined} params @param {string} algo @returns {string | null} */
 function reportedBackend(params, algo) {
   const value = params?.[algo];
   if (typeof value !== "string") { return null; }
@@ -141,7 +106,6 @@ function reportedBackend(params, algo) {
   return resolved && compilerPolicy.validBackends.has(resolved) ? resolved : null;
 }
 
-/** @param {string} algo @param {string} vendor @param {Record<string, string>} [params] */
 function selectedBackend(algo, vendor, params) {
   const reported = reportedBackend(params, algo);
   if (reported) { return reported; }
@@ -160,17 +124,11 @@ function selectedBackend(algo, vendor, params) {
 
 // Octopus on the native route of NVIDIA cards: both workers there carry a coalesced finish walk (DPC++ the walk
 // itself, AdaptiveCpp its pair form) beside the default one.
-/** @param {string} algo @param {string} vendor @param {string} backend */
 function checksCoalescedWalk(algo, vendor, backend) {
   return algo === "octopus" && vendor === "nvidia" && backend === "sycl-native" && !hasReleaseExecutable;
 }
 
-/** @param {string} backend */
-function backendGroup(backend) { return backend === "native" || backend === "sycl-native" ? backend : "sycl"; }
-
-/** @returns {(vendor: string, options?: DiscoveryOptions) => Promise<GpuDiscoveryResult>} */
 function cachedGpuDiscovery() {
-  /** @type {Map<string, Promise<GpuDiscoveryResult>>} */
   const cache = new Map();
   return (vendor, options = {}) => {
     const key = gpuDeviceDiscoveryKey(vendor, options);
@@ -182,16 +140,13 @@ function cachedGpuDiscovery() {
   };
 }
 
-/** @returns {DiscreteDiscover} */
 function discreteDiscovery() {
   const discover = cachedGpuDiscovery();
   return (algo, vendor) => discover(vendor, { algo, integrated: false });
 }
 
-/** @returns {SharedDiscover} */
 function sharedDiscovery() {
   const discover = cachedGpuDiscovery();
-  /** @type {Promise<CpuDiscoveryResult> | undefined} */
   let openclCpu;
   return {
     openclGpu(algo) {
@@ -213,11 +168,8 @@ function sharedDiscovery() {
   };
 }
 
-/** @param {MatrixPlan} plan @param {string} algo @param {string[]} vendors @param {DiscreteDiscover} discover */
 async function addDiscreteCases(plan, algo, vendors, discover) {
-  const invalid = vendors.filter((vendor) => !supportedVendors.includes(vendor));
-  if (invalid.length) { throw new Error(`Unknown GPU matrix vendors: ${invalid.join(", ")}`); }
-  const selectedVendors = supportedVendors.filter((vendor) => vendors.includes(vendor));
+  const selectedVendors = canonicalVendors(vendors, "GPU matrix vendors");
   const definitions = gpuVectorsFor(algo);
   const discoveries = await Promise.all(selectedVendors.map(async (vendor) => ({
     vendor,
@@ -228,7 +180,7 @@ async function addDiscreteCases(plan, algo, vendors, discover) {
     const backend = selectedBackend(algo, vendor, result.skipped ? undefined : result.params);
     if (result.skipped) {
       const required = process.env["MOM_REQUIRE_GPU_TESTS"] === "1";
-      addCase(plan, backendGroup(backend), "discrete",
+      addCase(plan, backend, "discrete",
         unavailableCase(`${vendor} (unavailable)`, result.reason, required), vendor);
       continue;
     }
@@ -236,35 +188,33 @@ async function addDiscreteCases(plan, algo, vendors, discover) {
     for (const device of result.devices) {
       const name = `${vendor} ${device.dev}: ${device.description}`;
       if (!configuredDeviceSupports(result.params, algo, device.dev)) {
-        addCase(plan, backendGroup(backend), "discrete", unavailableCase(name,
+        addCase(plan, backend, "discrete", unavailableCase(name,
           `${algo} is not available on ${device.description}`), vendor);
         continue;
       }
-      if (backend === "native") {
-        // Native source-JIT is an optimization. Its portable and tuned SYCL fallback paths remain mandatory.
-        for (const fallbackBackend of [ "sycl", "sycl-native" ]) {
-          addCase(plan, backendGroup(fallbackBackend), "discrete",
-            deviceCase(`${name} (${fallbackBackend} fallback)`, definitions,
-              (definition) => cloneForDiscreteGpu(definition, vendor, device.dev, fallbackBackend)), vendor);
-        }
-        addCase(plan, "native", "discrete", deviceCase(name, definitions,
-          (definition) => cloneForDiscreteGpu(definition, vendor, device.dev, "native")), vendor);
-      } else {
-        addCase(plan, backendGroup(backend), "discrete", deviceCase(name, definitions,
-          (definition) => cloneForDiscreteGpu(definition, vendor, device.dev, backend)), vendor);
-        if (checksCoalescedWalk(algo, vendor, backend)) {
-          addCase(plan, backendGroup(backend), "discrete", deviceCase(`${name} (coalesced walk)`, definitions,
-            (definition) => cloneForOctopusCoalescedWalk(definition, device.dev)), vendor);
-        }
+      // Native source-JIT is an optimization. Its portable and tuned SYCL fallback paths remain mandatory.
+      const routes = backend === "native" ? [ "sycl", "sycl-native", backend ] : [ backend ];
+      for (const route of routes) {
+        const label = route === backend ? name : `${name} (${route} fallback)`;
+        addCase(plan, route, "discrete", deviceCase(label, definitions,
+          (definition) => cloneForDiscreteGpu(definition, vendor, device.dev, route)), vendor);
+      }
+      if (checksCoalescedWalk(algo, vendor, backend)) {
+        addCase(plan, backend, "discrete", deviceCase(`${name} (coalesced walk)`, definitions,
+          (definition) => cloneForOctopusCoalescedWalk(definition, device.dev)), vendor);
       }
     }
   }
 }
 
-/** @param {MatrixPlan} plan @param {string} algo @param {SharedDiscover} discover */
-async function addGenericCases(plan, algo, discover) {
+function requireFastVector(algo) {
   const definition = fastVectorFor(algo);
   if (!definition) { throw new Error(`No fast vector for ${algo}`); }
+  return definition;
+}
+
+async function addGenericCases(plan, algo, discover) {
+  const definition = requireFastVector(algo);
   const openclResult = await discover.openclGpu(algo);
   if (openclResult.skipped) {
     addCase(plan, "sycl", "discrete", unavailableCase("OpenCL GPU devices (unavailable)", openclResult.reason));
@@ -277,7 +227,7 @@ async function addGenericCases(plan, algo, discover) {
       const name = `OpenCL ${vendor} ${device.dev}: ${device.description}`;
       // cn/gpu on Intel already selects this exact OpenCL artifact and transport. Other direct
       // lanes use a native transport or tuned artifact, so one fast OpenCL vector remains useful.
-      if (!hasReleaseExecutable && [ "intel", "nvidia", "amd" ].includes(vendor) &&
+      if (!hasReleaseExecutable && supportedVendors.includes(vendor) &&
           selectedBackend(algo, vendor) === "sycl-opencl") { continue; }
       if (!configuredDeviceSupports(openclResult.params, algo, device.dev)) {
         addCase(plan, "sycl", "serial",
@@ -291,58 +241,39 @@ async function addGenericCases(plan, algo, discover) {
     }
   }
 
-  const openclCpuResult = await discover.openclCpu();
-  if (openclCpuResult.skipped) {
-    addCase(plan, "sycl", "serial", unavailableCase("CPU device (unavailable)", openclCpuResult.reason));
-  } else {
-    addCase(plan, "sycl", "serial",
-      deviceCase(`${openclCpuResult.dev}: ${openclCpuResult.description}`, [ definition ],
-        (entry) => cloneForOpenclSycl(entry, openclCpuResult.dev, "cpu")));
-  }
-
+  await addPortableCpuCase(plan, definition, discover);
   await addIntegratedCases(plan, algo, discover);
 }
 
-/** @param {MatrixPlan} plan @param {string} algo @param {SharedDiscover} discover */
 async function addIntegratedCases(plan, algo, discover) {
-  const definition = fastVectorFor(algo);
-  if (!definition) { throw new Error(`No fast vector for ${algo}`); }
+  const definition = requireFastVector(algo);
   const boundedPortable = process.env["MOM_INTEGRATED_PORTABLE_TEST"] === "1" &&
     boundedIntegratedPortableAlgos.has(algo);
   const requestedBackend = selectedBackend(algo, "intel_igpu");
   const requireDevice = process.env["MOM_REQUIRE_INTEGRATED_GPU_TESTS"] === "1";
-  const integratedResult = await discover.intelIntegrated(algo, requestedBackend);
-  const backend = selectedBackend(algo, "intel_igpu", integratedResult.skipped ? undefined : integratedResult.params);
-  if (integratedResult.skipped) {
-    addCase(plan, backendGroup(backend), "serial",
-      unavailableCase("Intel integrated GPU (unavailable)", integratedResult.reason, requireDevice), "intel");
+  const result = await discover.intelIntegrated(algo, requestedBackend);
+  const backend = selectedBackend(algo, "intel_igpu", result.skipped ? undefined : result.params);
+  if (result.skipped || !result.devices.length) {
+    const reason = result.skipped ? result.reason : "Intel integrated GPU discovery returned no devices";
+    addCase(plan, backend, "serial",
+      unavailableCase("Intel integrated GPU (unavailable)", reason, requireDevice), "intel");
     return;
   }
-  if (!integratedResult.devices.length) {
-    addCase(plan, backendGroup(backend), "serial",
-      unavailableCase("Intel integrated GPU (unavailable)",
-        "Intel integrated GPU discovery returned no devices", requireDevice), "intel");
-    return;
-  }
-  for (const device of integratedResult.devices) {
+  for (const device of result.devices) {
     const name = `intel ${device.dev}: ${device.description}`;
-    const fullMiningSupported = configuredDeviceSupports(integratedResult.params, algo, device.dev);
-    const boundedPortableOnly = boundedPortable && !fullMiningSupported;
+    const fullMiningSupported = configuredDeviceSupports(result.params, algo, device.dev);
     if (!fullMiningSupported && !boundedPortable) {
-      addCase(plan, backendGroup(backend), "serial",
+      addCase(plan, backend, "serial",
         unavailableCase(name, `${algo} is not available on ${device.description}`, requireDevice), "intel");
       continue;
     }
-    const caseName = boundedPortableOnly ? `${name} (bounded portable vector; full-mining support not implied)` : name;
-    addCase(plan, backendGroup(backend), "serial", deviceCase(caseName, [ definition ],
+    const caseName = fullMiningSupported ? name : `${name} (bounded portable vector; full-mining support not implied)`;
+    addCase(plan, backend, "serial", deviceCase(caseName, [ definition ],
       (entry) => cloneForIntelIntegrated(entry, device.dev, backend)), "intel");
   }
 }
 
-/** @param {MatrixPlan} plan @param {string} algo @param {SharedDiscover} discover */
-async function addPortableCpuCase(plan, algo, discover) {
-  const definition = fastVectorFor(algo);
-  if (!definition) { throw new Error(`No fast vector for ${algo}`); }
+async function addPortableCpuCase(plan, definition, discover) {
   const result = await discover.openclCpu();
   if (result.skipped) {
     addCase(plan, "sycl", "serial", unavailableCase("CPU device (unavailable)", result.reason));
@@ -371,7 +302,6 @@ async function openclImageGuard() {
   }
 }
 
-/** @param {{discreteOnly?: boolean, integratedOnly?: boolean, portableCpuOnly?: boolean}} [options] */
 function defineGpuTestMatrix({ discreteOnly = false, integratedOnly = false, portableCpuOnly = false } = {}) {
   // The portable CPU lane does not discover hardware vendors. Ignore a caller's GPU selection (for example development
   // container's explicit MOM_GPU_BACKEND=opencl) instead of treating a backend as a vendor.
@@ -393,10 +323,9 @@ function defineGpuTestMatrix({ discreteOnly = false, integratedOnly = false, por
 
     for (const algo of requestedAlgos()) {
       it(algo, { timeout: ALGO_TIMEOUT_MS, concurrency: false }, async (algoTest) => {
-        /** @type {MatrixPlan} */
         const plan = new Map();
         if (portableCpuOnly) {
-          await addPortableCpuCase(plan, algo, discoverShared);
+          await addPortableCpuCase(plan, requireFastVector(algo), discoverShared);
         } else if (integratedOnly) {
           await addIntegratedCases(plan, algo, discoverShared);
         } else {
@@ -409,4 +338,6 @@ function defineGpuTestMatrix({ discreteOnly = false, integratedOnly = false, por
   });
 }
 
-module.exports = { addDiscreteCases, addGenericCases, addIntegratedCases, defineGpuTestMatrix, orderedLanes, sharedDiscovery };
+module.exports = {
+  addDiscreteCases, addGenericCases, addIntegratedCases, defineGpuTestMatrix, orderedLanes, sharedDiscovery,
+};

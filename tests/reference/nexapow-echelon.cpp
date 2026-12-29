@@ -9,57 +9,26 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <vector>
+#include "vector-bytes.h"
 
-#include <boost/multiprecision/cpp_int.hpp>
+#include "../common/rest-reference-bytes.h"
+
+#include "sha256-reference.h"
 
 namespace {
 
-using boost::multiprecision::cpp_int;
-using byte = std::uint8_t;
-using Hash = std::array<byte, 32>;
+using reference::concatenate;
+using reference::cpp_int;
+using reference::from_hex;
+using reference::reversed;
+using reference::from_big_endian;
+using reference::to_big_endian_256;
+using sha256_reference::byte;
+using sha256_reference::Hash;
+using sha256_reference::sha256;
+using sha256_reference::sha256d;
 using Nonce = std::array<byte, 16>;
-template <std::size_t NonceBytes> using PowNonce = std::array<byte, NonceBytes>;
-template <std::size_t NonceBytes> using PowSerialized = std::array<byte, 33u + NonceBytes>;
-using Serialized = PowSerialized<16>;
 using Signature = std::array<byte, 64>;
-
-constexpr std::uint32_t SHA256_K[64] = {
-    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
-    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
-    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
-    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
-    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
-    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
-    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
-    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffaU, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
-};
-
-constexpr int hex_digit(const char c) {
-  return c >= '0' && c <= '9'   ? c - '0'
-         : c >= 'a' && c <= 'f' ? c - 'a' + 10
-         : c >= 'A' && c <= 'F' ? c - 'A' + 10
-                                : -1;
-}
-
-template <std::size_t Bytes, std::size_t Characters>
-constexpr std::array<byte, Bytes> from_hex(const char (&text)[Characters]) {
-  static_assert(Characters == Bytes * 2 + 1, "wrong hexadecimal length");
-  std::array<byte, Bytes> bytes{};
-  for (std::size_t i = 0; i < Bytes; ++i) {
-    const int hi = hex_digit(text[2 * i]);
-    const int lo = hex_digit(text[2 * i + 1]);
-    if (hi < 0 || lo < 0) throw "invalid hex";
-    bytes[i] = static_cast<byte>((hi << 4) | lo);
-  }
-  return bytes;
-}
-
-template <std::size_t Bytes> constexpr std::array<byte, Bytes> reversed(const std::array<byte, Bytes>& input) {
-  std::array<byte, Bytes> output{};
-  for (std::size_t i = 0; i < Bytes; ++i) { output[i] = input[Bytes - 1 - i]; }
-  return output;
-}
 
 constexpr Nonce solution_nonce(const std::uint64_t extranonce, const std::uint64_t miner_nonce) {
   Nonce result{};
@@ -71,157 +40,38 @@ constexpr Nonce solution_nonce(const std::uint64_t extranonce, const std::uint64
 }
 
 template <std::size_t NonceBytes>
-constexpr PowSerialized<NonceBytes> serialize_echelon(const Hash& header_display, const PowNonce<NonceBytes>& nonce) {
+constexpr auto serialize_echelon(const Hash& header_display, const std::array<byte, NonceBytes>& nonce) {
   static_assert(NonceBytes == 8 || NonceBytes == 12 || NonceBytes == 16, "unsupported Echelon nonce width");
-  PowSerialized<NonceBytes> result{};
-  for (unsigned i = 0; i < 32; ++i) result[i] = header_display[31u - i];
-  result[32] = static_cast<byte>(NonceBytes); // CompactSize(8-, 12-, or 16-byte nonce).
-  for (std::size_t i = 0; i < NonceBytes; ++i) result[33u + i] = nonce[i];
-  return result;
+  // CompactSize is one byte for all supported nonce widths.
+  return concatenate(reversed(header_display), std::array<byte, 1>{NonceBytes}, nonce);
 }
 
 Hash scalar_mod_order(const Hash& value);
 
-std::uint32_t rotate_right(const std::uint32_t value, const unsigned amount) {
-  return (value >> amount) | (value << (32u - amount));
-}
-
-Hash sha256(const byte* data, const std::size_t length) {
-  const std::size_t padded_length = ((length + 9u + 63u) / 64u) * 64u;
-  std::vector<byte> padded(padded_length, 0);
-  for (std::size_t i = 0; i < length; ++i) { padded[i] = data[i]; }
-  padded[length] = 0x80;
-  const std::uint64_t bit_length = static_cast<std::uint64_t>(length) * 8u;
-  for (unsigned i = 0; i < 8; ++i) { padded[padded_length - 1 - i] = static_cast<byte>(bit_length >> (8u * i)); }
-
-  std::uint32_t h[8] = {
-      0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+template <std::size_t N> Hash hmac_sha256(const Hash& key, const std::array<byte, N>& data) {
+  const auto pad = [&](byte fill) {
+    std::array<byte, 64> bytes{};
+    bytes.fill(fill);
+    for (std::size_t i = 0; i < key.size(); ++i) bytes[i] ^= key[i];
+    return bytes;
   };
-  for (std::size_t offset = 0; offset < padded_length; offset += 64) {
-    std::uint32_t w[64];
-    for (unsigned i = 0; i < 16; ++i) {
-      w[i] = (static_cast<std::uint32_t>(padded[offset + 4 * i]) << 24) |
-             (static_cast<std::uint32_t>(padded[offset + 4 * i + 1]) << 16) |
-             (static_cast<std::uint32_t>(padded[offset + 4 * i + 2]) << 8) |
-             static_cast<std::uint32_t>(padded[offset + 4 * i + 3]);
-    }
-    for (unsigned i = 16; i < 64; ++i) {
-      const std::uint32_t s0 = rotate_right(w[i - 15], 7) ^ rotate_right(w[i - 15], 18) ^ (w[i - 15] >> 3);
-      const std::uint32_t s1 = rotate_right(w[i - 2], 17) ^ rotate_right(w[i - 2], 19) ^ (w[i - 2] >> 10);
-      w[i] = w[i - 16] + s0 + w[i - 7] + s1;
-    }
-
-    std::uint32_t a = h[0], b = h[1], c = h[2];
-    std::uint32_t d = h[3], e = h[4], f = h[5];
-    std::uint32_t g = h[6], hh = h[7];
-    for (unsigned i = 0; i < 64; ++i) {
-      const std::uint32_t s1 = rotate_right(e, 6) ^ rotate_right(e, 11) ^ rotate_right(e, 25);
-      const std::uint32_t ch = (e & f) ^ (~e & g);
-      const std::uint32_t t1 = hh + s1 + ch + SHA256_K[i] + w[i];
-      const std::uint32_t s0 = rotate_right(a, 2) ^ rotate_right(a, 13) ^ rotate_right(a, 22);
-      const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-      const std::uint32_t t2 = s0 + maj;
-      hh = g;
-      g = f;
-      f = e;
-      e = d + t1;
-      d = c;
-      c = b;
-      b = a;
-      a = t1 + t2;
-    }
-    h[0] += a;
-    h[1] += b;
-    h[2] += c;
-    h[3] += d;
-    h[4] += e;
-    h[5] += f;
-    h[6] += g;
-    h[7] += hh;
-  }
-
-  Hash digest{};
-  for (unsigned i = 0; i < 8; ++i) {
-    digest[4 * i] = static_cast<byte>(h[i] >> 24);
-    digest[4 * i + 1] = static_cast<byte>(h[i] >> 16);
-    digest[4 * i + 2] = static_cast<byte>(h[i] >> 8);
-    digest[4 * i + 3] = static_cast<byte>(h[i]);
-  }
-  return digest;
-}
-
-Hash sha256d(const byte* data, const std::size_t length) {
-  const Hash first = sha256(data, length);
-  return sha256(first.data(), first.size());
-}
-
-Hash hmac_sha256(const Hash& key, const byte* data, const std::size_t length) {
-  std::array<byte, 64> ipad{};
-  std::array<byte, 64> opad{};
-  ipad.fill(0x36);
-  opad.fill(0x5c);
-  for (unsigned i = 0; i < 32; ++i) {
-    ipad[i] ^= key[i];
-    opad[i] ^= key[i];
-  }
-
-  std::vector<byte> inner(64u + length);
-  std::vector<byte> outer(64u + 32u);
-  for (unsigned i = 0; i < 64; ++i) {
-    inner[i] = ipad[i];
-    outer[i] = opad[i];
-  }
-  for (std::size_t i = 0; i < length; ++i) { inner[64u + i] = data[i]; }
-  const Hash inner_hash = sha256(inner.data(), inner.size());
-  for (unsigned i = 0; i < 32; ++i) { outer[64u + i] = inner_hash[i]; }
-  return sha256(outer.data(), outer.size());
+  const Hash inner = sha256(concatenate(pad(0x36), data));
+  return sha256(concatenate(pad(0x5c), inner));
 }
 
 Hash rfc6979_nonce(const Hash& message, const Hash& key, const unsigned counter) {
   constexpr std::array<byte, 16> algorithm = {
       'S', 'c', 'h', 'n', 'o', 'r', 'r', '+', 'S', 'H', 'A', '2', '5', '6', ' ', ' ',
   };
-  const Hash reduced_message = scalar_mod_order(message);
-  std::array<byte, 80> seed{};
-  for (unsigned i = 0; i < 32; ++i) {
-    seed[i] = key[i];
-    seed[32u + i] = reduced_message[i];
-  }
-  for (unsigned i = 0; i < 16; ++i) { seed[64u + i] = algorithm[i]; }
-
+  const auto seed = concatenate(key, scalar_mod_order(message), algorithm);
   Hash k{}, v{};
   v.fill(1);
-  const auto update_key = [&](const byte marker, Hash& state) {
-    std::vector<byte> input(33u + seed.size());
-    for (unsigned i = 0; i < 32; ++i) { input[i] = state[i]; }
-    input[32] = marker;
-    for (std::size_t i = 0; i < seed.size(); ++i) { input[33u + i] = seed[i]; }
-    k = hmac_sha256(k, input.data(), input.size());
-  };
-  update_key(0, v);
-  v = hmac_sha256(k, v.data(), v.size());
-  update_key(1, v);
-  v = hmac_sha256(k, v.data(), v.size());
-  for (unsigned i = 0; i <= counter; ++i) { v = hmac_sha256(k, v.data(), v.size()); }
+  for (byte marker : {0, 1}) {
+    k = hmac_sha256(k, concatenate(v, std::array<byte, 1>{marker}, seed));
+    v = hmac_sha256(k, v);
+  }
+  for (unsigned i = 0; i <= counter; ++i) v = hmac_sha256(k, v);
   return v;
-}
-
-template <std::size_t Bytes> cpp_int from_big_endian(const std::array<byte, Bytes>& bytes) {
-  cpp_int value = 0;
-  for (const byte item : bytes) {
-    value <<= 8;
-    value += item;
-  }
-  return value;
-}
-
-Hash to_big_endian_256(cpp_int value) {
-  Hash bytes{};
-  for (std::size_t i = bytes.size(); i-- > 0;) {
-    bytes[i] = static_cast<byte>((value & 0xff).convert_to<unsigned>());
-    value >>= 8;
-  }
-  return bytes;
 }
 
 const cpp_int& field_prime() {
@@ -248,14 +98,7 @@ bool display_hash_meets_target(const Hash& hash, const Hash& target) {
 }
 
 cpp_int modular_power(cpp_int base, cpp_int exponent, const cpp_int& modulus) {
-  base = modulo(base, modulus);
-  cpp_int result = 1;
-  while (exponent > 0) {
-    if ((exponent & 1) != 0) { result = modulo(result * base, modulus); }
-    base = modulo(base * base, modulus);
-    exponent >>= 1;
-  }
-  return result;
+  return boost::multiprecision::powm(modulo(base, modulus), exponent, modulus);
 }
 
 cpp_int modular_inverse(const cpp_int& value, const cpp_int& modulus) {
@@ -309,21 +152,13 @@ bool is_quadratic_residue(const cpp_int& value) {
 }
 
 std::array<byte, 33> compressed_public_key(const Point& point) {
-  std::array<byte, 33> result{};
-  result[0] = static_cast<byte>(2u + static_cast<unsigned>((point.y & 1) != 0));
-  const Hash x = to_big_endian_256(point.x);
-  for (unsigned i = 0; i < 32; ++i) { result[1u + i] = x[i]; }
-  return result;
+  const byte prefix = (point.y & 1) != 0 ? 3 : 2;
+  return concatenate(std::array<byte, 1>{prefix}, to_big_endian_256(point.x));
 }
 
 Hash challenge_digest(const Hash& r, const Point& public_key, const Hash& message) {
-  const auto compressed = compressed_public_key(public_key);
   // The legacy Nexa/Cash Schnorr implementation hashes r || pubkey || m.
-  std::array<byte, 97> ordered{};
-  for (unsigned i = 0; i < 32; ++i) { ordered[i] = r[i]; }
-  for (unsigned i = 0; i < 33; ++i) { ordered[32u + i] = compressed[i]; }
-  for (unsigned i = 0; i < 32; ++i) { ordered[65u + i] = message[i]; }
-  return sha256(ordered.data(), ordered.size());
+  return sha256(concatenate(r, compressed_public_key(public_key), message));
 }
 
 bool compute_challenge(const Hash& r, const Point& public_key, const Hash& message, cpp_int& e) {
@@ -349,10 +184,7 @@ bool sign_schnorr_with_nonce(const Hash& message, const Hash& private_key, const
     if (!compute_challenge(r, public_key, message, e)) { return false; }
 
     const Hash s = to_big_endian_256(modulo(adjusted_k + e * d, group_order()));
-    for (unsigned i = 0; i < 32; ++i) {
-      signature[i] = r[i];
-      signature[32u + i] = s[i];
-    }
+    signature = concatenate(r, s);
     return true;
   }
 }
@@ -383,13 +215,11 @@ bool verify_schnorr(const Signature& signature, const Hash& message, const Point
 }
 
 template <std::size_t NonceBytes> struct PowVector {
-  PowNonce<NonceBytes> nonce;
+  std::array<byte, NonceBytes> nonce;
   Hash mining_hash_display, h1_display;
   Signature signature;
   Hash final_hash_display;
 };
-
-using Vector = PowVector<16>;
 
 struct Work {
   Hash mining_hash, h1;
@@ -398,9 +228,8 @@ struct Work {
 
 template <std::size_t NonceBytes>
 bool check_vector(const Hash& header_display, const PowVector<NonceBytes>& expected, Work& work) {
-  const PowSerialized<NonceBytes> serialized = serialize_echelon(header_display, expected.nonce);
-  work.mining_hash = sha256d(serialized.data(), serialized.size());
-  work.h1 = sha256(work.mining_hash.data(), work.mining_hash.size());
+  work.mining_hash = sha256d(serialize_echelon(header_display, expected.nonce));
+  work.h1 = sha256(work.mining_hash);
   if (reversed(work.mining_hash) != expected.mining_hash_display || reversed(work.h1) != expected.h1_display) {
     return false;
   }
@@ -412,14 +241,14 @@ bool check_vector(const Hash& header_display, const PowVector<NonceBytes>& expec
   if (!sign_schnorr(work.h1, work.mining_hash, work.public_key, signature) || signature != expected.signature) {
     return false;
   }
-  return reversed(sha256(signature.data(), signature.size())) == expected.final_hash_display;
+  return reversed(sha256(signature)) == expected.final_hash_display;
 }
 
 } // namespace
 
 int main() {
   constexpr auto header_display = from_hex<32>("0a4ac49b2d02e3c8d12c7093255ba7c49624f9c374d9f1c2f8e37c58705e74b0");
-  constexpr std::array<Vector, 2> vectors{{
+  constexpr std::array<PowVector<16>, 2> vectors{{
       {
           from_hex<16>("10000000000000001182dc5800000000"),
           from_hex<32>("7077c3549e088001ff681c2291bbc171f6ea681b5bc79bca9f2e0f563ad3dfef"),
@@ -457,17 +286,15 @@ int main() {
                         "b1ef0dc6b95d0453739a71d819c7816518341b9190eb4dd48716a07897a8cdda"),
            from_hex<32>("a254ce16b11c81a3bebf46569b2598d28e3fd2223a565a9245cfa8bbca03e997"),
        }}};
-  constexpr std::array<PowVector<12>, 1> four_byte_prefix_vectors{{
-      {
-          // Four-field short jobs concatenate the fixed prefix and worker nonce.
-          from_hex<12>("102030400102030405060708"),
-          from_hex<32>("50feb0496eb956fbb90df8fcf012302dcb22373a5492b90fe54ec206304d17ff"),
-          from_hex<32>("30e99bc61cf5096497ec0ddad9b5671b31f151c347192be7d8cafa73e24ed816"),
-          from_hex<64>("e5b0c0ed297f905d2771905ea3fdecab8c6606c6d48c0a7b203cb9fafb4abc30"
-                       "86ef5b94736ba6985d53f5053ba015f9d7481847353386bccb86bbc26b11d714"),
-          from_hex<32>("a9bd7ffdfcc1819ea1e4068745b43ee233a2cfe04f42e336e3d93c24f3af9dee"),
-      },
-  }};
+  constexpr PowVector<12> prefixed{
+      // Four-field short jobs concatenate the fixed prefix and worker nonce.
+      from_hex<12>("102030400102030405060708"),
+      from_hex<32>("50feb0496eb956fbb90df8fcf012302dcb22373a5492b90fe54ec206304d17ff"),
+      from_hex<32>("30e99bc61cf5096497ec0ddad9b5671b31f151c347192be7d8cafa73e24ed816"),
+      from_hex<64>("e5b0c0ed297f905d2771905ea3fdecab8c6606c6d48c0a7b203cb9fafb4abc30"
+                   "86ef5b94736ba6985d53f5053ba015f9d7481847353386bccb86bbc26b11d714"),
+      from_hex<32>("a9bd7ffdfcc1819ea1e4068745b43ee233a2cfe04f42e336e3d93c24f3af9dee"),
+  };
   constexpr auto expected_serialized = from_hex<49>("b0745e70587ce3f8c2f1d974c3f92496c4a75b2593702cd1c8e3022d9bc44a0a"
                                                     "1010000000000000001182dc5800000000");
   constexpr auto expected_four_byte_prefix_serialized =
@@ -475,7 +302,7 @@ int main() {
                    "0c102030400102030405060708");
 
   if (serialize_echelon(header_display, vectors[0].nonce) != expected_serialized) return 1;
-  if (serialize_echelon(header_display, four_byte_prefix_vectors[0].nonce) != expected_four_byte_prefix_serialized)
+  if (serialize_echelon(header_display, prefixed.nonce) != expected_four_byte_prefix_serialized)
     return 11;
   constexpr auto carry_before = solution_nonce(0x0102030405060708ull, 0xffull);
   constexpr auto carry_after = solution_nonce(0x0102030405060708ull, 0x100ull);
@@ -496,19 +323,16 @@ int main() {
     if (!check_vector(header_display, vectors[i], work[i])) return static_cast<int>(3 + i);
   }
 
-  std::array<Work, short_vectors.size()> short_work{};
-  for (std::size_t i = 0; i < short_vectors.size(); ++i) {
-    if (!check_vector(short_headers[i], short_vectors[i], short_work[i])) return static_cast<int>(11 + i);
-    if (!verify_schnorr(short_vectors[i].signature, short_work[i].h1, short_work[i].public_key))
-      return static_cast<int>(13 + i);
+  // The short jobs also check the supplied signature against the derived public key.
+  const auto check_short = [](const Hash& header, const auto& expected, int bad_hash, int bad_signature) {
+    Work job{};
+    if (!check_vector(header, expected, job)) return bad_hash;
+    return verify_schnorr(expected.signature, job.h1, job.public_key) ? 0 : bad_signature;
+  };
+  for (int i = 0; i < static_cast<int>(short_vectors.size()); ++i) {
+    if (const int error = check_short(short_headers[i], short_vectors[i], 11 + i, 13 + i)) return error;
   }
-
-  Work four_byte_prefix_work{};
-  if (!check_vector(header_display, four_byte_prefix_vectors[0], four_byte_prefix_work) ||
-      !verify_schnorr(four_byte_prefix_vectors[0].signature, four_byte_prefix_work.h1,
-                      four_byte_prefix_work.public_key)) {
-    return 15;
-  }
+  if (const int error = check_short(header_display, prefixed, 15, 15)) return error;
 
   if (!verify_schnorr(vectors[0].signature, work[0].h1, work[0].public_key)) return 5;
   auto tampered = vectors[0].signature;

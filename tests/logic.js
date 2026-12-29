@@ -13,8 +13,10 @@ describe("JavaScript logic tests", () => {
   describe("FishHash and Kaspa-family protocols", () => { require("./logic/fishhash"); });
   describe("BeamHash III protocol", () => { require("./logic/beamhash"); });
   describe("Cortex protocol", () => { require("./logic/cortex"); });
+  describe("ProgPoW 0.9.2 protocols", () => { require("./logic/progpow-pools"); });
   describe("Verthash protocol", () => { require("./logic/verthash"); });
   describe("XELIS v3 protocol", () => { require("./logic/xelishashv3"); });
   describe("NexaPoW protocol", () => { require("./logic/nexapow"); });
+  describe("QPoW protocol", () => { require("./logic/qpow"); });
   describe("IPC follow-on lifecycle", () => { require("./ipc-followon"); });
 });

@@ -1,17 +1,14 @@
 // Compile the maintained signature/host dispatch, replacing only GPU execution with observation.
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <stdexcept>
-#include <string>
+#define MOM_TEST_CUSTOM_DEVICE
+#define MOM_TEST_CUSTOM_QUEUE
+#include "sycl-profile.h"
+#include "fault-harness.h"
 
 #include "proof-axis.h"
 
 using namespace mom_pearlhash;
 
 namespace sycl {
-enum class backend { cuda, ext_oneapi_cuda, hip, other };
 struct device {
   backend value;
   backend get_backend() const { return value; }
@@ -21,7 +18,7 @@ struct queue {
   device get_device() const { return value; }
 };
 } // namespace sycl
-static bool mom_is_hip(sycl::device device) { return device.value == sycl::backend::hip; }
+inline bool mom_is_hip(sycl::device device) { return device.value == sycl::backend::hip; }
 struct Buffers {
   ProofAxis proof_rows, proof_cols;
 };
@@ -34,17 +31,8 @@ static void search_t(sycl::queue&, const Buffers&, uint32_t, int, int, int, int,
 }
 #include "dispatch.inc"
 
-int main() try {
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  constexpr auto cuda_backend = sycl::backend::cuda;
-#else
-  constexpr auto cuda_backend = sycl::backend::ext_oneapi_cuda;
-#endif
-#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  constexpr bool has_cuda = true;
-#else
-  constexpr bool has_cuda = false;
-#endif
+static void run() {
+  constexpr auto cuda_backend = profile::adaptiveCuda ? sycl::backend::cuda : sycl::backend::ext_oneapi_cuda;
   sycl::queue hip{{sycl::backend::hip}}, cuda{{cuda_backend}}, other{{sycl::backend::other}};
   const Buffers square{kSquareAxis, kSquareAxis}, compact{kCompactRows, kCompactCols},
       lanes{kAmdLaneRows, kAmdLaneCols};
@@ -58,15 +46,12 @@ int main() try {
 #endif
       // The compact CUDA tile and the AMD lane tile are selected by their exact opening patterns;
       // every other pattern keeps the 16x16 work-group tiling.
-      const bool compact_tile = has_cuda && geometry == &compact;
+      const bool compact_tile = profile::hasCuda && geometry == &compact;
       const bool lane_tile = !compact_tile && selected_hip && geometry == &lanes;
-      const int rows = compact_tile ? 24 : lane_tile ? 52 : 16;
-      const int cols = compact_tile ? 8 : lane_tile ? 4 : 16;
-      if (actual_rows != rows || actual_cols != cols)
-        throw std::runtime_error("Backend dispatch lost the proof geometry");
+      const int rows = compact_tile ? 24 : lane_tile ? 52 : 16, cols = compact_tile ? 8 : lane_tile ? 4 : 16;
+      require(actual_rows == rows && actual_cols == cols, "Backend dispatch lost the proof geometry");
     }
   }
-} catch (const std::exception& error) {
-  std::fprintf(stderr, "%s\n", error.what());
-  return 1;
 }
+
+int main() { return run_checked_main(run); }

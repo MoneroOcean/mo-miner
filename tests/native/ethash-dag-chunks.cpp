@@ -1,42 +1,24 @@
 // Chunked Ethash DAG generation must retire each dispatch before recording the next, so desktop and
 // WDDM drivers never hold one watchdog-length batch; the KawPow/Etchash chunk policies must honor an
 // explicit override before their device defaults. Production sources are included unchanged.
-#include <algorithm>
-#include <cassert>
-#include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <initializer_list>
-#include <limits>
-#include <stdexcept>
-#include <string>
 #include <sys/mman.h>
-#include <vector>
+#define MOM_TEST_CUSTOM_DEVICE
+#define MOM_TEST_CUSTOM_QUEUE
+#include "fault-harness.h"
 
 namespace sycl {
-template <int D> struct range {
-  explicit range(const size_t size) : size(size) {}
-  size_t size;
-};
-template <int D> struct nd_range {
-  nd_range(const range<D> global, const range<D> local) : global(global), local(local) {}
-  range<D> global, local;
-};
 template <int D> struct nd_item {
   size_t id;
   size_t get_global_id(int) const { return id; }
 };
-struct event {};
 struct device {
   bool integrated = false, cuda = false, hip = false;
   bool is_cpu() const { return false; }
 };
 struct handler {
   template <typename Kernel> void parallel_for(const nd_range<1> range, Kernel kernel) {
-    assert(range.global.size % range.local.size == 0);
-    for (size_t id = 0; id < range.global.size; ++id) kernel(nd_item<1>{id});
+    assert(range.global % range.local == 0);
+    for (size_t id = 0; id < range.global; ++id) kernel(nd_item<1>{id});
   }
 };
 } // namespace sycl
@@ -44,11 +26,7 @@ struct handler {
 // Command trace: S = submitted dispatch, W = retired dispatch.
 static std::string trace;
 static unsigned fail_wait = 0;
-struct Queue {
-  sycl::event memcpy(void* destination, const void* source, size_t bytes) {
-    std::memcpy(destination, source, bytes);
-    return {};
-  }
+struct Queue : host::ImmediateTransfers<sycl::event> {
   template <typename Submit> sycl::event submit(Submit submit) {
     trace += 'S';
     sycl::handler handler;
@@ -107,26 +85,25 @@ struct KawPowPolicy {
 #include "kawpow_dag_chunk.inc"
 };
 
-template <typename DagWordIndex = uint32_t>
-static std::vector<uint32_t> generate(const uint32_t total, const uint32_t chunk) {
-  std::vector<uint32_t> light(7 * fixture::ETHASH_DAG_NODE_WORDS);
-  for (size_t i = 0; i < light.size(); ++i) light[i] = static_cast<uint32_t>(i * 2654435761u);
-  std::vector<uint32_t> dag(total * fixture::ETHASH_DAG_NODE_WORDS, 0xa5a5a5a5u);
+struct DagFixture {
   Queue queue;
-  trace.clear();
-  fixture::generate_ethash_dag<8, DagWordIndex>(queue, sycl::device{}, light.data(), 7, dag.data(), total, 4, chunk);
-  return dag;
-}
+  uint32_t light[7 * fixture::ETHASH_DAG_NODE_WORDS];
+  const FastModData light_mod = make_fast_mod_data(7);
 
-static std::vector<uint32_t> generate_slice(const uint32_t total, const uint32_t start, const uint32_t count) {
-  std::vector<uint32_t> light(7 * fixture::ETHASH_DAG_NODE_WORDS);
-  for (size_t i = 0; i < light.size(); ++i) light[i] = static_cast<uint32_t>(i * 2654435761u);
+  DagFixture() {
+    trace.clear();
+    for (size_t i = 0; i < std::size(light); ++i) light[i] = static_cast<uint32_t>(i * 2654435761u);
+  }
+
+  void submit(uint32_t* dag, uint32_t start, uint32_t count) {
+    sycl_wait_and_throw(fixture::submit_ethash_dag_chunk<8, size_t>(queue, light, light_mod, dag, start, count, 4), {});
+  }
+};
+
+template <typename DagWordIndex = uint32_t> static std::vector<uint32_t> generate(uint32_t total, uint32_t chunk) {
+  DagFixture f;
   std::vector<uint32_t> dag(total * fixture::ETHASH_DAG_NODE_WORDS, 0xa5a5a5a5u);
-  Queue queue;
-  trace.clear();
-  const sycl::event event = fixture::submit_ethash_dag_chunk<8, size_t>(queue, light.data(), make_fast_mod_data(7),
-                                                                        dag.data(), start, count, 4);
-  sycl_wait_and_throw(event, sycl::device{});
+  fixture::generate_ethash_dag<8, DagWordIndex>(f.queue, {}, f.light, 7, dag.data(), total, 4, chunk);
   return dag;
 }
 
@@ -147,37 +124,26 @@ static void generate_high_size_t_node() {
   constexpr uint32_t untouched = 0xa5a5a5a5u;
   dag[0] = untouched;
 
-  std::vector<uint32_t> light(7 * fixture::ETHASH_DAG_NODE_WORDS);
-  for (size_t i = 0; i < light.size(); ++i) light[i] = static_cast<uint32_t>(i * 2654435761u);
-  const FastModData light_mod = make_fast_mod_data(7);
+  DagFixture f;
   uint32_t expected[fixture::ETHASH_DAG_NODE_WORDS];
-  fixture::ethash_dataset_node_dev<8>(node, light.data(), light_mod, expected);
-
-  Queue queue;
-  trace.clear();
-  sycl_wait_and_throw(fixture::submit_ethash_dag_chunk<8, size_t>(queue, light.data(), light_mod, dag, node, 1, 4),
-                      sycl::device{});
+  fixture::ethash_dataset_node_dev<8>(node, f.light, f.light_mod, expected);
+  f.submit(dag, node, 1);
   assert(trace == "SW");
   assert(dag[0] == untouched);
   for (unsigned word = 0; word < fixture::ETHASH_DAG_NODE_WORDS; ++word) assert(dag[base + word] == expected[word]);
   assert(munmap(mapping, bytes) == 0);
 }
 
-static void set(const char* const name, const char* const value) {
-  if (value) setenv(name, value, 1);
-  else unsetenv(name);
-}
-
 int main() {
-  const size_t maximum_range = std::numeric_limits<size_t>::max();
+  const size_t maximum_range = SIZE_MAX;
   assert(mom_round_up_size(maximum_range, maximum_range) == maximum_range);
   assert(mom_round_up_size(maximum_range - 1, 2) == maximum_range - 1);
   assert(mom_round_up_size(maximum_range - 2, 2) == maximum_range - 1);
   for (uint64_t step : {0, 2}) {
-    try {
+    const bool rejected = test::throws<std::string>([&] {
       mom_round_up_size(maximum_range, step);
-      assert(false);
-    } catch (const std::string& error) { assert(error == "SYCL range is too large"); }
+    }, [](const auto& error) { return error == "SYCL range is too large"; });
+    assert(rejected);
   }
 
   const std::vector<uint32_t> whole = generate(10, 0);
@@ -185,27 +151,25 @@ int main() {
   assert(generate(10, 3) == whole && trace == "SWSWSWSW");
   assert(generate<size_t>(10, 3) == whole && trace == "SWSWSWSW");
   generate_high_size_t_node();
-  assert(generate(10, 10) == whole && trace == "SW");
-  assert(generate(10, 64) == whole && trace == "SW");
-  assert(generate(0, 0).empty() && trace.empty());
-  assert(generate(0, 3).empty() && trace.empty());
+  for (unsigned chunk : {10, 64}) assert(generate(10, chunk) == whole && trace == "SW");
+  for (unsigned chunk : {0, 3}) assert(generate(0, chunk).empty() && trace.empty());
 
   // Octopus uses the same node transform but needs size_t output offsets for its largest DAGs.
-  const std::vector<uint32_t> slice = generate_slice(10, 3, 4);
+  std::vector<uint32_t> slice(whole.size(), 0xa5a5a5a5u);
+  DagFixture{}.submit(slice.data(), 3, 4);
   assert(trace == "SW");
-  for (uint32_t node = 0; node < 10; ++node) {
+  for (uint32_t node = 0; node < 10; ++node)
     for (unsigned word = 0; word < fixture::ETHASH_DAG_NODE_WORDS; ++word) {
       const size_t index = static_cast<size_t>(node) * fixture::ETHASH_DAG_NODE_WORDS + word;
       assert(slice[index] == ((node >= 3 && node < 7) ? whole[index] : 0xa5a5a5a5u));
     }
-  }
 
   // A submitted chunk fault propagates and no later chunk is recorded.
   fail_wait = 2;
-  try {
-    generate(10, 3);
-    assert(false);
-  } catch (const std::runtime_error& error) { assert(std::string(error.what()) == "submitted DAG fault"); }
+  const bool failed = test::throws<std::runtime_error>([] { generate(10, 3); }, [](const auto& error) {
+    return std::string_view(error.what()) == "submitted DAG fault";
+  });
+  assert(failed);
   assert(trace == "SWSW");
   fail_wait = 0;
 
@@ -216,31 +180,20 @@ int main() {
 #else
   constexpr uint32_t wddm = 0;
 #endif
-  for (const char* const name : {"MOM_KAWPOW_DAG_CHUNK_NODES", "MOM_ETCHASH_DAG_CHUNK_NODES"}) set(name, nullptr);
-  assert(KawPowPolicy::kawpow_dag_chunk_nodes(discrete) == 0);
-  assert(KawPowPolicy::kawpow_dag_chunk_nodes(integrated) == 1u << 12);
-  assert(KawPowPolicy::kawpow_dag_chunk_nodes(cuda) == wddm);
-  assert(KawPowPolicy::kawpow_dag_chunk_nodes(hip) == wddm);
-  assert(ethash_dag_chunk_nodes(discrete, "MOM_ETCHASH_DAG_CHUNK_NODES", 0) == 0);
-  assert(ethash_dag_chunk_nodes(integrated, "MOM_ETCHASH_DAG_CHUNK_NODES", 0) == 1u << 12);
-  assert(ethash_dag_chunk_nodes(cuda, "MOM_ETCHASH_DAG_CHUNK_NODES", 0) == 0);
-
-  // Explicit overrides win over every device default, including a single full dispatch.
-  set("MOM_KAWPOW_DAG_CHUNK_NODES", "0");
-  set("MOM_ETCHASH_DAG_CHUNK_NODES", "0");
-  assert(KawPowPolicy::kawpow_dag_chunk_nodes(integrated) == 0);
-  assert(ethash_dag_chunk_nodes(integrated, "MOM_ETCHASH_DAG_CHUNK_NODES", 0) == 0);
-  set("MOM_KAWPOW_DAG_CHUNK_NODES", "77");
-  set("MOM_ETCHASH_DAG_CHUNK_NODES", "77");
-  assert(KawPowPolicy::kawpow_dag_chunk_nodes(cuda) == 77);
-  assert(ethash_dag_chunk_nodes(discrete, "MOM_ETCHASH_DAG_CHUNK_NODES", 0) == 77);
-
-  // Malformed or 32-bit-overflowing overrides keep the device default.
-  for (const char* const value : {"4294967296", "12x", ""}) {
-    set("MOM_KAWPOW_DAG_CHUNK_NODES", value);
-    set("MOM_ETCHASH_DAG_CHUNK_NODES", value);
-    assert(KawPowPolicy::kawpow_dag_chunk_nodes(integrated) == 1u << 12);
-    assert(ethash_dag_chunk_nodes(integrated, "MOM_ETCHASH_DAG_CHUNK_NODES", 0) == 1u << 12);
-  }
+  // Explicit values, including zero, override both policies. Invalid or overflowing values preserve defaults.
+  constexpr const char* etchash = "MOM_ETCHASH_DAG_CHUNK_NODES";
+  const auto policy = [&](const char* value, std::optional<uint32_t> expected) {
+    for (const char* name : {"MOM_KAWPOW_DAG_CHUNK_NODES", etchash})
+      require((value ? setenv(name, value, 1) : unsetenv(name)) == 0, "cannot set chunk override");
+    for (const auto& dev : {discrete, integrated, cuda, hip}) {
+      const uint32_t fallback = dev.integrated ? 1u << 12 : 0;
+      assert(KawPowPolicy::kawpow_dag_chunk_nodes(dev) == expected.value_or(dev.cuda || dev.hip ? wddm : fallback));
+      assert(ethash_dag_chunk_nodes(dev, etchash, 0) == expected.value_or(fallback));
+    }
+  };
+  policy(nullptr, {});
+  policy("0", 0);
+  policy("77", 77);
+  for (const char* value : {"4294967296", "12x", ""}) policy(value, {});
   std::puts("PASS Ethash DAG chunk retirement and override policy");
 }

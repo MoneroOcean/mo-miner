@@ -2,13 +2,9 @@
 #include "runtime/nvidia-metadata.h"
 #include <nvml.h>
 #include <dlfcn.h>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
+#include "test-common.h"
 #include <climits>
 #include <new>
-#include <string>
-#include <vector>
 
 static std::string mode;
 static unsigned loads = 0, lookups = 0, inits = 0, releases = 0, references = 3;

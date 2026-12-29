@@ -2,41 +2,23 @@
 // their actual source) against a scripted device check, device filter and canonical hash. The device filter is
 // approximate, so the loop may return a nonce only with the canonical hash of that nonce, and only when that hash
 // meets the target; and a device must pass the check before its first batch.
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
 #include <set>
-#include <stdexcept>
-#include <string>
+#include "fault-harness.h"
 
 static constexpr unsigned HASH_LEN = 32, GPU_MAX_HITS = 15, MAX_FILTER_RETRIES = 8;
 
-static void require(bool condition, const char* message) {
-  if (!condition) throw std::logic_error(message);
-}
-
-namespace sycl {
-struct event {};
-} // namespace sycl
 struct Result {
   uint32_t offset;
 };
-struct Queue {
-  void memset(void* destination, int value, size_t bytes) { std::memset(destination, value, bytes); }
-  sycl::event memcpy(void* destination, const void* source, size_t bytes) {
-    std::memcpy(destination, source, bytes);
-    return {};
-  }
-};
 struct State {
-  Queue queue;
+  sycl::queue queue;
   int device = 0;
   Result storage{};
   Result* result = &storage;
   bool filter_checked = false;
 };
 struct MomSyclHostTransferGuard {
-  MomSyclHostTransferGuard(Queue&, const char*) {}
+  MomSyclHostTransferGuard(sycl::queue&, const char*) {}
 };
 static void sycl_wait_and_throw(sycl::event, int) {}
 
@@ -98,7 +80,7 @@ static Run run(uint64_t first_nonce, unsigned intensity) {
 }
 
 int main() {
-  try {
+  return run_checked_main([&] {
     // A false candidate is dropped and the batch resumes behind it; an unreported valid nonce is simply not found.
     reported = {1005, 1009, 1020};
     valid = {1009, 1020, 1030};
@@ -134,11 +116,8 @@ int main() {
 
     // An offset outside the range is a device fault, not a candidate.
     rogue = true;
-    bool thrown = false;
-    try {
-      run(4000, 64);
-    } catch (const std::string&) { thrown = true; }
-    require(thrown && recomputations == 0, "an out-of-range device offset was accepted");
+    require(test::throws<std::string>([] { run(4000, 64); }) && recomputations == 0,
+            "an out-of-range device offset was accepted");
     rogue = false;
 
     // A State runs the device check once, before its first batch; a vector test's check counts as that one.
@@ -175,9 +154,5 @@ int main() {
     require(failed == 2 && checks == 2 && searches == 0, "mining started without the device check, or after it failed");
     std::printf("PASS actual-source HooHash host recheck\nfailed device check: %s; %u searches\n", failure.c_str(),
                 searches);
-    return 0;
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "%s\n", error.what());
-    return 1;
-  }
+  });
 }

@@ -1,9 +1,6 @@
 "use strict";
 
-const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
-const path = require("node:path");
-const test = require("node:test");
+const { test, assert, path, spawnSync } = require("./common/host-test");
 
 test.describe("Native host correctness", { skip: process.platform !== "linux" }, () => {
   test("production helpers and consensus references", { timeout: 5 * 60 * 1000 }, () => {

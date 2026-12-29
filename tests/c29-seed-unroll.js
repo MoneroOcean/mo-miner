@@ -1,10 +1,6 @@
 "use strict";
 
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const { spawnSync } = require("node:child_process");
-const { test } = require("node:test");
+const { test, assert, fs, path, spawnOk } = require("./common/host-test");
 
 const seedPath = process.env["MOM_C29_SEED_SOURCE"] || path.join(__dirname, "../sycl/c29/seed.inc");
 const seed = fs.readFileSync(seedPath, "utf8");
@@ -13,30 +9,23 @@ const guard = "#if defined(_WIN32) && defined(MOM_SYCL_ADAPTIVECPP) && defined(M
 const pragma = "#pragma clang loop unroll_count(2)";
 
 function seedUnrollDirectives() {
-  const lines = seed.split(/\r?\n/);
-  const loopLines = lines.flatMap((line, index) => line.trim() === loop ? [ index ] : []);
+  const lines = seed.split(/\r?\n/).map(line => line.trim());
+  const loopLines = lines.flatMap((line, index) => line === loop ? [ index ] : []);
   assert.equal(loopLines.length, 1, "Expected exactly one C29 seed hash_index loop");
 
-  const loopIndex = loopLines[0];
-  assert.ok(loopIndex !== undefined);
-  let end = loopIndex - 1;
-  while (end >= 0 && lines[end]?.trim() === "") { --end; }
-  assert.equal(lines[end]?.trim(), "#endif", "The pragma guard must end immediately before the seed loop");
-
-  let pragmaIndex = end - 1;
-  while (pragmaIndex >= 0 && lines[pragmaIndex]?.trim().startsWith("//")) { --pragmaIndex; }
-  assert.equal(lines[pragmaIndex]?.trim(), pragma, "The seed loop must use unroll_count(2)");
-
-  let guardIndex = pragmaIndex - 1;
-  while (guardIndex >= 0 && lines[guardIndex]?.trim().startsWith("//")) { --guardIndex; }
-  assert.equal(lines[guardIndex]?.trim(), guard, "The seed unroll pragma must be Windows AdaptiveCPP HIP-only");
-
-  const meaningful = lines.slice(guardIndex, end + 1).map(line => line.trim())
-    .filter(line => line !== "" && !line.startsWith("//"));
+  const before = lines.slice(0, loopLines[0]);
+  function previous(skip) {
+    while (before.length && skip(before.at(-1))) { before.pop(); }
+    return before.pop();
+  }
+  const comment = line => line.startsWith("//");
+  assert.equal(previous(line => !line), "#endif", "The pragma guard must end immediately before the seed loop");
+  const actualPragma = previous(comment), actualGuard = previous(comment);
+  assert.equal(actualPragma, pragma, "The seed loop must use unroll_count(2)");
+  assert.equal(actualGuard, guard, "The seed unroll pragma must be Windows AdaptiveCPP HIP-only");
+  const meaningful = lines.slice(before.length, loopLines[0]).filter(line => line && !comment(line));
   assert.deepEqual(meaningful, [ guard, pragma, "#endif" ]);
-  const actualGuard = lines[guardIndex], actualPragma = lines[pragmaIndex];
-  assert.ok(actualGuard !== undefined && actualPragma !== undefined);
-  return { guard: actualGuard.trim(), pragma: actualPragma.trim() };
+  return { guard: actualGuard, pragma: actualPragma };
 }
 
 test.describe("C29 seed unroll guard", { concurrency: false }, () => {
@@ -56,10 +45,9 @@ test.describe("C29 seed unroll guard", { concurrency: false }, () => {
       ];
 
       for (const item of cases) {
-        const result = spawnSync("c++", [
+        const result = spawnOk("c++", [
           ...item.defines.map(name => `-D${name}=1`), "-E", "-P", "-x", "c++", "-",
-        ], { input: fixture, encoding: "utf8", timeout: 10000 });
-        assert.equal(result.status, 0, `${item.name} preprocessing failed: ${result.stderr}`);
+        ], { input: fixture, encoding: "utf8", timeout: 10000 }, item.name + " preprocessing failed");
         assert.equal(result.stdout.includes(actualPragma), item.active, `${item.name} pragma result`);
         assert.equal(result.stdout.includes(marker), item.active, `${item.name} guard result`);
       }

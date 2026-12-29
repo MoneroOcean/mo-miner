@@ -1,4 +1,4 @@
-#include <cstdint>
+#include "fixture-random.h"
 #include <cstdio>
 #include <stdexcept>
 
@@ -23,19 +23,12 @@ static uint32_t reduce(const uint32_t* values) {
   return part;
 }
 
-static uint32_t random_word(uint32_t& seed) {
-  seed ^= seed << 13;
-  seed ^= seed >> 17;
-  seed ^= seed << 5;
-  return seed;
-}
-
 int main() {
   uint32_t seed = 0x19570123;
   for (unsigned trial = 0; trial < 10000; ++trial) {
     uint32_t values[8], expected = 0;
     for (auto& word : values) {
-      word = random_word(seed);
+      word = nextWord(seed);
       expected ^= word;
     }
     if (reduce(values) != expected)

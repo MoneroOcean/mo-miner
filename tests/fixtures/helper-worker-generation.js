@@ -2,7 +2,6 @@
 
 const prefix = "MOM_WORKER_MESSAGE ";
 
-/** @param {string} type @param {string} source */
 function send(type, source) {
   process.stdout.write(prefix + JSON.stringify({ type, value: { source }, thread_id: 0 }) + "\n");
 }
@@ -22,13 +21,10 @@ if (process.env["MOM_CLUSTER_WORKER"] === "1") {
     setImmediate(() => process.exit(0));
   });
 } else {
-  process.env["MOM_USE_SUBPROCESS_WORKERS"] = "1";
   const helper = require("../../helper");
   const waitForWorkerCleanup = require("./worker-cleanup");
   global.opt = require("../../opts").create_default_opts();
-  /** @type {Array<{type: string, source: string}>} */
   const messages = [];
-  /** @type {ReturnType<typeof setTimeout> | null} */
   let settleTimer = null;
   let finished = false;
 
@@ -37,8 +33,7 @@ if (process.env["MOM_CLUSTER_WORKER"] === "1") {
     finished = true;
     if (settleTimer) { clearTimeout(settleTimer); }
     const targets = helper.closeWorkers(1000);
-    const workers = targets.filter((target) => target.type === "subprocess").map((target) => target.worker);
-    /** @param {boolean} cleanupPassed */
+    const workers = targets.map((target) => target.worker);
     const report = (cleanupPassed) => {
       const observed = messages.map((message) => `${message.type}:${message.source}`).sort();
       const expected = [ "error:current", "hashrate:current", "test:current" ];
@@ -56,7 +51,6 @@ if (process.env["MOM_CLUSTER_WORKER"] === "1") {
     waitForWorkerCleanup(workers, 1250, report);
   }
 
-  /** @param {WorkerEvent} message */
   function handleMessage(message) {
     const source = message.value["source"];
     if (typeof source !== "string") { return; }

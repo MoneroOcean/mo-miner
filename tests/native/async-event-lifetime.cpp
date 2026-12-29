@@ -1,11 +1,8 @@
-#include <array>
+#include "sycl-profile.h"
 #include <chrono>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <memory>
-#include <string>
-#include <vector>
+#define MOM_TEST_CUSTOM_EVENT
+#define MOM_TEST_CUSTOM_QUEUE
+#include "fault-harness.h"
 
 // Model backend handle reuse, not proof of a GPU stall: destroying the final node owner returns its handle to a LIFO
 // pool, even while that handle is pending. The in-order queue completes all previous submissions only at an existing
@@ -35,14 +32,13 @@ struct Pool {
   }
   void complete() {
     ++waits;
-    for (std::size_t i = 0; i < pending.size(); ++i) pending[i] = false;
+    std::fill(pending.begin(), pending.end(), false);
   }
 };
 static Pool pool;
 static unsigned hazardous_cases = 0;
 static bool emulate_in_order = false;
 namespace sycl {
-struct device {};
 struct event {
   struct Owner {
     unsigned id;
@@ -62,8 +58,8 @@ struct queue {
     return next;
   }
   event submit() {
-    static const char* stages[] = {"stage 1", "stage 3", "stage 4"};
-    return submit(stages[pool.order.size()]);
+    static constexpr std::array<const char*, 3> stages{"stage 1", "stage 3", "stage 4"};
+    return submit(stages.at(pool.order.size()));
   }
 };
 } // namespace sycl
@@ -78,9 +74,9 @@ struct State {
   const uint8_t* target = nullptr;
   PowHits<>* result = nullptr;
   const double* lut = nullptr;
-  bool stage3_runs = false; // the direct CUDA SM 12.0 stage 3 only
+  bool stage3_runs = false;    // the direct CUDA SM 12.0 stage 3 only
   uint64_t stage3_runs_l2 = 0; // CUDA: the L2 bytes of the runs rule
-  unsigned stage3_wave = 0; // the Linux Battlemage stage-3 launch split only
+  unsigned stage3_wave = 0;    // the Linux Battlemage stage-3 launch split only
   bool profile = false;
   unsigned profile_reports = 8; // Do not emit ordinary profiling chatter from the fixture.
 };
@@ -112,12 +108,15 @@ static sycl::event submit_round(sycl::queue& queue, Arguments...) {
 #include "zel-rounds.inc"
 } // namespace zelhash
 
-static bool check(const std::vector<std::string>& expected, unsigned waits, bool hazardous) {
+constexpr bool portable = profile::portable;
+
+static bool check(const std::vector<std::string>& expected, bool per_stage) {
+  const bool hazardous = !CANDIDATE && !per_stage;
+  const auto waits = per_stage ? expected.size() : 1;
   if (pool.order != expected || pool.waits != waits || (pool.early_release != 0) != hazardous ||
       (pool.rerecord != 0) != hazardous)
     return false;
-  for (bool pending : pool.pending)
-    if (pending) return false;
+  if (std::find(pool.pending.begin(), pool.pending.end(), true) != pool.pending.end()) return false;
   hazardous_cases += hazardous;
   return true;
 }
@@ -131,12 +130,7 @@ static bool xelis(bool profile, bool esimd, bool fp64) {
     state.lut = fp64 ? &lut : nullptr;
     search<true>(state, 0, 1, true, esimd);
   }
-#ifdef MOM_SYCL_PORTABLE_OPENCL
-  const bool per_stage = true;
-#else
-  const bool per_stage = profile || esimd;
-#endif
-  return check({"stage 1", "stage 3", "stage 4"}, per_stage ? 3 : 1, !CANDIDATE && !per_stage);
+  return check({"stage 1", "stage 3", "stage 4"}, portable || profile || esimd);
 }
 
 static bool zel(bool wait_stages, bool compact) {
@@ -151,13 +145,12 @@ static bool zel(bool wait_stages, bool compact) {
 #include "zel-call.inc"
     sycl_wait_and_throw(state.queue.submit("recovery"), state.device);
   }
-  return check({"r0", "r1", "r2", "r3", "recovery"}, wait_stages ? 5 : 1, !CANDIDATE && !wait_stages);
+  return check({"r0", "r1", "r2", "r3", "recovery"}, wait_stages);
 }
 
 int main(int argc, char** argv) {
-  if (argc != 3 || std::strlen(argv[1]) != 1 || std::strlen(argv[2]) != 1 || (argv[1][0] != '0' && argv[1][0] != '1') ||
-      (argv[2][0] != '0' && argv[2][0] != '1'))
-    return 2;
+  const auto bit = [](const char* value) { return (value[0] == '0' || value[0] == '1') && !value[1]; };
+  if (argc != 3 || !bit(argv[1]) || !bit(argv[2])) return 2;
   const bool compact = argv[1][0] == '1';
   emulate_in_order = argv[2][0] == '1';
   // Check the model's ordering directly: a queue owner protects the first
@@ -175,12 +168,7 @@ int main(int argc, char** argv) {
     if (!xelis(false, false, fp64) || !xelis(true, false, fp64) || !xelis(false, true, fp64)) return 11;
   }
   if (!zel(false, compact) || !zel(true, compact)) return 12;
-  std::printf("ASYNC_EVENT_LIFETIME candidate=%d portable=%d emulated=%d cases=8 hazardous=%u\n", CANDIDATE,
-#ifdef MOM_SYCL_PORTABLE_OPENCL
-              1,
-#else
-              0,
-#endif
+  std::printf("ASYNC_EVENT_LIFETIME candidate=%d portable=%d emulated=%d cases=8 hazardous=%u\n", CANDIDATE, portable,
               emulate_in_order, hazardous_cases);
   return hazardous_cases ? 17 : 0;
 }

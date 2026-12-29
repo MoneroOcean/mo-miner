@@ -5,10 +5,7 @@
 #undef dlopen
 #undef dlsym
 #include <atomic>
-#include <cassert>
-#include <cstring>
-#include <cstdio>
-#include <cstdlib>
+#include "test-common.h"
 #include <thread>
 
 static int mode = 0;

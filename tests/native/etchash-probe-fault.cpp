@@ -1,13 +1,6 @@
-#include <algorithm>
-#include <cstdio>
-#include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <exception>
-#include <optional>
-#include <stdexcept>
-#include <string>
-#include <vector>
+#define MOM_TEST_CUSTOM_EVENT
+#define MOM_TEST_CUSTOM_QUEUE
+#include "fault-harness.h"
 
 constexpr uint32_t HASH_LEN = 32, ETHASH_MIX_WORDS = 32, GPU_MAX_HITS = 15;
 #include "result.inc"
@@ -19,46 +12,13 @@ struct Counters {
   int inline_probes = 0, reference_probes = 0, inline_searches = 0, reference_searches = 0;
 } counts;
 static int scenario, stage, kind;
-static void* resources[5]{};
+static std::array<void*, 5> resources{};
 static const void* exception_address;
-struct PendingCopy {
-  void* destination;
-  const void* source;
-  size_t bytes;
-};
-static std::vector<PendingCopy> pending_copies;
+static PendingCopyQueue pending_copies;
 
-static void require(bool condition, const char* message) {
-  if (!condition) throw std::logic_error(message);
-}
-
-static void inject() {
-  if (kind == 1) {
-    try {
-      throw std::string("probe fault");
-    } catch (const std::string& error) {
-      if (!exception_address) exception_address = &error;
-      throw;
-    }
-  }
-  if (kind == 2) {
-    try {
-      throw 61;
-    } catch (const int& error) {
-      if (!exception_address) exception_address = &error;
-      throw;
-    }
-  }
-  try {
-    throw std::runtime_error("probe fault");
-  } catch (const std::exception& error) {
-    if (!exception_address) exception_address = &error;
-    throw;
-  }
-}
+static void inject() { throw_fault_kind(kind, "probe fault", &exception_address, nullptr, 61); }
 
 namespace sycl {
-struct device {};
 struct event {
   int probe = 0;
 };
@@ -68,14 +28,13 @@ struct queue {
     for (void* pointer : resources)
       if (!pointer) throw std::runtime_error("null allocation");
     if (scenario == 6 && copy == stage) inject();
-    pending_copies.push_back({destination, source, bytes});
+    pending_copies.enqueue(destination, source, bytes);
     return {};
   }
   void wait() { ++counts.copy_waits; }
   void wait_and_throw() {
     ++counts.copy_waits;
-    for (const PendingCopy& copy : pending_copies) std::memcpy(copy.destination, copy.source, copy.bytes);
-    pending_copies.clear();
+    pending_copies.drain();
     if (scenario == 7) inject();
     if (scenario >= 6) ++counts.drains;
   }
@@ -84,23 +43,18 @@ template <typename T> static T* malloc_device(size_t count, queue&) {
   const int allocation = ++counts.allocations;
   require(allocation <= 5, "probe allocations repeated unexpectedly");
   if (scenario == 5 && allocation == stage) inject();
-  void* pointer = scenario == 4 && allocation == stage ? nullptr : std::calloc(count, sizeof(T));
-  if (!(scenario == 4 && allocation == stage)) require(pointer != nullptr, "host fixture allocation failed");
+  if (scenario == 4 && allocation == stage) return nullptr;
+  void* pointer = std::calloc(count, sizeof(T));
+  require(pointer != nullptr, "host fixture allocation failed");
   resources[allocation - 1] = pointer;
   return static_cast<T*>(pointer);
 }
 template <typename T> static T* malloc_shared(size_t count, queue& queue) { return malloc_device<T>(count, queue); }
 static void free(void* pointer, queue&) {
   require(pending_copies.empty(), "probe resource released before accepted copies completed");
-  bool found = false;
-  for (void*& owned : resources) {
-    if (owned == pointer) {
-      found = true;
-      owned = nullptr;
-      break;
-    }
-  }
-  require(found && pointer, "probe resource released twice or was not owned");
+  const auto owned = std::find(resources.begin(), resources.end(), pointer);
+  require(pointer && owned != resources.end(), "probe resource released twice or was not owned");
+  *owned = nullptr;
   std::free(pointer);
   ++counts.frees;
   if (scenario == 12 && counts.frees == 1) throw std::string("cleanup failure");
@@ -126,8 +80,7 @@ static sycl::event submit_etchash_search_gpu(sycl::queue&, const uint8_t*, uint6
                                              uint32_t intensity, const uint8_t*, EtchashResult* result, bool is_test) {
   if (is_test) {
     require(intensity == 256, "probe nonce count changed");
-    if (Inline) ++counts.inline_probes;
-    else ++counts.reference_probes;
+    ++(Inline ? counts.inline_probes : counts.reference_probes);
     if ((scenario == 8 && Inline) || (scenario == 10 && !Inline)) inject();
     result->count = scenario == 3 && Inline ? 0 : 1;
     std::memset(result->hash[0], scenario == 1 && Inline ? 29 : 17, HASH_LEN);
@@ -135,8 +88,7 @@ static sycl::event submit_etchash_search_gpu(sycl::queue&, const uint8_t*, uint6
     return {Inline ? 1 : 2};
   }
   require(intensity == 17, "production caller intensity changed");
-  if (Inline) ++counts.inline_searches;
-  else ++counts.reference_searches;
+  ++(Inline ? counts.inline_searches : counts.reference_searches);
   result->count = 1;
   result->nonce[0] = 99;
   std::memset(result->hash[0], 17, HASH_LEN);
@@ -155,14 +107,11 @@ public:
 
 static int caller(State& state, uint8_t* output, uint8_t* mix_hash, uint64_t* pnonce) {
   sycl::queue& q = state.queue;
-  uint8_t input[40]{}, target[HASH_LEN]{};
-  uint32_t dag[1]{};
+  const uint8_t d_input[40]{}, d_target[HASH_LEN]{};
+  const uint32_t d_dag[1]{};
   EtchashResult result{};
   state.result = &result;
   EtchashResult* d_result = &result;
-  const uint8_t* d_input = input;
-  const uint8_t* d_target = target;
-  const uint32_t* d_dag = dag;
   const FastModData dag_mod{};
   const uint64_t start_nonce = 0;
   const uint32_t intensity = 17;
@@ -177,33 +126,18 @@ static void run() {
   std::memset(output, 23, sizeof(output));
   std::memset(mix, 23, sizeof(mix));
   uint64_t nonce = 71;
-  bool caught = false, same_exception = false;
   int returned = -1;
-  try {
-    returned = caller(state, output, mix, &nonce);
-  } catch (const std::string& error) {
-    caught = true;
-    same_exception = kind == 1 && &error == exception_address;
-  } catch (const std::exception& error) {
-    caught = true;
-    same_exception = kind == 0 && &error == exception_address;
-  } catch (const int& error) {
-    caught = true;
-    same_exception = kind == 2 && &error == exception_address;
-  }
+  const auto [caught, same_exception] =
+      catch_search_fault(kind, exception_address, [&] { returned = caller(state, output, mix, &nonce); });
   const bool fault = (scenario >= 6 && scenario <= 12) || scenario == 15;
   require(caught == fault, "submitted probe fault was swallowed before the real search caller");
   if (fault) {
     require(same_exception, "probe cleanup changed the original fault type/identity");
-    require(returned == -1 && nonce == 71 && output[0] == 23 && mix[0] == 23 && counts.inline_searches == 0 &&
-                counts.reference_searches == 0 && state.inline_pair_ok == -1,
-            "probe fault selected/cached another kernel or committed a result");
+    TEST_REQUIRE(returned == -1 && nonce == 71 && output[0] == 23 && mix[0] == 23 && counts.inline_searches == 0 &&
+                 counts.reference_searches == 0 && state.inline_pair_ok == -1);
     require(counts.frees == 5, "probe fault did not attempt all resource releases once");
-    if (scenario <= 7)
-      require(counts.inline_probes == 0 && counts.reference_probes == 0,
-              "failed input copy continued into a probe search");
-    const int failed_scenario = scenario;
-    scenario = 0;
+    if (scenario <= 7) TEST_REQUIRE(counts.inline_probes == 0 && counts.reference_probes == 0);
+    const int failed_scenario = std::exchange(scenario, 0);
     counts = {};
     exception_address = nullptr;
     require(caller(state, output, mix, &nonce) == 1 && state.inline_pair_ok == 1 && counts.inline_probes == 1 &&
@@ -212,12 +146,10 @@ static void run() {
     scenario = failed_scenario;
   } else {
     const bool inline_expected = scenario == 0 || scenario == 14;
-    require(returned == 1 && nonce == 99 && output[0] == 17 && mix[0] == 19 &&
-                state.inline_pair_ok == (inline_expected ? 1 : 0),
-            "numeric/absence/forced route changed");
-    require(counts.inline_searches == (inline_expected ? 1 : 0) &&
-                counts.reference_searches == (inline_expected ? 0 : 1),
-            "caller selected wrong search");
+    TEST_REQUIRE(returned == 1 && nonce == 99 && output[0] == 17 && mix[0] == 19 &&
+                 state.inline_pair_ok == (inline_expected ? 1 : 0));
+    TEST_REQUIRE(counts.inline_searches == (inline_expected ? 1 : 0) &&
+                 counts.reference_searches == (inline_expected ? 0 : 1));
     if (scenario == 4 || scenario == 5) {
       require(counts.copies == 0 && counts.inline_probes == 0 && counts.reference_probes == 0,
               "allocation absence submitted probe work");
@@ -227,26 +159,15 @@ static void run() {
               "successful numeric probe did not run/retire both variants");
     }
     const int allocations = counts.allocations;
-    require(caller(state, output, mix, &nonce) == 1 && counts.allocations == allocations,
-            "successful/unavailable probe stopped being cached");
+    TEST_REQUIRE(caller(state, output, mix, &nonce) == 1 && counts.allocations == allocations);
   }
   for (void* pointer : resources) require(!pointer, "probe leaked a resource");
   require(pending_copies.empty(), "probe left an accepted copy pending");
 }
 
 int main(int argc, char** argv) {
-  if (argc != 4) return 2;
-  scenario = std::atoi(argv[1]);
-  stage = std::atoi(argv[2]);
-  kind = std::atoi(argv[3]);
+  if (!read_fault_args(argc, argv, {&scenario, &stage, &kind})) return 2;
   unsetenv("MOM_ETCHASH_SELFTEST_LOG");
   unsetenv("MOM_SYCL_CLEANUP_DEBUG");
-  try {
-    run();
-    std::puts("PASS actual-source Etchash probe fault boundary");
-    return 0;
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "%s\n", error.what());
-    return 1;
-  }
+  return run_checked_test("PASS actual-source Etchash probe fault boundary", run);
 }

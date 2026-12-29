@@ -1,22 +1,15 @@
 // Compile with actual sycl-pipeline.inc arithmetic prefix and feature predicate extracted
 // as nexapow_fields.inc and nexapow_field_gate.inc, and its table-layout and curve-addition
 // sections as nexapow_curve_layout.inc and nexapow_curve.inc; no SYCL runtime is loaded.
-#include <array>
-#include <cassert>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <type_traits>
-#include <vector>
-
-#include "../../sycl/sha256.h"
+#include "fault-harness.h"
 
 #ifdef TEST_NEXAPOW_ACPP_HOST
 #define MOM_SYCL_ADAPTIVECPP_CUDA
 #define __acpp_if_target_sscp(...)
 #endif
-namespace nexa {
-#include "../../sycl/nexapow/device.inc"
+#include "nexapow-host.h"
+
+namespace mom_nexapow {
 #include "../../sycl/nexapow/glv.inc"
 #include "nexapow_fields.inc"
 namespace sycl_pipeline {
@@ -41,7 +34,7 @@ inline AffineTablePoint load_table_point(const AffineTablePoint* table, const ui
 }
 #include "nexapow_curve.inc"
 } // namespace sycl_pipeline
-} // namespace nexa
+} // namespace mom_nexapow
 #ifdef TEST_NEXAPOW_ACPP_HOST
 #undef __acpp_if_target_sscp
 #endif
@@ -75,11 +68,12 @@ namespace gate_fixture {
 }
 #undef __acpp_if_target_sscp
 
-namespace deferred {
-using namespace nexa;
-namespace field = nexa::sycl_pipeline;
+using namespace mom_nexapow;
+namespace field = mom_nexapow::sycl_pipeline;
 
-// kGeneratorWindow8 is the table of this layout: row r, digit d holds d * 2^(8 r) * G.
+namespace deferred {
+
+// np_generator_table() is the table of this layout: row r, digit d holds d * 2^(8 r) * G.
 constexpr field::TableLayout kLayout{8u, 2u, 8u, 32u};
 static_assert(field::table_layout_is_complete(kLayout));
 
@@ -89,6 +83,9 @@ void fail(const char* what, const unsigned index) {
 }
 bool same(const field::Field& a, const field::Field& b) {
   return np_cmp(field::field_to_u256(a), field::field_to_u256(b)) == 0;
+}
+U256 coordinate(const field::Field& numerator, const field::Field& denominator) {
+  return np_field_mul(field::field_to_u256(numerator), np_field_inverse(field::field_to_u256(denominator)));
 }
 U256 negate(const field::Field& value) { return np_field_sub(np_zero(), field::field_to_u256(value)); }
 
@@ -122,11 +119,8 @@ void compare(const U256& scalar, const std::vector<field::AffineTablePoint>& tab
   if (degenerate) return;
   const Point reference = np_affine(np_scalar_mul(scalar));
   for (const field::CurvePoint* point : {&plain, &defer}) {
-    const U256 x = np_field_mul(field::field_to_u256(point->x), np_field_inverse(field::field_to_u256(point->zz)));
-    if (reference.infinity || np_cmp(x, reference.x)) fail("reference x", index);
-    if (x_only) continue;
-    const U256 y = np_field_mul(field::field_to_u256(point->y), np_field_inverse(field::field_to_u256(point->zzz)));
-    if (np_cmp(y, reference.y)) fail("reference y", index);
+    if (reference.infinity || np_cmp(coordinate(point->x, point->zz), reference.x)) fail("reference x", index);
+    if (!x_only && np_cmp(coordinate(point->y, point->zzz), reference.y)) fail("reference y", index);
   }
 }
 
@@ -137,16 +131,16 @@ U256 with_digit(U256 scalar, const unsigned row, const unsigned digit) {
 }
 
 int run(uint32_t& random) {
-  const auto next = [&random] {
-    random ^= random << 13;
-    random ^= random >> 17;
-    random ^= random << 5;
-    return random;
+  const auto sampleDigits = [&] {
+    U256 scalar{};
+    for (unsigned row = 0; row != 32u; ++row) scalar = with_digit(scalar, row, 1u + nextWord(random) % 255u);
+    return scalar;
   };
   std::vector<field::AffineTablePoint> table(32u * 255u);
+  const GeneratorTable& generator = np_generator_table();
   for (unsigned row = 0; row != 32u; ++row)
     for (unsigned digit = 0; digit != 255u; ++digit)
-      table[row * 255u + digit] = {kGeneratorWindow8[row][digit][0], kGeneratorWindow8[row][digit][1]};
+      table[row * 255u + digit] = {generator[row][digit][0], generator[row][digit][1]};
   unsigned index = 0;
   // Zero digits: an all-zero scalar, each single digit (the first two seed the accumulator alone, later ones add to
   // infinity), and zero first, second or last digits.
@@ -156,12 +150,11 @@ int run(uint32_t& random) {
   for (const unsigned row : {0u, 1u, 17u, 30u})
     scalars.push_back(with_digit(with_digit(U256{}, row, 0xa5u), 31u, 0x5au));
   for (unsigned sample = 0; sample != 48u; ++sample) {
-    U256 scalar{};
-    for (unsigned row = 0; row != 32u; ++row) scalar = with_digit(scalar, row, 1u + next() % 255u);
+    U256 scalar = sampleDigits();
     if (sample % 4u == 1u) scalar = with_digit(scalar, sample % 3u == 2u ? 31u : sample % 3u, 0u);
     if (sample % 8u == 3u)
       for (unsigned row = 0; row != 32u; ++row)
-        if (next() % 3u == 0u) scalar = with_digit(scalar, row, 0u);
+        if (nextWord(random) % 3u == 0u) scalar = with_digit(scalar, row, 0u);
     if (np_cmp(scalar, kGroupOrder) >= 0) scalar.w[7] &= 0x7fffffffu;
     scalars.push_back(scalar);
   }
@@ -171,48 +164,37 @@ int run(uint32_t& random) {
   }
   // Degenerate sums: the table entry that row `row` adds equals the accumulated point (a doubling), its negation (a
   // sum at infinity), or shares only its x. The plain and deferred forms must still agree on what they store.
-  for (const unsigned row : {1u, 2u, 9u, 31u}) {
+  for (const unsigned row : {1u, 2u, 9u, 31u})
     for (unsigned kind = 0; kind != 3u; ++kind) {
-      U256 scalar{};
-      for (unsigned r = 0; r != 32u; ++r) scalar = with_digit(scalar, r, 1u + next() % 255u);
+      U256 scalar = sampleDigits();
       scalar.w[7] &= 0x7fffffffu;
       U256 lower{};
       for (unsigned r = 0; r != row; ++r) lower = with_digit(lower, r, np_window_value(scalar, 8u * r, 8u));
       const Point sum = np_affine(np_scalar_mul(lower));
       const unsigned entry = row * 255u + np_window_value(scalar, 8u * row, 8u) - 1u;
       std::vector<field::AffineTablePoint> edge = table;
-      U256 other{};
-      for (auto& word : other.w) word = next();
-      const U256 y = kind == 0u ? sum.y : kind == 1u ? np_field_sub(np_zero(), sum.y) : np_reduce_mod(other, kFieldPrime);
+      const U256 other = sampleValue(random);
+      const U256 y = kind == 0u   ? sum.y
+                     : kind == 1u ? np_field_sub(np_zero(), sum.y)
+                                  : np_reduce_mod(other, kFieldPrime);
       edge[entry] = {sum.x, y};
       compare(scalar, edge, false, index, true);
       compare(scalar, edge, true, index++, true);
     }
-  }
   return failures ? 1 : 0;
 }
 
 // multiply_glv() on the real field: the plain and deferred forms, full and x-only, against the reference multiple.
 int run_glv() {
   uint64_t state = 0x2f6b1d8c93e4a057ULL;
-  const auto next = [&state] {
-    state ^= state << 7;
-    state ^= state >> 9;
-    state ^= state << 8;
-    return static_cast<uint32_t>(state);
-  };
-  const U256 lambda{{0x1b23bd72u, 0xdf02967cu, 0x20816678u, 0x122e22eau, 0x8812645au, 0xa5261c02u, 0xc05c30e0u,
-                     0x5363ad4cu}};
-  std::vector<U256> scalars{np_one(), np_sub_mod(np_zero(), np_one(), kGroupOrder), lambda,
-                            np_sub_mod(np_zero(), lambda, kGroupOrder)};
-  U256 small{};
-  small.w[0] = 0x2ab5u;
-  scalars.push_back(np_mul_mod(lambda, small, kGroupOrder));  // a zero half
+  std::vector<U256> scalars{np_one(), np_sub_mod(np_zero(), np_one(), kGroupOrder), kLambda,
+                            np_sub_mod(np_zero(), kLambda, kGroupOrder)};
+  U256 small{{0x2ab5u}};
+  scalars.push_back(np_mul_mod(kLambda, small, kGroupOrder)); // a zero half
   small.w[3] = 0xffffffffu;
-  scalars.push_back(small);                                   // the other half zero
+  scalars.push_back(small); // the other half zero
   for (unsigned i = 0; i != 120u; ++i) {
-    U256 scalar{};
-    for (uint32_t& word : scalar.w) word = next();
+    U256 scalar = sampleValue(state);
     if (i % 3u == 1u) scalar.w[4] = scalar.w[5] = scalar.w[6] = scalar.w[7] = 0u;
     if (i % 5u == 2u) scalar.w[0] = scalar.w[1] = 0u;
     scalars.push_back(np_reduce_mod(scalar, kGroupOrder));
@@ -226,18 +208,11 @@ int run_glv() {
       const auto* table = hot ? &field::kGlv6TableSentinel : &field::kGlvTableSentinel;
       for (unsigned form = 0; form != 4u; ++form) {
         const bool deferred = form & 1u, x_only = form & 2u;
-        const field::CurvePoint point =
-            deferred ? field::multiply_glv<false, true>(scalar, table, x_only, layout.total_rows)
-                     : field::multiply_glv(scalar, table, x_only, layout.total_rows);
-        bool ok = !point.infinity;
-        if (ok) {
-          const U256 x = np_field_mul(field::field_to_u256(point.x), np_field_inverse(field::field_to_u256(point.zz)));
-          ok = np_cmp(x, reference.x) == 0;
-          if (ok && !x_only) {
-            const U256 y = np_field_mul(field::field_to_u256(point.y), np_field_inverse(field::field_to_u256(point.zzz)));
-            ok = np_cmp(y, reference.y) == 0;
-          }
-        }
+        const field::CurvePoint point = deferred
+                                            ? field::multiply_glv<false, true>(scalar, table, x_only, layout.total_rows)
+                                            : field::multiply_glv(scalar, table, x_only, layout.total_rows);
+        const bool ok = !point.infinity && np_cmp(coordinate(point.x, point.zz), reference.x) == 0 &&
+                        (x_only || np_cmp(coordinate(point.y, point.zzz), reference.y) == 0);
         if (!ok && failures++ < 8)
           std::fprintf(stderr, "glv%u multiplication mismatch: scalar %u form %u\n", layout.total_rows, index, form);
       }
@@ -246,10 +221,8 @@ int run_glv() {
     const auto* table = &field::kGlv6TableSentinel;
     const auto pub = field::affine(field::multiply_curve<kGlv6Rows, false, true>(scalar, table, field::kGlv6Hot12));
     const auto nonce = field::multiply_form(scalar, table, field::kGlv6Hot12, 3u);
-    if (np_cmp(pub.x, reference.x) || np_cmp(pub.y, reference.y) || np_cmp(nonce.x, reference.x)) {
-      std::fprintf(stderr, "glv6-hot12 curve mismatch: scalar %u\n", index);
-      return 1;
-    }
+    if (np_cmp(pub.x, reference.x) || np_cmp(pub.y, reference.y) || np_cmp(nonce.x, reference.x))
+      return test::failure("glv6-hot12 curve mismatch: scalar %u\n", index);
 #endif
   }
   return failures ? 1 : 0;
@@ -257,8 +230,6 @@ int run_glv() {
 } // namespace deferred
 
 int main() {
-  using namespace nexa;
-  namespace field = nexa::sycl_pipeline;
   static_assert(sizeof(field::Field) == 40);
   static_assert(std::is_trivially_copyable_v<field::Field>);
 #ifdef MOM_NEXAPOW_ACPP_PTX_FIELD
@@ -266,26 +237,21 @@ int main() {
 #endif
   namespace jit = sycl::AdaptiveCpp_jit;
   unsigned gate_cases = 0;
-  for (const int backend : {0, 1, 2}) {
+  for (const int backend : {0, 1, 2})
     for (const int vendor : {0, 4098, 4318, 32902}) {
-      for (const int arch : {-1, 0, 50, 60, 61, 62, 70, 79, 80, 120}) {
+      for (const int arch : {-1, 0, 50, 60, 61, 62, 70, 79, 80, 120})
         for (unsigned mask = 0; mask < 8; ++mask) {
           jit::known = {(mask & 1u) != 0, (mask & 2u) != 0, (mask & 4u) != 0};
           jit::value = {backend, vendor, arch};
           assert(gate_fixture::field_uses_8x32() == (mask == 7 && backend == 1 && vendor == 4318 && arch >= 61));
           ++gate_cases;
         }
-      }
     }
-  }
 
   const U256 two = np_add_mod(np_one(), np_one(), kFieldPrime);
-  std::vector<U256> inputs{np_zero(),
-                           np_one(),
-                           np_sub_mod(kFieldPrime, np_one(), kFieldPrime),
-                           np_sub_mod(kFieldPrime, two, kFieldPrime),
-                           np_sub_mod(kGroupOrder, np_one(), kGroupOrder),
-                           np_sub_mod(kGroupOrder, two, kGroupOrder)};
+  std::vector<U256> inputs{np_zero(), np_one()};
+  for (const auto& modulus : {kFieldPrime, kGroupOrder})
+    for (const auto& delta : {np_one(), two}) inputs.push_back(np_sub_mod(modulus, delta, modulus));
   for (const unsigned bit : {25u, 26u, 31u, 32u, 63u, 64u, 127u, 128u, 254u, 255u}) {
     U256 value{};
     value.w[bit / 32] = uint32_t{1} << (bit % 32);
@@ -294,16 +260,7 @@ int main() {
     inputs.push_back(np_add_mod(value, np_one(), kFieldPrime));
   }
   uint32_t random = 0x87654321;
-  for (unsigned i = 0; i < 16; ++i) {
-    U256 value{};
-    for (auto& word : value.w) {
-      random ^= random << 13;
-      random ^= random >> 17;
-      random ^= random << 5;
-      word = random;
-    }
-    inputs.push_back(np_reduce_mod(value, kFieldPrime));
-  }
+  for (unsigned i = 0; i < 16; ++i) inputs.push_back(np_reduce_mod(sampleValue(random), kFieldPrime));
   const auto equal = [](const U256& a, const U256& b) { assert(np_cmp(a, b) == 0); };
   auto prime = field::field_from_u256(kFieldPrime);
   field::field_normalize(prime);
@@ -360,47 +317,35 @@ int main() {
   };
   for (unsigned round = 0; round < 4096; ++round) {
     field::Field reduced[3]{}, loose{};
-    for (auto& value : reduced) {
+    for (auto& value : reduced)
       for (unsigned limb = 0; limb < 9; ++limb) {
-        random ^= random << 13;
-        random ^= random >> 17;
-        random ^= random << 5;
-        const uint32_t pick = random >> 29;
-        value.n[limb] = !round || pick == 0 ? 0x207fffffu : pick == 1 ? 0u : pick == 2 ? 0x1fffffffu : random % 0x20800000u;
+        const uint32_t pick = nextWord(random) >> 29;
+        value.n[limb] = !round || pick == 0 ? 0x207fffffu
+                        : pick == 1         ? 0u
+                        : pick == 2         ? 0x1fffffffu
+                                            : random % 0x20800000u;
       }
-    }
     for (unsigned limb = 0; limb < 9; ++limb) {
-      random ^= random << 13;
-      random ^= random >> 17;
-      random ^= random << 5;
-      loose.n[limb] = reduced[0].n[limb] + (!round || (random & 1u) ? field::kNegate[limb] : random % field::kNegate[limb]);
+      nextWord(random);
+      loose.n[limb] =
+          reduced[0].n[limb] + (!round || (random & 1u) ? field::kNegate[limb] : random % field::kNegate[limb]);
     }
     const U256 a = field::field_to_u256(reduced[0]), b = field::field_to_u256(reduced[1]),
                c = field::field_to_u256(reduced[2]), l = field::field_to_u256(loose);
-    const field::Field results[] = {
-        field::field_mul(reduced[0], reduced[1]),
-        field::field_mul(reduced[0], loose),
-        field::field_mul(loose, reduced[1]),
-        field::field_square(reduced[0]),
-        field::field_mul_sub(reduced[0], loose, reduced[1]),
-        field::field_square_sub2(reduced[0], reduced[1], reduced[2]),
-        field::field_mul_sub_mul(reduced[0], loose, reduced[1], reduced[2]),
-        field::field_difference(loose, reduced[1]),
+    const auto checkResult = [&](const field::Field& result, const U256& expected) {
+      assert(reduced_limbs(result));
+      equal(field::field_to_u256(result), expected);
     };
-    const U256 expected[] = {
-        np_field_mul(a, b),
-        np_field_mul(a, l),
-        np_field_mul(l, b),
-        np_field_square(a),
-        np_field_sub(np_field_mul(a, l), b),
-        np_field_sub(np_field_sub(np_field_sub(np_field_square(a), b), c), c),
-        np_field_sub(np_field_mul(a, l), np_field_mul(b, c)),
-        np_field_sub(l, b),
-    };
-    for (unsigned i = 0; i < 8; ++i) {
-      assert(reduced_limbs(results[i]));
-      equal(field::field_to_u256(results[i]), expected[i]);
-    }
+    checkResult(field::field_mul(reduced[0], reduced[1]), np_field_mul(a, b));
+    checkResult(field::field_mul(reduced[0], loose), np_field_mul(a, l));
+    checkResult(field::field_mul(loose, reduced[1]), np_field_mul(l, b));
+    checkResult(field::field_square(reduced[0]), np_field_square(a));
+    checkResult(field::field_mul_sub(reduced[0], loose, reduced[1]), np_field_sub(np_field_mul(a, l), b));
+    checkResult(field::field_square_sub2(reduced[0], reduced[1], reduced[2]),
+                np_field_sub(np_field_sub(np_field_sub(np_field_square(a), b), c), c));
+    checkResult(field::field_mul_sub_mul(reduced[0], loose, reduced[1], reduced[2]),
+                np_field_sub(np_field_mul(a, l), np_field_mul(b, c)));
+    checkResult(field::field_difference(loose, reduced[1]), np_field_sub(l, b));
     equal(field::field_to_u256(field::field_sub(field::field_sub(loose, reduced[1]), reduced[2])),
           np_field_sub(np_field_sub(l, b), c));
   }

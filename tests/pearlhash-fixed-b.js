@@ -19,10 +19,6 @@ const winnerSlots = 4;
 // noise); with MOM_PEARLHASH_CHK_TARGET lending the benchmark a target it also prints its winners with their jackpots
 // and a digest of each winner's PlainProof, whose B openings come from the kept seed and leaves. Equal lines mean the
 // kept B gives bit for bit what a freshly prepared one gives.
-/** @typedef {{tile: string, jackpot: string}} Winner */
-/** @typedef {{tile: string, bSeed: string, proofBytes: string, digest: string}} Claim */
-/** @typedef {{seed: string, bSeed: string, kept: string, chk: string, found: number, cA: string, cB: string,
- * winners: Winner[], claims: Claim[]}} Attempt */
 const attemptLine = new RegExp("PEARLHASH_CHK dev=\\S+ seed=(\\d+) b_seed=(\\d+) b_kept=([01]) chk=([0-9a-f]{8}) " +
   "found=(\\d+) cA=([0-9a-f]{64}) cB=([0-9a-f]{64})", "u");
 const winnerLine = /PEARLHASH_CHK_WINNER seed=(\d+) (row=\d+ col=\d+) jackpot=([0-9a-f]{64})/u;
@@ -46,7 +42,6 @@ function benchmarkProfile() {
   return { dev, target };
 }
 
-/** @param {string} dev @param {Record<string, string>} extra @returns {Promise<Attempt[]>} */
 function mine(dev, extra) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [ "mom.js", "bench", "pearlhash", "--job.dev", dev ], {
@@ -54,7 +49,6 @@ function mine(dev, extra) {
       env: { ...process.env, MOM_PEARLHASH_CHK: "1", MOM_BENCHMARK_CONTROL_STDIN: "1",
         MOM_PEARLHASH_FIXED_B: "1", MOM_PEARLHASH_CHK_TARGET: "", ...extra },
     });
-    /** @type {Attempt[]} */
     const seen = [];
     let pending = "", output = "", closing = false;
     // Request cooperative shutdown; never use a signal as normal GPU-test teardown.
@@ -64,7 +58,6 @@ function mine(dev, extra) {
       if (child.stdin.writable) { child.stdin.end("close\n"); }
     };
     const timer = setTimeout(close, 20 * 60 * 1000);
-    /** @param {Buffer} chunk */
     const read = (chunk) => {
       const lines = (pending + chunk.toString()).split(/\r?\n/u);
       pending = lines.pop() || "";
@@ -96,7 +89,6 @@ function mine(dev, extra) {
       if (code !== 0 || seen.length <= attempts) {
         reject(new Error(`PearlHash benchmark exited with status ${code} after ${seen.length} of ${attempts + 1} attempts:\n${output}`));
       } else {
-        /** @param {{tile: string}} a @param {{tile: string}} b */
         const byTile = (a, b) => a.tile.localeCompare(b.tile);
         resolve(seen.slice(0, attempts).map(entry =>
           ({ ...entry, winners: entry.winners.sort(byTile), claims: entry.claims.sort(byTile) })));
@@ -105,7 +97,6 @@ function mine(dev, extra) {
   });
 }
 
-/** @param {Attempt[]} kept @param {Attempt[]} fresh @param {bigint} target */
 function assertSameAttempts(kept, fresh, target) {
   assert.ok(fresh.every(attempt => attempt.kept === "0"),
     "MOM_PEARLHASH_FIXED_B=0 still kept B: this route is not governed by the comparison knob");

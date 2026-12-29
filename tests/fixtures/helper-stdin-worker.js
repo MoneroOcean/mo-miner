@@ -15,6 +15,8 @@ helper.create_core = () => ({
     if (type === "bench" && process.env["MOM_TEST_CORE_ERRORS"] === "1") {
       from.emit("error", { message: "lost device", device_failed: "1" });
       from.emit("error", { message: "plain error", device_failed: "yes" });
+      from.emit("error", { message: "Bad input length", job_rejected: "1", job_token: "7" });
+      from.emit("error", { message: "no token", job_rejected: "1" });
     }
     if (type === "close") { setImmediate(() => from.emit("close")); }
   },

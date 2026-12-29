@@ -7,6 +7,8 @@
 #include <cstring>
 #include <cstdlib>
 
+#include "vector-bytes.h"
+
 #include "../../sycl/blake3-device.inc"
 #include "../../sycl/pearlhash/blake3.inc"
 #include "../../sycl/pearlhash/claim.h"
@@ -22,74 +24,59 @@ constexpr Hash repeated(const std::uint8_t value) {
   return result;
 }
 
-constexpr Hash SALTED_B = {
-    0x60, 0xed, 0x9b, 0x73, 0xc5, 0xa9, 0x59, 0x9b, 0x20, 0x0b, 0x6c, 0xd5, 0x63, 0xe7, 0xf0, 0xd5,
-    0xd9, 0xa6, 0x7d, 0x24, 0x02, 0xd8, 0x5f, 0xd4, 0xef, 0x96, 0x6c, 0x58, 0x00, 0x80, 0xd0, 0xe5,
-};
-constexpr Hash SALTED_A = {
-    0x30, 0x17, 0x84, 0x16, 0x80, 0x05, 0xec, 0x83, 0x3a, 0xb0, 0xaa, 0x60, 0x00, 0x6f, 0x7f, 0xe7,
-    0xfa, 0xaa, 0x95, 0x30, 0x7d, 0x8c, 0x1f, 0xc6, 0x81, 0x9b, 0x2f, 0xfd, 0xd7, 0x17, 0xec, 0xcf,
-};
+constexpr auto SALTED_B = reference::from_hex<32>("60ed9b73c5a9599b200b6cd563e7f0d5d9a67d2402d85fd4ef966c580080d0e5");
+constexpr auto SALTED_A = reference::from_hex<32>("301784168005ec833ab0aa60006f7fe7faaa95307d8c1fc6819b2ffdd717eccf");
 
 void check(const bool condition) {
   if (!condition) std::abort();
 }
 
-void expect_hash(const std::uint8_t actual[32], const std::uint8_t expected[32]) {
-  check(std::memcmp(actual, expected, 32) == 0);
-}
+struct Seeds {
+  Hash b, a;
+};
 
-void derive(const std::uint32_t m, const std::uint32_t n, std::uint8_t c_b[32], std::uint8_t c_a[32]) {
-  const Hash key = repeated(0x11);
-  const Hash raw_a = repeated(0xaa), raw_b = repeated(0xbb);
-  mom_pearlhash::pearlhash_commitment_seeds(key.data(), raw_a.data(), raw_b.data(), m, n, c_b, c_a);
+Seeds derive(std::uint32_t m, std::uint32_t n) {
+  Seeds seeds{};
+  const auto key = repeated(0x11), raw_a = repeated(0xaa), raw_b = repeated(0xbb);
+  mom_pearlhash::pearlhash_commitment_seeds(key.data(), raw_a.data(), raw_b.data(), m, n, seeds.b.data(), seeds.a.data());
+  return seeds;
 }
 
 void test_salts() {
-  constexpr char context_a[] = "pearl/cert-v3/noise-seed/A", context_b[] = "pearl/cert-v3/noise-seed/B";
-  std::uint8_t salt_a[32], salt_b[32];
-  pearlhash_b3::b3(reinterpret_cast<const std::uint8_t*>(context_a), sizeof(context_a) - 1, nullptr, salt_a);
-  pearlhash_b3::b3(reinterpret_cast<const std::uint8_t*>(context_b), sizeof(context_b) - 1, nullptr, salt_b);
-  expect_hash(salt_a, mom_pearlhash::PEARLHASH_SEED_SALT_A);
-  expect_hash(salt_b, mom_pearlhash::PEARLHASH_SEED_SALT_B);
+  const auto check_salt = [](const char* context, const std::uint8_t* expected) {
+    Hash salt{};
+    pearlhash_b3::b3(reinterpret_cast<const std::uint8_t*>(context), std::strlen(context), nullptr, salt.data());
+    check(std::memcmp(salt.data(), expected, salt.size()) == 0);
+  };
+  check_salt("pearl/cert-v3/noise-seed/A", mom_pearlhash::PEARLHASH_SEED_SALT_A);
+  check_salt("pearl/cert-v3/noise-seed/B", mom_pearlhash::PEARLHASH_SEED_SALT_B);
 }
 
 void test_v3_vector() {
-  std::uint8_t salted_b[32], salted_a[32];
-  derive(192, 320, salted_b, salted_a);
-  expect_hash(salted_b, SALTED_B.data());
-  expect_hash(salted_a, SALTED_A.data());
-}
-
-void test_dimension_sensitivity() {
-  std::uint8_t base_b[32], base_a[32];
-  std::uint8_t changed_m_b[32], changed_m_a[32];
-  std::uint8_t changed_n_b[32], changed_n_a[32];
-  derive(192, 320, base_b, base_a);
-  derive(193, 320, changed_m_b, changed_m_a);
-  derive(192, 321, changed_n_b, changed_n_a);
-  check(std::memcmp(base_b, changed_m_b, sizeof(base_b)) == 0);
-  check(std::memcmp(base_a, changed_m_a, sizeof(base_a)) != 0);
-  check(std::memcmp(base_b, changed_n_b, sizeof(base_b)) != 0);
-  check(std::memcmp(base_a, changed_n_a, sizeof(base_a)) != 0);
+  const auto base = derive(192, 320), changed_m = derive(193, 320), changed_n = derive(192, 321);
+  check(base.b == SALTED_B);
+  check(base.a == SALTED_A);
+  check(base.b == changed_m.b);
+  check(base.a != changed_m.a);
+  check(base.b != changed_n.b);
+  check(base.a != changed_n.a);
 }
 
 } // namespace
 
 int main() {
   uint32_t factor = 0;
-  check(mom_pearlhash::pearlhash_adjustment_factor(16, 16, 4096, 256, &factor));
-  check(factor == 524288);
-  check(mom_pearlhash::pearlhash_adjustment_factor(16, 16, 8192, 128, &factor));
-  check(factor == 2097152);
-  check(mom_pearlhash::pearlhash_adjustment_factor(16, 16, 2048, 256, &factor));
-  check(factor == 262144);
-  check(mom_pearlhash::pearlhash_adjustment_factor(4, 8, 2048, 128, &factor));
-  check(factor == 65536);
+  const auto expect_factor = [&](uint32_t m, uint32_t n, uint32_t k, uint32_t rank, uint32_t expected) {
+    check(mom_pearlhash::pearlhash_adjustment_factor(m, n, k, rank, &factor));
+    check(factor == expected);
+  };
+  expect_factor(16, 16, 4096, 256, 524288);
+  expect_factor(16, 16, 8192, 128, 2097152);
+  expect_factor(16, 16, 2048, 256, 262144);
+  expect_factor(4, 8, 2048, 128, 65536);
   check(!mom_pearlhash::pearlhash_adjustment_factor(0, 16, 4096, 256, &factor));
   check(!mom_pearlhash::pearlhash_adjustment_factor(UINT32_MAX, UINT32_MAX, 4096, 256, &factor));
   test_salts();
   test_v3_vector();
-  test_dimension_sensitivity();
   return 0;
 }

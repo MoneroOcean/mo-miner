@@ -1,17 +1,15 @@
 // CPU-only contract test for the exact driver boundary shipped in the reviewed ACPP patch.
 // Types below model only the four stable CUDA ABIs; real SDK/runtime compilation is a separate
 // opt-in proof. No GPU, driver, CUDA SDK, shared library or external endpoint is used here.
+#include "cuda-fixture.h"
 #include <cassert>
 #include <cstring>
 #include <string>
 #include <iostream>
 
-using CUmodule = void*;
-using CUfunction = void*;
 using CUstream = void*;
 using CUjit_option = int;
-using CUresult = int;
-constexpr int CUDA_SUCCESS = 0, CUDA_ERROR_NOT_INITIALIZED = 3;
+constexpr int CUDA_ERROR_NOT_INITIALIZED = 3;
 using cudaError_t = int;
 constexpr int cudaSuccess = 0, cudaEnableLegacyStream = 1;
 enum cudaDriverEntryPointQueryResult { cudaDriverEntryPointSuccess, cudaDriverEntryPointSymbolNotFound };

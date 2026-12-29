@@ -1,10 +1,6 @@
 // Independent CPU arithmetic oracle; opaque WMMA fragments need no guessed lane/cell mapping.
-#include <array>
-#include <cassert>
+#include "test-common.h"
 #include <cmath>
-#include <cstdint>
-#include <limits>
-#include <vector>
 
 static uint32_t rotl13(uint32_t value) { return (value << 13) | (value >> 19); }
 
@@ -20,7 +16,7 @@ static void check_alignment() {
 }
 
 static void check_cache_remap(uint32_t rows, uint32_t cols, uint32_t cache_block) {
-  const bool blocked = cache_block > 1 && uint64_t(cache_block) * cache_block <= std::numeric_limits<uint32_t>::max() &&
+  const bool blocked = cache_block > 1 && uint64_t(cache_block) * cache_block <= UINT32_MAX &&
                        rows % cache_block == 0 && cols % cache_block == 0;
   const uint64_t count = uint64_t(rows) * cols;
   const bool exhaustive = count <= (1U << 22);
@@ -58,7 +54,7 @@ static void check_matrix(int k, int rank, bool extreme, int permutation = 1) {
   for (int boundary = 0; boundary < k / rank; ++boundary) {
     uint32_t folded = 0, reference_folded = 0;
     std::array<bool, 256> seen{};
-    for (int row = 0; row < 16; ++row) {
+    for (int row = 0; row < 16; ++row)
       for (int col = 0; col < 16; ++col) {
         int32_t exact = 0;
         for (int depth = boundary * rank; depth < (boundary + 1) * rank; ++depth) {
@@ -69,21 +65,17 @@ static void check_matrix(int k, int rank, bool extreme, int permutation = 1) {
         reference[row * 16 + col] += static_cast<uint32_t>(exact);
         reference_folded ^= reference[row * 16 + col];
       }
-    }
-    for (int lane = 0; lane < 32; ++lane) {
+    for (int lane = 0; lane < 32; ++lane)
       for (int cell = 0; cell < 8; ++cell) {
         // Test multiple stable bijections, not an undocumented WMMA fragment layout.
-        const int slot = lane * 8 + cell;
-        const int index = (slot * permutation + 19) & 255;
-        const int row = index / 16, col = index % 16;
+        const int slot = lane * 8 + cell, index = (slot * permutation + 19) & 255, row = index / 16, col = index % 16;
         assert(!seen[index]);
         seen[index] = true;
         float partial = 0;
         int32_t exact = 0;
         for (int depth = boundary * rank; depth < (boundary + 1) * rank; ++depth) {
           const int a = extreme ? -128 : ((row * 67 + depth * 29 + (depth >> 3)) & 255) - 128;
-          const int b = extreme ? -128 : ((col * 43 + depth * 19 + 11) & 255) - 128;
-          const int product = a * b;
+          const int b = extreme ? -128 : ((col * 43 + depth * 19 + 11) & 255) - 128, product = a * b;
           assert(static_cast<float>(product) == product);
           partial += static_cast<float>(product);
           exact += product;
@@ -93,7 +85,6 @@ static void check_matrix(int k, int rank, bool extreme, int permutation = 1) {
         assert(cumulative[slot] == reference[index]);
         folded ^= cumulative[slot];
       }
-    }
     for (bool present : seen) assert(present);
     const int slot = boundary % 16;
     transcript[slot] = rotl13(transcript[slot]) ^ folded;
@@ -108,22 +99,19 @@ int main() {
   for (uint32_t block : {0U, 1U, 64U, 128U}) check_cache_remap(128, 512, block);
   check_cache_remap(1024, 4096, 64);  // Pilot tile grid, exhaustive within a fixed 4-Mtile bound.
   check_cache_remap(8192, 32768, 64); // Full profile tile grid, sampled/inverse-checked.
-  for (int rank : {128, 256, 512, 1024}) {
+  for (int rank : {128, 256, 512, 1024})
     for (int permutation : {1, 73, 255}) check_matrix(16 * rank, rank, false, permutation);
-  }
   // Two packed int8 words per lane stage all 256 canonical half operands exactly once.
   std::array<bool, 256> staged{};
-  for (int lane = 0; lane < 32; ++lane) {
+  for (int lane = 0; lane < 32; ++lane)
     for (int part = 0; part < 2; ++part) {
-      const int word = lane + 32 * part;
-      const int row_or_col = word / 4, depth4 = word % 4;
+      const int word = lane + 32 * part, row_or_col = word / 4, depth4 = word % 4;
       for (int byte = 0; byte < 4; ++byte) {
         const int index = row_or_col * 16 + depth4 * 4 + byte;
         assert(!staged[index]);
         staged[index] = true;
       }
     }
-  }
   for (bool present : staged) assert(present);
   check_matrix(16384, 1024, true); // Exactly 2^24 remains representable at each rank boundary.
   check_matrix(2112, 128, false);  // Legal K%rank tail is excluded, as in the verifier.

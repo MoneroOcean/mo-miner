@@ -1,16 +1,11 @@
 // Exercise the actual admission and selection code without loading a GPU runtime.
-#include <cassert>
+#include "sycl-profile.h"
 #include <cmath>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <initializer_list>
-#include <limits>
-#include <optional>
-#include <string>
+#define MOM_TEST_CUSTOM_DEVICE
+#define MOM_TEST_CUSTOM_QUEUE
+#include "fault-harness.h"
 
-#include "autolykos2-pipeline-selector.inc"
+#include "../../sycl/autolykos2/pipeline-policy.h"
 #include "mom_env_flag.inc"
 
 #include "../../sycl/amd-features.h"
@@ -63,14 +58,13 @@ static bool nontemporal_rows(const sycl::device& dev) {
 // unreadable architecture keep the split search, and every other worker leaves HIP devices split.
 static void check_hip_fused_search() {
   constexpr bool hip = MOM_TEST_ACPP_HIP;
-  for (const char* const architecture : {"gfx1100", "gfx1101", "gfx1102", "gfx1151", "gfx1200", "gfx1201:xnack-"})
-    assert(fused_search_device({0, false, architecture}) == hip);
-  for (const char* const architecture : {"gfx1030", "gfx1010", "gfx906", "gfx1300", ""})
-    assert(!fused_search_device({0, false, architecture}));
-  // Non-temporal rows on every fused HIP device, never on split or non-HIP devices; the override turns them off.
-  for (const char* const architecture : {"gfx1100", "gfx1101", "gfx1151", "gfx1200", "gfx1201:xnack-"})
-    assert(nontemporal_rows({0, false, architecture}) == hip);
-  for (const char* const architecture : {"gfx1030", "gfx906", ""}) assert(!nontemporal_rows({0, false, architecture}));
+  const auto check = [](const char* arch, bool expected) {
+    const sycl::device dev{0, false, arch};
+    assert(fused_search_device(dev) == expected);
+    assert(nontemporal_rows(dev) == expected);
+  };
+  for (auto arch : {"gfx1100", "gfx1101", "gfx1102", "gfx1151", "gfx1200", "gfx1201:xnack-"}) check(arch, hip);
+  for (auto arch : {"gfx1030", "gfx1010", "gfx906", "gfx1300", ""}) check(arch, false);
   assert(!nontemporal_rows({80}));
   assert(!nontemporal_rows({0, true}));
   assert(setenv("MOM_AUTOLYKOS2_NONTEMPORAL", "1", 1) == 0);
@@ -88,31 +82,13 @@ static void check_fused_search() {
   constexpr char env[] = "MOM_AUTOLYKOS2_FUSED";
   assert(unsetenv(env) == 0);
   check_hip_fused_search();
-  assert(!fused_search_device({0}));
-  assert(!fused_search_device({60}));
-  assert(!fused_search_device({72}));
-#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  assert(fused_search_device({80}));
-  assert(!fused_search_device({0, true}));
-#if defined(__linux__)
-  assert(fused_search_device({61}));
-  assert(fused_search_device({75}));
-#else
-  assert(!fused_search_device({61}));
-  assert(!fused_search_device({75}));
-#endif
-#else
-  assert(!fused_search_device({80}));
-  assert(fused_search_device({0, true}));
-#endif
-#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  assert(fused_search_device({70}));
-#else
-  assert(!fused_search_device({70}));
-#endif
+  for (int sm : {0, 60, 72}) assert(!fused_search_device({sm}));
+  assert(fused_search_device({80}) == profile::hasCuda);
+  assert(fused_search_device({0, true}) == !profile::hasCuda);
+  for (int sm : {61, 75}) assert(fused_search_device({sm}) == (profile::linuxHost && profile::hasCuda));
+  assert(fused_search_device({70}) == profile::linuxCuda);
   assert(setenv(env, "off", 1) == 0);
-  assert(!fused_search_device({70}));
-  assert(!fused_search_device({80}));
+  for (int sm : {70, 80}) assert(!fused_search_device({sm}));
   assert(!fused_search_device({0, true}));
   assert(setenv(env, "1", 1) == 0);
   assert(!fused_search_device({72}));
@@ -122,12 +98,9 @@ static void check_fused_search() {
 int main() {
   check_fused_search();
   using Selector = AutolykosPipelineSelection;
-  assert(Selector::eligible(true, true, false, false, false));
-  assert(!Selector::eligible(false, true, false, false, false));
-  assert(!Selector::eligible(true, false, false, false, false));
-  assert(!Selector::eligible(true, true, true, false, false));
-  assert(!Selector::eligible(true, true, false, true, false));
-  assert(!Selector::eligible(true, true, false, false, true));
+  // Start with the eligible tuple, then invert exactly one precondition at a time.
+  for (int flip = -1; flip < 5; ++flip)
+    assert(Selector::eligible(flip != 0, flip != 1, flip == 2, flip == 3, flip == 4) == (flip == -1));
   const auto select = [](Selector& state) { return state.select(70464240, 65536, 64, true, true); };
   const bool order[] = {true, false, true, false, false, true};
   for (const double mono : {100.0, 97.0, 95.3, 100.0 / 1.05, 90.0}) {
@@ -144,27 +117,26 @@ int main() {
     assert(state.select(70464240, 65536, 64, false, true));
     assert(!state.select(70464240, 65536, 64, false, false));
     assert(state.phase == 6); // Explicit/backend bypass leaves the learned state unchanged.
-    assert(state.select(70464241, 65536, 64, true, true));
-    assert(state.phase == 0);
+    const auto reset = [&](unsigned n, unsigned intensity, unsigned group) {
+      assert(state.select(n, intensity, group, true, true));
+      assert(state.phase == 0);
+    };
+    reset(70464241, 65536, 64);
     state.observe(1);
-    assert(state.select(70464241, 65537, 64, true, true));
-    assert(state.phase == 0);
+    reset(70464241, 65537, 64);
     state.observe(1);
-    assert(state.select(70464241, 65537, 128, true, true));
-    assert(state.phase == 0);
+    reset(70464241, 65537, 128);
   }
   Selector state;
-  for (const double invalid :
-       {0.0, -1.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+  const double invalid_times[] = {0, -1, std::numeric_limits<double>::infinity(),
+                                  std::numeric_limits<double>::quiet_NaN()};
+  for (double invalid : invalid_times) {
     assert(select(state));
     state.observe(invalid);
     assert(state.phase == 0);
   }
-  state.observe(1);
-  state.observe(1);
-  state.observe(100);
-  for (const double invalid :
-       {0.0, -1.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+  for (double time : {1, 1, 100}) state.observe(time);
+  for (double invalid : invalid_times) {
     state.observe(invalid);
     assert(state.phase == 3 && state.split_us == 100 && state.mono_us == 0);
   }
@@ -178,5 +150,4 @@ int main() {
     assert(state.phase == 6 && select(state));
     assert(state.split_us == 80 && state.mono_us == 100);
   }
-  return 0;
 }

@@ -1,18 +1,5 @@
-#include <array>
 #include <bit>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <limits>
-
-// Only the integer SYCL intrinsics/types used by crypto.inc need a CPU counterpart here.
-namespace sycl {
-using uint4 = std::array<uint32_t, 4>;
-inline uint64_t rotate(const uint64_t value, const uint64_t amount) {
-  return std::rotl(value, static_cast<int>(amount & 63U));
-}
-inline uint64_t bitselect(const uint64_t a, const uint64_t b, const uint64_t c) { return (a & ~c) | (b & c); }
-} // namespace sycl
+#include "fault-harness.h"
 
 #include "../../sycl/cn-gpu/launch.h"
 template <typename T> inline T mom_rotate(const T value, const T amount) {

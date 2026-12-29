@@ -1,7 +1,5 @@
 // Differential test of the extracted production limb helpers, without a SYCL SDK/GPU.
-#include <array>
-#include <cassert>
-#include <cstdint>
+#include "test-common.h"
 #include <random>
 
 // Only the non-portable mom_mul_hi_u64 branch reaches this stand-in for the SYCL builtin.

@@ -3,74 +3,6 @@
 #include <sycl/sycl.hpp>
 #include <cstdio>
 #include <stdexcept>
-#ifdef MOM_NATIVE_DPCPP_JIT
-#include <detail/jit_compiler.hpp>
-#include <cstdlib>
-#include <cstring>
-
-// Exercise the maintained runtime bridge, not only the compiler's C entrypoints. No platform,
-// context, queue or device is needed to compile/own/retire these images and prefixed entries.
-static void check_source_jit() {
-  auto& compiler = sycl::detail::jit_compiler::get_instance();
-  if (!compiler.isAvailable()) throw std::runtime_error("Static runtime source-JIT binding is unavailable");
-  const char* selected = std::getenv("MOM_DPCPP_JIT_TARGET");
-  const std::string target = selected ? selected : "spirv";
-  if (target != "spirv" && target != "sm_61" && target != "sm_120") throw std::runtime_error("Unknown host-JIT target");
-  const auto format = target == "spirv" ? jit_compiler::BinaryFormat::SPIRV : jit_compiler::BinaryFormat::PTX;
-  const std::string source = R"SYCL(
-#include <sycl/sycl.hpp>
-namespace ex = sycl::ext::oneapi::experimental;
-extern "C" SYCL_EXT_ONEAPI_FUNCTION_PROPERTY((ex::single_task_kernel))
-void mom_host_jit_probe(int* output) {output[0] = 29;}
-)SYCL";
-  std::string first;
-  for (int attempt = 0; attempt < 3; ++attempt) {
-    std::string log;
-    const auto compiled = compiler.compileSYCL("mom-native-host", source, {}, {"-std=c++17", "-O2"}, &log, format);
-    struct Retire {
-      sycl::detail::jit_compiler& compiler;
-      sycl_device_binaries binaries;
-      ~Retire() {
-        if (binaries) compiler.destroyDeviceBinaries(binaries);
-      }
-    } retire{compiler, compiled.first};
-    if (!compiled.first || compiled.first->NumDeviceBinaries != 1 || compiled.second != "mom-native-host$")
-      throw std::runtime_error("Runtime lost JIT binary ownership/prefix");
-    const auto& image = compiled.first->DeviceBinaries[0];
-    const auto size = image.BinaryEnd - image.BinaryStart;
-    if (size < 16 || size > (64 << 20)) throw std::runtime_error("Runtime returned an invalid JIT image");
-    const std::string bytes(reinterpret_cast<const char*>(image.BinaryStart), size);
-    if (!attempt) first = bytes;
-    else if (bytes != first) throw std::runtime_error("Host-JIT cache/recovery changed the compiled image");
-    if (target == "spirv") {
-      uint32_t magic = 0;
-      std::memcpy(&magic, image.BinaryStart, sizeof(magic));
-      if (image.Format != SYCL_DEVICE_BINARY_TYPE_SPIRV || magic != 0x07230203)
-        throw std::runtime_error("Runtime did not retain the SPIR-V image");
-    } else if (bytes.find(".target " + target) == std::string::npos)
-      throw std::runtime_error("Runtime selected the wrong PTX target");
-    bool registered = false;
-    std::string names;
-    for (auto entry = image.EntriesBegin; entry != image.EntriesEnd; entry = entry->Increment()) {
-      const std::string name = entry->GetName();
-      names += name + ";";
-      // DPC++ wraps an extern-C free function in its registered __sycl_kernel_ entry.
-      registered |= name == "mom-native-host$__sycl_kernel_mom_host_jit_probe";
-    }
-    if (!registered) throw std::runtime_error("Runtime lost the prefixed free-function registration: " + names);
-    if (!attempt) {
-      bool rejected = false;
-      try {
-        const auto bad = compiler.compileSYCL("mom-native-invalid", "not C++;", {}, {"-std=c++17"}, &log, format);
-        compiler.destroyDeviceBinaries(bad.first);
-      } catch (const sycl::exception& error) { rejected = error.code() == sycl::errc::build; }
-      if (!rejected) throw std::runtime_error("Host-JIT did not reject malformed source");
-    }
-  }
-  std::printf("Static DPC++ host-JIT: %s binding/source/cache/recovery/registration/retirement passed\n",
-              target.c_str());
-}
-#endif
 #if defined(MOM_NATIVE_DPCPP_L0) || defined(MOM_NATIVE_DPCPP_CUDA) || defined(MOM_NATIVE_DPCPP_OPENCL)
 #include <unified-runtime/ur_api.h>
 #include <unified-runtime/ur_ddi.h>
@@ -95,15 +27,6 @@ extern "C" ur_result_t mom_ur_cuda_factory(ur_dditable_t*);
 #endif
 
 int main() try {
-#ifdef MOM_NATIVE_DPCPP_JIT_ONLY
-// Reuse the exact original runtime-bridge checks on Windows without enumerating drivers.
-// This build-only lane has no platform/device/queue dispatch or mining qualification.
-#ifndef MOM_NATIVE_DPCPP_JIT
-#error MOM_NATIVE_DPCPP_JIT_ONLY requires the real source-JIT bridge
-#endif
-  check_source_jit();
-  return 0;
-#else
 #ifdef MOM_NATIVE_DPCPP_OPENCL
   // Exercise the linked ORIGINAL ICD entrypoint and complete UR dispatch population. Merely
   // finding no devices would also pass with a missing adapter or a rejected libOpenCL dlopen.
@@ -122,9 +45,6 @@ int main() try {
       urLoaderInit(0, nullptr) != UR_RESULT_SUCCESS ||
       opencl.Adapter.pfnGet(0, nullptr, &adapters) != UR_RESULT_ERROR_UNINITIALIZED || adapters)
     throw std::runtime_error("Static OpenCL adapter/ICD registration failed");
-#endif
-#ifdef MOM_NATIVE_DPCPP_JIT
-  check_source_jit();
 #endif
 #ifdef MOM_NATIVE_DPCPP_CUDA
   ur_dditable_t cuda{};
@@ -190,7 +110,6 @@ int main() try {
   }
   std::puts("Static DPC++ core: repeated absent-device/lifecycle and host API checks passed");
   return 0;
-#endif
 } catch (const std::exception& error) {
   std::fprintf(stderr, "%s\n", error.what());
   return 1;

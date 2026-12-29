@@ -1,10 +1,6 @@
 // OS/CRT copies are intentionally disjoint, as in a statically linked Windows executable.
-#include <cstdint>
-#include <cstring>
+#include "test-common.h"
 #include <map>
-#include <string>
-#include <vector>
-#include <cstdio>
 static std::map<std::string, std::string> osEnvironment, crtEnvironment;
 static std::vector<std::string> calls;
 static bool invalidEncoding = false, crtFailure = false, osFailure = false;

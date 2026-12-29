@@ -4,147 +4,117 @@
 // either the existing shuffle/pair producer or the direct one-word-per-lane producer: both must realize the same
 // canonical 16-word record layout.
 
-#include <algorithm>
-#include <array>
-#include <cstdint>
-#include <cstdio>
+#include "test-check.h"
 #include <exception>
-#include <stdexcept>
-#include <string>
 
 #define CUTE_UNROLL
 
 namespace {
+using test::require;
 
-constexpr std::uint32_t kLaneCount = 32, kWordsPerLane = 8, kWordsPerRecord = 16, kRecordsPerWarp = 16;
-constexpr std::uint64_t kBEndpoint = UINT64_C(0xffffffff);
+constexpr uint32_t kLaneCount = 32, kWordsPerLane = 8, kWordsPerRecord = 16, kRecordsPerWarp = 16;
+constexpr uint64_t kBEndpoint = UINT64_C(0xffffffff);
 
-std::array<std::array<std::uint32_t, kWordsPerLane>, kLaneCount> g_inputs{};
-std::uint32_t g_lane = 0;
+std::array<std::array<uint32_t, kWordsPerLane>, kLaneCount> g_inputs{};
+uint32_t g_lane = 0;
 
-[[maybe_unused]] std::uint32_t mock_shfl(std::uint32_t mask, std::uint32_t value, int delta, int word) {
-  if (mask != 0xffffffffu || delta != 4 || word < 0 || word >= int(kWordsPerLane) || g_lane >= kLaneCount ||
-      (g_lane ^ std::uint32_t(delta)) >= kLaneCount)
-    throw std::runtime_error("actual CUDA shuffle contract failed");
+[[maybe_unused]] uint32_t mock_shfl(uint32_t mask, uint32_t value, int delta, int word) {
+  require(mask == 0xffffffffu && delta == 4 && word >= 0 && word < int(kWordsPerLane) && g_lane < kLaneCount &&
+              (g_lane ^ uint32_t(delta)) < kLaneCount,
+          "actual CUDA shuffle contract failed");
   (void)value;
-  return g_inputs[g_lane ^ std::uint32_t(delta)][static_cast<std::size_t>(word)];
+  return g_inputs[g_lane ^ uint32_t(delta)][size_t(word)];
 }
 
 #define __shfl_xor_sync(mask, value, delta) mock_shfl(mask, value, delta, word)
 
 struct OutputSink {
-  static constexpr std::uint32_t kGuard = 0xcdcdcdcd;
-  static constexpr std::size_t kPrefix = 5, kOutput = kWordsPerRecord * kRecordsPerWarp, kSuffix = 7;
+  static constexpr uint32_t kGuard = 0xcdcdcdcd;
+  static constexpr size_t kPrefix = 5, kOutput = kWordsPerRecord * kRecordsPerWarp, kSuffix = 7;
 
-  std::uint64_t base;
-  std::array<std::uint32_t, kPrefix + kOutput + kSuffix> storage{};
+  uint64_t base;
+  std::array<uint32_t, kPrefix + kOutput + kSuffix> storage{};
   std::array<bool, kOutput> written{};
 
-  explicit OutputSink(std::uint64_t absolute_base) : base(absolute_base) { storage.fill(kGuard); }
+  explicit OutputSink(uint64_t absolute_base) : base(absolute_base) { storage.fill(kGuard); }
 
-  std::uint32_t& operator[](std::uint64_t absolute) {
-    if (absolute < base || absolute - base >= kOutput)
-      throw std::runtime_error("actual CUDA store escaped bounded output");
-    const std::size_t slot = static_cast<std::size_t>(absolute - base);
-    if (written[slot]) throw std::runtime_error("actual CUDA store duplicated an output word");
+  uint32_t& operator[](uint64_t absolute) {
+    require(absolute >= base && absolute - base < kOutput, "actual CUDA store escaped bounded output");
+    const size_t slot = size_t(absolute - base);
+    require(!written[slot], "actual CUDA store duplicated an output word");
     written[slot] = true;
     return storage[kPrefix + slot];
   }
 
-  bool complete() const {
-    return std::all_of(written.begin(), written.end(), [](bool value) { return value; });
-  }
-
-  bool canaries_intact() const {
-    for (std::size_t i = 0; i < kPrefix; ++i)
-      if (storage[i] != kGuard) return false;
-    for (std::size_t i = kPrefix + kOutput; i < storage.size(); ++i)
-      if (storage[i] != kGuard) return false;
-    return true;
-  }
-
-  std::uint32_t value(std::size_t index) const {
-    if (index >= kOutput || !written[index]) throw std::runtime_error("actual CUDA store left an output word missing");
-    return storage[kPrefix + index];
+  void verify() const {
+    const auto guard = [](auto word) { return word == kGuard; };
+    require(std::all_of(storage.begin(), storage.begin() + kPrefix, guard) &&
+                std::all_of(storage.end() - kSuffix, storage.end(), guard),
+            "actual CUDA store completeness/canary failure");
+    // A record interleaves the eight words of a pair of lanes separated by four.
+    for (size_t index = 0; index < kOutput; ++index) {
+      require(written[index], "actual CUDA store left an output word missing");
+      const auto slot = index / kWordsPerRecord;
+      const auto lane = (slot / 4) * 8 + slot % 4 + (index % 2) * 4;
+      require(storage[kPrefix + index] == g_inputs[lane][index % kWordsPerRecord / 2],
+              "actual CUDA store differs from canonical dense map");
+    }
   }
 };
 
-static void run_actual_store(std::uint32_t block_m, std::uint32_t block_n, std::uint32_t warp_m, std::uint32_t warp_n,
-                             std::uint32_t n, std::uint32_t lane, OutputSink& transcript_out) {
-  std::uint32_t transcript[kWordsPerLane];
+static void run_actual_store(uint32_t block_m, uint32_t block_n, uint32_t warp_m, uint32_t warp_n, uint32_t n,
+                             uint32_t lane, OutputSink& transcript_out) {
+  uint32_t transcript[kWordsPerLane];
   std::copy(g_inputs[lane].begin(), g_inputs[lane].end(), transcript);
   g_lane = lane;
 #include "store.inc"
 }
 
-static std::uint64_t dense_base(std::uint32_t block_m, std::uint32_t block_n, std::uint32_t warp_m,
-                                std::uint32_t warp_n, std::uint32_t n) {
-  const std::uint64_t index = ((std::uint64_t(block_m) * 2u + std::uint64_t(warp_m)) * std::uint64_t(n / 64u) +
-                               std::uint64_t(block_n) * 4u + std::uint64_t(warp_n)) *
-                              16u;
+static uint64_t dense_base(uint32_t block_m, uint32_t block_n, uint32_t warp_m, uint32_t warp_n, uint32_t n) {
+  const uint64_t index =
+      ((uint64_t(block_m) * 2u + uint64_t(warp_m)) * uint64_t(n / 64u) + uint64_t(block_n) * 4u + uint64_t(warp_n)) *
+      16u;
   return index * kWordsPerRecord;
 }
 
-static std::array<std::uint32_t, OutputSink::kOutput> expected_output() {
-  std::array<std::uint32_t, OutputSink::kOutput> expected{};
-  for (std::uint32_t lane = 0; lane < kLaneCount; ++lane) {
-    if ((lane & 4u) != 0) continue;
-    const std::uint32_t slot = (lane >> 3) * 4u + (lane & 3u);
-    for (std::uint32_t word = 0; word < kWordsPerLane; ++word) {
-      expected[slot * kWordsPerRecord + word * 2u] = g_inputs[lane][word];
-      expected[slot * kWordsPerRecord + word * 2u + 1u] = g_inputs[lane ^ 4u][word];
-    }
-  }
-  return expected;
+static void fill_inputs(uint64_t salt) {
+  for (uint32_t lane = 0; lane < kLaneCount; ++lane)
+    for (uint32_t word = 0; word < kWordsPerLane; ++word)
+      g_inputs[lane][word] =
+          uint32_t(UINT32_C(0x9e3779b9) ^ uint32_t(salt) ^ lane * UINT32_C(0x01010101) ^ word * UINT32_C(0x1020304));
 }
 
-static void fill_inputs(std::uint64_t salt) {
-  for (std::uint32_t lane = 0; lane < kLaneCount; ++lane)
-    for (std::uint32_t word = 0; word < kWordsPerLane; ++word)
-      g_inputs[lane][word] = static_cast<std::uint32_t>(UINT32_C(0x9e3779b9) ^ static_cast<std::uint32_t>(salt) ^
-                                                        lane * UINT32_C(0x01010101) ^ word * UINT32_C(0x1020304));
-}
-
-static void check_case(std::uint32_t m, std::uint32_t n, std::uint32_t block_m, std::uint32_t block_n,
-                       std::uint32_t warp_m, std::uint32_t warp_n, std::uint64_t salt) {
+static void check_case(uint32_t m, uint32_t n, uint32_t block_m, uint32_t block_n, uint32_t warp_m, uint32_t warp_n,
+                       uint64_t salt) {
   if (m == 0 || n == 0 || m % 128u != 0 || n % 256u != 0 || warp_m >= 2u || warp_n >= 4u || block_m >= m / 128u ||
       block_n >= n / 256u)
     throw std::runtime_error("invalid CUDA store fixture geometry");
 
-  fill_inputs(salt ^ (std::uint64_t(m) << 32) ^ n);
+  fill_inputs(salt ^ (uint64_t(m) << 32) ^ n);
   OutputSink output(dense_base(block_m, block_n, warp_m, warp_n, n));
-  for (std::uint32_t lane = 0; lane < kLaneCount; ++lane)
+  for (uint32_t lane = 0; lane < kLaneCount; ++lane)
     run_actual_store(block_m, block_n, warp_m, warp_n, n, lane, output);
 
-  if (!output.complete() || !output.canaries_intact())
-    throw std::runtime_error("actual CUDA store completeness/canary failure");
-  const auto expected = expected_output();
-  for (std::size_t word = 0; word < expected.size(); ++word)
-    if (output.value(word) != expected[word])
-      throw std::runtime_error("actual CUDA store differs from canonical dense map");
+  output.verify();
 }
 
 static void check_duplicate_rejected() {
   fill_inputs(UINT64_C(0xdeadbeef));
   OutputSink output(dense_base(0, 0, 0, 0, 256));
-  run_actual_store(0, 0, 0, 0, 256, 0, output);
-  bool rejected = false;
-  try {
-    run_actual_store(0, 0, 0, 0, 256, 0, output);
-  } catch (const std::exception&) { rejected = true; }
-  if (!rejected) throw std::runtime_error("duplicate-write control was accepted");
+  const auto store = [&] { run_actual_store(0, 0, 0, 0, 256, 0, output); };
+  store();
+  require(test::throws<std::exception>(store), "duplicate-write control was accepted");
   std::puts("CUDA_STORE_NEGATIVE duplicate_write=REJECTED");
 }
 
 static void run_all() {
-  constexpr std::uint32_t m = 8192;
-  constexpr std::uint32_t n = 524288;
-  for (std::uint32_t warp_m = 0; warp_m < 2; ++warp_m)
-    for (std::uint32_t warp_n = 0; warp_n < 4; ++warp_n)
+  constexpr uint32_t m = 8192, n = 524288;
+  for (uint32_t warp_m = 0; warp_m < 2; ++warp_m)
+    for (uint32_t warp_n = 0; warp_n < 4; ++warp_n)
       check_case(128, 256, 0, 0, warp_m, warp_n, UINT64_C(0x101) + warp_m * 17u + warp_n);
   check_case(m, n, 63, 2047, 1, 3, UINT64_C(0x27182818));
 
-  const std::uint64_t b_endpoint = (std::uint64_t(2047) * 256u + std::uint64_t(3) * 64u + 63u) * 8192u + 8191u;
+  const uint64_t b_endpoint = (uint64_t(2047) * 256u + uint64_t(3) * 64u + 63u) * 8192u + 8191u;
   if (b_endpoint != kBEndpoint) throw std::runtime_error("4-GiB B endpoint arithmetic changed");
   std::puts("CUDA_STORE_FIXTURE PASS source=actual rank128 words=256 canaries=PASS "
             "warp_coords=PASS endpoint_B=0xffffffff");
@@ -153,7 +123,7 @@ static void run_all() {
 } // namespace
 
 int main(int argc, char** argv) {
-  try {
+  return run_checked_main([&] {
     if (argc == 2 && std::string(argv[1]) == "--duplicate") {
       check_duplicate_rejected();
       return 0;
@@ -161,8 +131,5 @@ int main(int argc, char** argv) {
     if (argc != 1) return 64;
     run_all();
     return 0;
-  } catch (const std::exception& error) {
-    std::fprintf(stderr, "CUDA_STORE_FIXTURE FAIL %s\n", error.what());
-    return 1;
-  }
+  }, "CUDA_STORE_FIXTURE FAIL ");
 }

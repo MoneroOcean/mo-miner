@@ -5,7 +5,6 @@ const { describe, it } = require("node:test");
 const { runMinerTest } = require("./miner-command");
 const { hashTests } = require("../vectors");
 
-/** @param {string} title @param {(definition: HashVectorDefinition) => boolean} predicate @param {number} defaultTimeoutMs */
 function runHashSuite(title, predicate, defaultTimeoutMs) {
   describe(title, () => {
     for (const definition of hashTests.filter(predicate)) {

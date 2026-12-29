@@ -1,9 +1,7 @@
 #include "../../sycl/cn-gpu/reductions.h"
 
-#include <array>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
+#include "test-check.h"
 #include <random>
 
 namespace {
@@ -15,12 +13,7 @@ struct State {
 
 using Order = std::array<unsigned, 16>;
 
-void require(const bool condition, const char* const label) {
-  if (!condition) {
-    std::fprintf(stderr, "CN/GPU reduction regression: %s\n", label);
-    std::abort();
-  }
-}
+static TestChecks require{"CN/GPU reduction regression: "};
 
 State reference(const State& input) {
   State first = input;

@@ -1,9 +1,6 @@
 #include "../../sycl/nvidia-features.h"
 
-#include <cassert>
-#include <cstdio>
-#include <cstring>
-#include <stdexcept>
+#include "test-common.h"
 
 static int init_result = 0, fail_attribute = 0, native_seen = -1, attribute_calls = 0;
 static int major = 7, minor = 0;
@@ -95,60 +92,37 @@ int main() {
   major = 7;
   minor = 0;
   auto& driver = mom::CudaDriverApi::instance();
-  const auto init = driver.init;
-  const auto attribute = driver.device_attribute;
-  driver.init = nullptr;
-  assert(compute_capability(selected) == 0);
-  driver.init = init;
-  driver.device_attribute = nullptr;
-  assert(compute_capability(selected) == 0);
-  driver.device_attribute = attribute;
-  init_result = 1;
-  assert(compute_capability(selected) == 0);
-  init_result = 0;
-  fail_attribute = CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR;
-  assert(compute_capability(selected) == 0);
-  fail_attribute = CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR;
-  assert(compute_capability(selected) == 0);
-  fail_attribute = 0;
-  selected.throws = true;
-  assert(compute_capability(selected) == 0);
-  selected.throws = false;
-  throws_attribute = true;
-  assert(compute_capability(selected) == 0);
-  throws_attribute = false;
-  major = 0;
-  assert(compute_capability(selected) == 0);
-  major = 7;
-  minor = 10;
-  assert(compute_capability(selected) == 0);
-  minor = -1;
-  assert(compute_capability(selected) == 0);
+  const auto reject_capability = [&](auto& field, auto fault) {
+    const auto original = std::exchange(field, fault);
+    assert(compute_capability(selected) == 0);
+    field = original;
+  };
+  reject_capability(driver.init, nullptr);
+  reject_capability(driver.device_attribute, nullptr);
+  reject_capability(init_result, 1);
+  reject_capability(fail_attribute, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR);
+  reject_capability(fail_attribute, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR);
+  reject_capability(selected.throws, true);
+  reject_capability(throws_attribute, true);
+  reject_capability(major, 0);
+  reject_capability(minor, 10);
+  reject_capability(minor, -1);
 
   using mom::nvidia::free_memory;
-  minor = 0;
   assert(free_memory(selected) == free_bytes && native_seen == 11 && retained == 0 && pushed == 0);
   native_seen = -1;
   assert(free_memory(sycl::device{sycl::backend::other, 0}) == 0 && native_seen == -1);
-  free_bytes = total_bytes + 1; // a report past the device's size is not believed
-  assert(free_memory(selected) == 0 && retained == 0 && pushed == 0);
-  free_bytes = 6ull << 30;
-  info_result = 1;
-  assert(free_memory(selected) == 0 && retained == 0 && pushed == 0);
-  info_result = 0;
-  push_result = 1;
-  assert(free_memory(selected) == 0 && retained == 0 && pushed == 0);
-  push_result = 0;
-  retain_result = 1;
-  assert(free_memory(selected) == 0 && retained == 0);
-  retain_result = 0;
-  selected.throws = true;
-  assert(free_memory(selected) == 0 && retained == 0);
-  selected.throws = false;
-  const auto memory_info = driver.memory_info;
-  driver.memory_info = nullptr;
-  assert(free_memory(selected) == 0);
-  driver.memory_info = memory_info;
+  const auto reject_memory = [&](auto& field, auto fault) {
+    const auto original = std::exchange(field, fault);
+    assert(free_memory(selected) == 0 && retained == 0 && pushed == 0);
+    field = original;
+  };
+  reject_memory(free_bytes, total_bytes + 1); // a report past the device's size is not believed
+  reject_memory(info_result, 1);
+  reject_memory(push_result, 1);
+  reject_memory(retain_result, 1);
+  reject_memory(selected.throws, true);
+  reject_memory(driver.memory_info, nullptr);
   assert(free_memory(selected) == free_bytes && retained == 0 && pushed == 0);
   std::puts("selected-device nonzero native IDs, mismatch, missing functions, init/query failures, exceptions and "
             "malformed attributes PASS");

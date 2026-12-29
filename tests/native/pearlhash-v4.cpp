@@ -1,45 +1,26 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean Host-only regression for the PearlHash certificate V4 (FP8) host layer.
 // The pinned values come from the v1.6.2 reference: its own unit-test vectors, and a reference replay (verify and
 // ticket) of the PlainProofV4 this host layer builds for the job below. `--dump DIR` writes that proof for the replay.
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <string>
-#include <vector>
+#include "fixture-random.h"
+#include "hex-fixture.h"
+#include "test-check.h"
 
 #include <sys/stat.h>
 
-#include "../../sycl/blake3-device.inc"
-#include "../../sycl/pearlhash/blake3.inc"
+#include "pearlhash-host.h"
 #include "../../sycl/pearlhash/v4.h"
 #include "../../sycl/pearlhash/v4-host.inc"
 
 using namespace pearlhash_v4;
 
 static int failures = 0;
-#define CHECK(cond)                                                                                                    \
-  do {                                                                                                                 \
-    if (!(cond)) {                                                                                                     \
-      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);                                             \
-      failures++;                                                                                                      \
-    }                                                                                                                  \
+#define CHECK(cond)                                                        \
+  do {                                                                     \
+    if (!(cond)) {                                                         \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+      failures++;                                                          \
+    }                                                                      \
   } while (0)
-
-static std::string hex(const uint8_t* data, const size_t len) {
-  static const char* digits = "0123456789abcdef";
-  std::string out;
-  for (size_t i = 0; i < len; i++) out += digits[data[i] >> 4], out += digits[data[i] & 15];
-  return out;
-}
-static std::string hex(const Hash& h) { return hex(h.data(), h.size()); }
-
-static std::vector<uint8_t> unhex(const char* text) {
-  std::vector<uint8_t> out;
-  for (size_t i = 0; text[i] && text[i + 1]; i += 2)
-    out.push_back(uint8_t(std::stoul(std::string(text + i, 2), nullptr, 16)));
-  return out;
-}
 
 static void dtype_vectors() {
   // compute.rs bf16_fma_matches_reference_vectors.
@@ -57,30 +38,28 @@ static void dtype_vectors() {
     CHECK(f32_to_fp8(fp8_to_f32(uint8_t(code)), back) && back == code);
   }
   uint8_t c = 0;
-  CHECK(f32_to_fp8(1000.0f, c) && c == 0x7e);          // saturates at 448
-  CHECK(f32_to_fp8(-470.0f, c) && c == 0xfe);          // above the 448/480 midpoint, still saturated
-  CHECK(f32_to_fp8(1.0625f, c) && c == 0x38);          // tie to even (1.0)
-  CHECK(f32_to_fp8(1.1875f, c) && c == 0x3a);          // tie to even (1.25)
-  CHECK(f32_to_fp8(-0.0f, c) && c == 0x80);            // signed zero code
-  CHECK(f32_to_fp8(0x1.8p-10f, c) && c == 0x01);       // 0.75 subnormal ulp rounds up
+  CHECK(f32_to_fp8(1000.0f, c) && c == 0x7e);    // saturates at 448
+  CHECK(f32_to_fp8(-470.0f, c) && c == 0xfe);    // above the 448/480 midpoint, still saturated
+  CHECK(f32_to_fp8(1.0625f, c) && c == 0x38);    // tie to even (1.0)
+  CHECK(f32_to_fp8(1.1875f, c) && c == 0x3a);    // tie to even (1.25)
+  CHECK(f32_to_fp8(-0.0f, c) && c == 0x80);      // signed zero code
+  CHECK(f32_to_fp8(0x1.8p-10f, c) && c == 0x01); // 0.75 subnormal ulp rounds up
   CHECK(!f32_to_fp8(u2f(0x7f800000u), c));
   uint16_t b = 0;
-  CHECK(f32_to_bf16(1.00390625f, b) && b == 0x3f80);   // tie to even
-  CHECK(!f32_to_bf16(u2f(0x7f7fffffu), b));             // rounds to the infinity code
+  CHECK(f32_to_bf16(1.00390625f, b) && b == 0x3f80); // tie to even
+  CHECK(!f32_to_bf16(u2f(0x7f7fffffu), b));          // rounds to the infinity code
 }
 
 static void b200_vectors() {
   // utils.rs B200_FP8_VECTORS[0]: m = n = 2, k = 32, no carry.
-  const uint8_t a[64] = {
-    0xBA, 0xED, 0x6C, 0x19, 0xC7, 0x81, 0x8D, 0x95, 0xD8, 0x14, 0x89, 0x28, 0x00, 0xD0, 0x00, 0x6E,
-    0xB8, 0x47, 0x9C, 0x29, 0x70, 0x02, 0x83, 0x82, 0x05, 0x84, 0x85, 0x03, 0xAE, 0x00, 0xA6, 0x12,
-    0x6D, 0x00, 0x15, 0x6D, 0x8D, 0x11, 0x06, 0xB8, 0x2F, 0xC3, 0x80, 0x85, 0x50, 0x27, 0x9B, 0xB5,
-    0x47, 0xB6, 0x85, 0x9B, 0xCC, 0x6B, 0xFD, 0x9E, 0xA1, 0x30, 0xC5, 0xCE, 0x83, 0x00, 0x65, 0xDB};
-  const uint8_t bt[64] = {
-    0x07, 0x80, 0x88, 0x16, 0xD3, 0x07, 0xEA, 0x95, 0xED, 0x80, 0x80, 0x41, 0x00, 0x00, 0xD9, 0x80,
-    0xCD, 0x00, 0x80, 0x03, 0xEC, 0x77, 0xF7, 0x32, 0x7E, 0x7B, 0x83, 0x8B, 0xD3, 0xEB, 0x87, 0xFD,
-    0x63, 0xAB, 0xFC, 0x81, 0x50, 0xC2, 0x87, 0x88, 0xBD, 0x26, 0x20, 0x00, 0x2E, 0x86, 0x00, 0x41,
-    0xD4, 0xE8, 0x80, 0x68, 0xB6, 0xB5, 0x39, 0xDD, 0x87, 0x86, 0x00, 0x2B, 0x29, 0xDA, 0x00, 0x00};
+  uint8_t a[64];
+  from_hex("baed6c19c7818d95d814892800d0006eb8479c297002838205848503ae00a612"
+           "6d00156d8d1106b82fc3808550279bb547b6859bcc6bfd9ea130c5ce830065db",
+           a);
+  uint8_t bt[64];
+  from_hex("07808816d307ea95ed8080410000d980cd008003ec77f7327e7b838bd3eb87fd"
+           "63abfc8150c28788bd2620002e860041d4e88068b6b539dd8786002b29da0000",
+           bt);
   const uint32_t expected[4] = {0xC6255A89, 0xC7105D2B, 0x47FF57AD, 0x457BC025};
   for (int i = 0; i < 2; i++)
     for (int j = 0; j < 2; j++) CHECK(f2u(b200_dot(a + 32 * i, bt + 32 * j, 32)) == expected[i * 2 + j]);
@@ -106,14 +85,13 @@ static void transcript_vectors() {
         "7aadc28ccbbef879bd58974d4b38c9d538c33b21ee6460b3185e933df1179e90");
   uint8_t message[64];
   for (int i = 0; i < 32; i++) message[i] = uint8_t(i), message[32 + i] = uint8_t(i * 7);
-  CHECK(hex(b3_hash(message, 64, parent.data())) ==
-        "64eaeed16fa66e94a72bd3833ef80f083dac14894c2311ba93fe7d0a8139a748");
+  CHECK(hex(b3_hash(message, 64, parent.data())) == "64eaeed16fa66e94a72bd3833ef80f083dac14894c2311ba93fe7d0a8139a748");
 }
 
 static void norm_vectors() {
   // prequant.rs exact_norms_matches_reference_vectors (two rows of k = 16, mixed BF16 scales).
-  const int8_t values[32] = {5,  -3, 127, 0,  1,  -1, 64, -64, 2,  100, -100, 7,  -7, 33, -33, 12,
-                             -1, 1,  -2,  2,  3,  -3, 4,  -4,  8,  -8,  16,   -16, 32, -32, 63, -63};
+  const int8_t values[32] = {5,  -3, 127, 0, 1, -1, 64, -64, 2, 100, -100, 7,   -7, 33,  -33, 12,
+                             -1, 1,  -2,  2, 3, -3, 4,  -4,  8, -8,  16,   -16, 32, -32, 63,  -63};
   const uint16_t scales[4] = {0x3ca0, 0x4020, 0x3f00, 0x3d00};
   const RowNorms r0 = exact_row_norms(values, scales, 16), r1 = exact_row_norms(values + 16, scales + 2, 16);
   CHECK(r0.l2 == 0x42bc && r0.linf == 0x437a && r1.l2 == 0x3fa0 && r1.linf == 0x4000);
@@ -121,11 +99,10 @@ static void norm_vectors() {
   const uint64_t seeds[2][3] = {{877130, 1024, 0x4224}, {110113, 2048, 0x422c}};
   for (const auto& v : seeds) {
     uint64_t x = v[0] * 0x9E3779B97F4A7C15ull | 1;
-    auto next = [&x] { return x ^= x << 13, x ^= x >> 7, x ^= x << 17, x; };
     std::vector<int8_t> ints(v[1]);
     std::vector<uint16_t> row_scales(v[1] / kBlock);
-    for (auto& i : ints) i = int8_t(next());
-    for (auto& sc : row_scales) sc = uint16_t(0x3c00 + next() % 0x400);
+    for (auto& i : ints) i = int8_t(nextWord64(x));
+    for (auto& sc : row_scales) sc = uint16_t(0x3c00 + nextWord64(x) % 0x400);
     CHECK(exact_row_norms(ints.data(), row_scales.data(), uint32_t(v[1])).l2 == v[2]);
   }
   const std::vector<int8_t> ones(1024, 1);
@@ -158,19 +135,22 @@ static const Case kCases[] = {
      "058b72b435466438ff54b34caf21eb69e50d65d59536768807141b7a8b38ae1a"
      "087bf3eea8d2e520ab142abaffabc25fdca494c348582cf0788c20134d68a582",
      "3f8650c8d8e81a61e8f11d254393d6518c7ffad52e63a2de98093eb1e7b56006"},
-    {8, 128, 4096, 4, 64, 0x9e3779b9u, 1, 1, kFullEntropy, "764b48c34c7fb183315ffd83249c67a055a97bdf5e40b896e10fff29c70a6da9",
+    {8, 128, 4096, 4, 64, 0x9e3779b9u, 1, 1, kFullEntropy,
+     "764b48c34c7fb183315ffd83249c67a055a97bdf5e40b896e10fff29c70a6da9",
      "f6b7e51e9bb8656a6685d393fcdaa144e98f1d1f45ae09f00215986c41a89092",
      "20db9937f98bb804f87eb00ab134bdab0d0c3837607f57712712a4196db8c8e8"
      "bd99407119dafa84a883d369bb80f7406446f78d88e036d759d2f72a1e727196",
      "ccb8b6bf6a5c45d4f926fb0be0f60760c504f49b1877c4689c2e570ce4b03240"},
     // Anchored pattern at the mined depth.
-    {32, 64, 6144, 16, 16, 0x51ed2701u, 1, 3, kAnchored, "a3bbe79455a7d2063af727719bcde8d1153ffddae8495e2bf52c62f0346897ea",
+    {32, 64, 6144, 16, 16, 0x51ed2701u, 1, 3, kAnchored,
+     "a3bbe79455a7d2063af727719bcde8d1153ffddae8495e2bf52c62f0346897ea",
      "33a07530ebeb164741612059de793af122ac4aef50a4a7b608db7891b6dc1d08",
      "42a9153fa59bde490071e0c77ce41a13b8d58fff37c4332cca7c4fe44ea5c5c9"
      "8877c71764c06ebb5053cc39005b5e06b4bfbc9f4e9c74e4e0a9d744db3fd138",
      "e579437ab298b49aaf8926570184213bdc9226e1c3f84d3f20d4b5fa6f042f73"},
     // The mined pattern (windowed anchored) at the mined depth.
-    {32, 64, 6144, 16, 16, 0x51ed2701u, 1, 3, kWindowed, "bbf1749602e2b026aadedadc24efc3c39f832731de90910fcc066d889eca9b37",
+    {32, 64, 6144, 16, 16, 0x51ed2701u, 1, 3, kWindowed,
+     "bbf1749602e2b026aadedadc24efc3c39f832731de90910fcc066d889eca9b37",
      "f2228b76a480a2c5335633401c8543eb4876e6528c2337721f6b581c4e23baf8",
      "a39c8cadc8400318e3181664d0aaf8098223098cb3a8af372d22e8050c7562d7"
      "f80b4ef3a48d89b4a51e7dd2ccb8a2254616ee3d31f82d8f140efd7f75e741a6",
@@ -178,79 +158,50 @@ static const Case kCases[] = {
 };
 
 static Job case_job(const Case& c) {
-  const auto header = unhex("0000000059e5304c73ef68341a217c657ed8059849a5e30a3dd0cecfc6f7f7ac53becdb90000"
-                            "00000000000000000000000000000000000000000000000000000000000000000000ffff0f1e");
+  uint8_t header[kHeaderBytes];
+  from_hex("0000000059e5304c73ef68341a217c657ed8059849a5e30a3dd0cecfc6f7f7ac53becdb90000"
+           "00000000000000000000000000000000000000000000000000000000000000000000ffff0f1e",
+           header);
   const std::vector<uint8_t> parent(kParentBytes, 0);
-  if (header.size() != kHeaderBytes) std::abort();
-  return make_job(header.data(), parent.data(), c.m, c.n, c.k, c.h, c.w, nullptr, c.pattern);
+  return make_job(header, parent.data(), c.m, c.n, c.k, c.h, c.w, nullptr, c.pattern);
 }
 
 // Shapes outside the protocol envelope are refused before any hashing.
 static void shape_bounds() {
   const std::vector<uint8_t> header(kHeaderBytes, 0), parent(kParentBytes, 0);
-  const uint32_t bad[][5] = {{16, 16, 1000, 16, 16},   {16, 16, 2048 * 64, 16, 16}, {16, 16, 1024, 2, 128},
-                             {16, 16, 1024, 65536, 65536}, {16, 16, 1024, 16, 15}, {24, 16, 1024, 16, 16}};
-  for (const auto& v : bad) {
-    bool refused = false;
-    try {
-      make_job(header.data(), parent.data(), v[0], v[1], v[2], v[3], v[4]);
-    } catch (const std::string&) {
-      refused = true;
-    }
-    CHECK(refused);
-  }
+  const uint32_t bad[][5] = {{16, 16, 1000, 16, 16},       {16, 16, 2048 * 64, 16, 16}, {16, 16, 1024, 2, 128},
+                             {16, 16, 1024, 65536, 65536}, {16, 16, 1024, 16, 15},      {24, 16, 1024, 16, 16}};
+  for (const auto& v : bad)
+    CHECK(test::throws<std::string>([&] { make_job(header.data(), parent.data(), v[0], v[1], v[2], v[3], v[4]); }));
 }
 
-// Anchored operands: 14 in the first 192 and last 480 columns, 4 between, 122 at column 0 (A) or 32 (B); one sign per
-// row, and B rows alternate it on odd columns from 192 on; the row signs change A with every seed.
-static void anchored_pattern() {
+// Both patterns share the head, tail and B alternation. Anchored uses one sign per row.
+// Windowed uses a fixed base sign until the last 256 columns, then one row-key bit per eight columns.
+static void anchored_pattern(uint32_t pattern) {
+  static_assert(kAnchorHead == 192 && kAnchorTail == 480 && kWindowedSeedCols == 256 && kAnchoredMaxK == 6144);
+  const uint32_t k = pattern == kAnchored ? 1024 : 6144;
   const std::vector<uint8_t> header(kHeaderBytes, 3), parent(kParentBytes, 4);
-  const Job job = make_job(header.data(), parent.data(), 32, 32, 1024, 16, 16, nullptr, kAnchored);
-  bool negative_rows[2] = {};
-  for (uint32_t side = 0; side < 2; side++) {
+  const Job job = make_job(header.data(), parent.data(), 32, 32, k, 16, 16, nullptr, pattern);
+  for (uint32_t side = 0; side < 2; ++side) {
     const auto plane = values_plane(job, 7, side);
-    for (uint32_t row = 0; row < 32; row++) {
-      uint8_t chunk[1024];
-      plane.chunk(row, chunk);
-      const bool negative = row_hash(7, side, row) & 1u;
-      negative_rows[side] |= negative;
-      for (uint32_t j = 0; j < 1024; j++) {
-        const int magnitude = j == 32 * side ? 122 : (j < 192 || j >= 1024 - 480) ? 14 : 4;
-        const bool flip = negative ^ (side && j >= 192 && (j & 1u));
-        CHECK(int8_t(chunk[j]) == (flip ? -magnitude : magnitude));
-      }
-    }
-  }
-  CHECK(negative_rows[0] && negative_rows[1]);
-  CHECK(values_root(job, 7, 0) != values_root(job, 8, 0));
-}
-
-// Windowed anchored operands at k 6144: fixed base sign for columns 0..5887, then 32 groups of 8 columns signed by
-// row_key bits; B keeps its odd-column alternation past column 192 and the anchor swap at columns 0/32.
-static void windowed_pattern() {
-  const std::vector<uint8_t> header(kHeaderBytes, 3), parent(kParentBytes, 4);
-  const Job job = make_job(header.data(), parent.data(), 32, 32, kAnchoredMaxK, 16, 16, nullptr, kWindowed);
-  bool tail_neg[2] = {};
-  for (uint32_t side = 0; side < 2; side++) {
-    const auto plane = values_plane(job, 7, side);
-    for (uint32_t row = 0; row < 32; row++) {
+    bool saw_negative = false;
+    for (uint32_t row = 0; row < 32; ++row) {
       const uint32_t key = row_hash(7, side, row);
-      for (uint32_t j = 0; j < kAnchoredMaxK; j += 1024) {
+      for (uint32_t j = 0; j < k; j += 1024) {
         uint8_t chunk[1024];
-        plane.chunk(row * (kAnchoredMaxK / 1024) + j / 1024, chunk);
-        for (uint32_t o = 0; o < 1024; o++) {
+        plane.chunk((row * k + j) / 1024, chunk);
+        for (uint32_t o = 0; o < 1024; ++o) {
           const uint32_t col = j + o;
-          const int magnitude = col == 32 * side ? 122 : (col < kAnchorHead || col >= kAnchoredMaxK - kAnchorTail) ? 14 : 4;
-          const uint32_t base =
-              col < kAnchoredMaxK - kWindowedSeedCols ? 0u : (key >> ((col - (kAnchoredMaxK - kWindowedSeedCols)) >> 3)) & 1u;
-          if (col >= kAnchoredMaxK - kWindowedSeedCols && base) tail_neg[side] = true;
-          const bool flip = (base ^ (side && col >= kAnchorHead && (col & 1u))) != 0;
+          const int magnitude = col == 32 * side ? 122 : (col < 192 || col >= k - 480) ? 14 : 4;
+          const bool negative = pattern == kAnchored ? key & 1u : col >= 5888 && ((key >> ((col - 5888) / 8)) & 1u);
+          saw_negative |= negative;
+          const bool flip = negative ^ (side && col >= 192 && (col & 1u));
           CHECK(int8_t(chunk[o]) == (flip ? -magnitude : magnitude));
         }
       }
     }
+    CHECK(saw_negative);
   }
-  CHECK(tail_neg[0] && tail_neg[1]);
   CHECK(values_root(job, 7, 0) != values_root(job, 8, 0));
 }
 
@@ -277,8 +228,8 @@ int main(int argc, char** argv) {
   dtype_vectors();
   panel_layout();
   shape_bounds();
-  anchored_pattern();
-  windowed_pattern();
+  anchored_pattern(kAnchored);
+  anchored_pattern(kWindowed);
   b200_vectors();
   transcript_vectors();
   norm_vectors();
@@ -303,16 +254,15 @@ int main(int argc, char** argv) {
       std::fwrite(proof.data(), 1, proof.size(), f);
       std::fclose(f);
       std::printf("case %d\nseed_a %s\nquant_a %s\nmessage %s\njackpot %s\n", index, hex(seeds.seed_a).c_str(),
-                  quant_a.c_str(), hex(message.data(), 64).c_str(), hex(jackpot).c_str());
+                  quant_a.c_str(), hex(message).c_str(), hex(jackpot).c_str());
     } else {
       CHECK(hex(seeds.seed_a) == c.seed_a);
       CHECK(quant_a == c.quant_a);
-      CHECK(hex(message.data(), 64) == c.message);
+      CHECK(hex(message) == c.message);
       CHECK(hex(jackpot) == c.jackpot);
     }
     index++;
   }
   if (failures) return 1;
   std::puts(dump ? "pearlhash-v4 dumped" : "pearlhash-v4 ok");
-  return 0;
 }

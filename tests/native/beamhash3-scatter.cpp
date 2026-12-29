@@ -1,9 +1,5 @@
-#include <algorithm>
-#include <array>
-#include <cassert>
-#include <cstdint>
-#include <cstdio>
-#include <vector>
+#include "test-common.h"
+#include "fixture-random.h"
 
 // Supply subgroup membership explicitly, without a SYCL/device/runtime dependency.
 struct Group {
@@ -20,14 +16,12 @@ struct Item {
 struct alignas(16) BeamCompactRow {
   uint32_t value[16];
 };
-// The SYCL names the 16-byte quad flush touches: a vector of four words and a local-memory stage.
-namespace sycl {
-struct alignas(16) uint4 {
+// The SYCL names the 16-byte quad flush touches: a 16-byte row quarter and a local-memory stage.
+struct alignas(16) BeamRowQuarter {
   uint32_t value[4];
 };
-namespace access {
-enum class decorated { no };
-}
+namespace sycl {
+namespace access { enum class decorated { no }; }
 } // namespace sycl
 struct Stage {
   uint32_t* words;
@@ -47,9 +41,12 @@ static void compact_flush(Item it, unsigned lsz, Stage stage, uint32_t* destinat
   auto sg = it.get_sub_group();
   const unsigned sg_size = sg.get_local_range()[0], lane = sg.get_local_id()[0];
   const unsigned subgroups = sg.get_group_range()[0], subgroup = sg.get_group_id()[0];
-  uint32_t* output = reinterpret_cast<uint32_t*>(d_out);
+  const BeamCompactRow* const stage_ptr =
+      reinterpret_cast<const BeamCompactRow*>(stage.template get_multi_ptr<sycl::access::decorated::no>().get());
 #include "beam_compact_vector_flush.inc"
   else {
+    uint32_t* const output = reinterpret_cast<uint32_t*>(d_out);
+    const uint32_t* const staged = reinterpret_cast<const uint32_t*>(stage_ptr);
 #include "beam_compact_word_flush.inc"
   }
 }
@@ -61,12 +58,7 @@ static void generic_flush(Item it, unsigned lsz, unsigned OUT_ST, uint32_t* stag
 }
 
 static uint32_t rng = 0x76fedaccu;
-static unsigned next() {
-  rng ^= rng << 13;
-  rng ^= rng >> 17;
-  rng ^= rng << 5;
-  return rng;
-}
+static uint32_t next() { return nextWord(rng); }
 static std::vector<Group> topology(unsigned wg, unsigned width, unsigned arrangement) {
   const unsigned groups = (wg + width - 1) / width;
   std::vector<unsigned> order(wg);
@@ -125,7 +117,7 @@ static void check(unsigned flush, const std::vector<Group>& mapping, unsigned wo
       writer[cell] = std::min(writer[cell], lid);
     }
   }
-  for (unsigned row = 0; row < wg; ++row) {
+  for (unsigned row = 0; row < wg; ++row)
     for (unsigned word = 0; word < words; ++word) {
       const unsigned cell = row * words + word;
       const bool dropped = dst[row] == SENTINEL;
@@ -133,21 +125,20 @@ static void check(unsigned flush, const std::vector<Group>& mapping, unsigned wo
       if (!dropped && contiguous_width) {
         const unsigned groups = wg / contiguous_width;
         // Word-wise: lane = word; quads: lane = 4 x (the row's step within its subgroup) + the word's quarter.
-        const unsigned lane = flush == 2 ? 4 * (row / groups % (contiguous_width / 4)) + word / 4
-                                         : word % contiguous_width;
+        const unsigned lane =
+            flush == 2 ? 4 * (row / groups % (contiguous_width / 4)) + word / 4 : word % contiguous_width;
         assert(writer[cell] == (row % groups) * contiguous_width + lane);
       }
     }
-  }
 }
 
 int main() {
   unsigned cases = 0, contiguous_full = 0;
   for (unsigned wg : {16u, 24u, 31u, 32u, 48u, 64u, 85u, 96u, 128u, 256u}) {
-    for (unsigned width : {4u, 8u, 16u, 32u, 64u}) {
+    for (unsigned width : {4u, 8u, 16u, 32u, 64u})
       for (unsigned arrangement : {0u, 1u, 2u}) {
         const unsigned ordinary = arrangement == 0 && wg % width == 0 ? width : 0;
-        for (bool drops : {false, true}) {
+        for (bool drops : {false, true})
           for (unsigned words : {4u, 15u, 16u, 18u}) {
             const auto mapping = topology(wg, width, arrangement);
             for (unsigned flush : {0u, 1u, 2u}) {
@@ -157,9 +148,7 @@ int main() {
               if (ordinary) ++contiguous_full;
             }
           }
-        }
       }
-    }
   }
   std::printf("Beam scatter: %u source-extracted ownership cases, %u full-SG writer checks; "
               "complete values copied exactly once\n",
