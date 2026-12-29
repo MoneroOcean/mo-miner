@@ -127,34 +127,39 @@ inline uint32_t zelhash_scan16(const sycl::sub_group& sg, uint32_t x) {
 #endif
 }
 
+#if defined(__NVPTX__) || (defined(MOM_SYCL_ADAPTIVECPP_CUDA) && defined(__acpp_if_target_sscp))
+// Issue all sixteen independent shuffles before consuming them. The clamp splits each warp into two teams.
+template <unsigned Delta>
+[[gnu::always_inline]] inline void zelhash_scan_step(unsigned lane, const uint32_t src[16], uint32_t dst[16]) {
+  uint32_t prior[16];
 #if defined(__NVPTX__)
-// Apply the same inclusive twist scan independently to each hash word.
+#pragma unroll
+  for (unsigned i = 0; i < 16; ++i)
+    asm volatile("shfl.sync.up.b32 %0, %1, %2, 0x1000, 0xffffffff;" : "=r"(prior[i]) : "r"(src[i]), "n"(Delta));
+#else
+  __acpp_if_target_sscp(
+      _Pragma("unroll")
+      for (unsigned i = 0; i < 16; ++i)
+        asm volatile("shfl.sync.up.b32 %0, %1, %2, 0x1000, 0xffffffff;" : "=r"(prior[i]) : "r"(src[i]), "n"(Delta));)
+#endif
+#if defined(__NVPTX__)
+  if constexpr (Delta != 1) {
+#pragma unroll
+    for (unsigned i = 0; i < 16; ++i)
+      if (lane >= Delta) dst[i] += prior[i];
+    return;
+  }
+#endif
+#pragma unroll
+  for (unsigned i = 0; i < 16; ++i) dst[i] = src[i] + (lane >= Delta ? prior[i] : 0u);
+}
+
 inline void zelhash_scan16_words(const sycl::sub_group& sg, const uint32_t mine[16], uint32_t acc[16]) {
   const unsigned lane = sg.get_local_linear_id() & 15u;
-  uint32_t prior[16];
-#pragma unroll
-  for (unsigned i = 0; i < 16; ++i)
-    asm volatile("shfl.sync.up.b32 %0, %1, 1, 0x1000, 0xffffffff;" : "=r"(prior[i]) : "r"(mine[i]));
-#pragma unroll
-  for (unsigned i = 0; i < 16; ++i) acc[i] = mine[i] + (lane >= 1u ? prior[i] : 0u);
-#pragma unroll
-  for (unsigned i = 0; i < 16; ++i)
-    asm volatile("shfl.sync.up.b32 %0, %1, 2, 0x1000, 0xffffffff;" : "=r"(prior[i]) : "r"(acc[i]));
-#pragma unroll
-  for (unsigned i = 0; i < 16; ++i)
-    if (lane >= 2u) acc[i] += prior[i];
-#pragma unroll
-  for (unsigned i = 0; i < 16; ++i)
-    asm volatile("shfl.sync.up.b32 %0, %1, 4, 0x1000, 0xffffffff;" : "=r"(prior[i]) : "r"(acc[i]));
-#pragma unroll
-  for (unsigned i = 0; i < 16; ++i)
-    if (lane >= 4u) acc[i] += prior[i];
-#pragma unroll
-  for (unsigned i = 0; i < 16; ++i)
-    asm volatile("shfl.sync.up.b32 %0, %1, 8, 0x1000, 0xffffffff;" : "=r"(prior[i]) : "r"(acc[i]));
-#pragma unroll
-  for (unsigned i = 0; i < 16; ++i)
-    if (lane >= 8u) acc[i] += prior[i];
+  zelhash_scan_step<1>(lane, mine, acc);
+  zelhash_scan_step<2>(lane, acc, acc);
+  zelhash_scan_step<4>(lane, acc, acc);
+  zelhash_scan_step<8>(lane, acc, acc);
 }
 #endif
 
@@ -230,6 +235,11 @@ static sycl::event submit_gen_fill_impl(sycl::queue& q, const uint64_t* d_base_h
       for (unsigned i = 0; i < 16; ++i)
         acc[i] = sycl::inclusive_scan_over_group(it.get_group(), mine[i], sycl::plus<uint32_t>());
 #else
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && defined(__acpp_if_target_sscp)
+      if (WG % 32u == 0 && mom::nvidia::ptx_target_sm(60) != 0) {
+        zelhash_scan16_words(sg, mine, acc);
+      } else
+#endif
       for (unsigned i = 0; i < 16; ++i) acc[i] = zelhash_scan16(sg, mine[i]);
 #endif
       maskTwist(acc);

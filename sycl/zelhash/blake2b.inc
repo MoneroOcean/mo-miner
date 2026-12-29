@@ -51,13 +51,6 @@ inline void stock_hash_words(const uint64_t base_h[8], const uint8_t base_pendin
 // out[2w]=h[w].lo, out[2w+1]=h[w].hi -- so the pair form maps to the output with NO recombination.
 using B2bPair = mom_blake2b::Word;
 
-// Select message word I of the final block; only words 0 and 1 are non-zero.
-template <uint8_t I> inline B2bPair b2b_message_pair(const B2bPair m0, const B2bPair m1) {
-  if constexpr (I == 0) return m0;
-  if constexpr (I == 1) return m1;
-  return B2bPair{0u, 0u};
-}
-
 #if defined(__NVPTX__)
 // One G per asm block, like mom_blake2b::mix, but without the add/carry pair of a message word that is known to be
 // zero: only m0 and m1 are non-zero in this final block, so 28 of a round's 32 message additions disappear. ptxas
@@ -101,55 +94,27 @@ template <bool HasX, bool HasY>
 #undef ZEL_G_TAIL
 #undef ZEL_G_OUT
 #undef ZEL_G_IN
-// G on the four state words A..D with round R's message words I and I + 1.
-template <unsigned R, unsigned A, unsigned B, unsigned C, unsigned D, unsigned I>
-[[gnu::always_inline]] inline void zel_g(B2bPair (&v)[16], const B2bPair m0, const B2bPair m1) {
-  constexpr uint8_t X = mom_blake2b::SIGMA[R][I], Y = mom_blake2b::SIGMA[R][I + 1];
-  zel_mix<(X < 2), (Y < 2)>(v[A], v[B], v[C], v[D], b2b_message_pair<X>(m0, m1), b2b_message_pair<Y>(m0, m1));
-}
 #endif
 
-// Make both the round and every sigma/message index a template constant. This removes the tiny
-// indexed loop from the 2^24-invocation generator while keeping b2b_g_pair and all arithmetic common
-// across backends. It cuts Arc B580 gen-fill from roughly 20 to 12--13 ms.
-template <unsigned R>
-// Unroll the final two-word BLAKE2b block using paired arithmetic for the device hashing path.
-inline void b2b_rounds_pair(B2bPair (&v)[16], const B2bPair m0, const B2bPair m1) {
-  static_assert(R < 12);
+// Keep a compile-time message schedule on Intel (Arc B580 gen-fill 20 -> 12-13 ms), HIP and DPC++ CUDA.
+struct PairMix {
+  template <unsigned X, unsigned Y>
+  static inline void apply(B2bPair& a, B2bPair& b, B2bPair& c, B2bPair& d, B2bPair x, B2bPair y) {
 #if defined(__NVPTX__)
-  zel_g<R, 0, 4, 8, 12, 0>(v, m0, m1);
-  zel_g<R, 1, 5, 9, 13, 2>(v, m0, m1);
-  zel_g<R, 2, 6, 10, 14, 4>(v, m0, m1);
-  zel_g<R, 3, 7, 11, 15, 6>(v, m0, m1);
-  zel_g<R, 0, 5, 10, 15, 8>(v, m0, m1);
-  zel_g<R, 1, 6, 11, 12, 10>(v, m0, m1);
-  zel_g<R, 2, 7, 8, 13, 12>(v, m0, m1);
-  zel_g<R, 3, 4, 9, 14, 14>(v, m0, m1);
+    zel_mix<(X < 2), (Y < 2)>(a, b, c, d, x, y);
 #else
-  mom_blake2b::mix(v[0], v[4], v[8], v[12], b2b_message_pair<mom_blake2b::SIGMA[R][0]>(m0, m1),
-                   b2b_message_pair<mom_blake2b::SIGMA[R][1]>(m0, m1));
-  mom_blake2b::mix(v[1], v[5], v[9], v[13], b2b_message_pair<mom_blake2b::SIGMA[R][2]>(m0, m1),
-                   b2b_message_pair<mom_blake2b::SIGMA[R][3]>(m0, m1));
-  mom_blake2b::mix(v[2], v[6], v[10], v[14], b2b_message_pair<mom_blake2b::SIGMA[R][4]>(m0, m1),
-                   b2b_message_pair<mom_blake2b::SIGMA[R][5]>(m0, m1));
-  mom_blake2b::mix(v[3], v[7], v[11], v[15], b2b_message_pair<mom_blake2b::SIGMA[R][6]>(m0, m1),
-                   b2b_message_pair<mom_blake2b::SIGMA[R][7]>(m0, m1));
-  mom_blake2b::mix(v[0], v[5], v[10], v[15], b2b_message_pair<mom_blake2b::SIGMA[R][8]>(m0, m1),
-                   b2b_message_pair<mom_blake2b::SIGMA[R][9]>(m0, m1));
-  mom_blake2b::mix(v[1], v[6], v[11], v[12], b2b_message_pair<mom_blake2b::SIGMA[R][10]>(m0, m1),
-                   b2b_message_pair<mom_blake2b::SIGMA[R][11]>(m0, m1));
-  mom_blake2b::mix(v[2], v[7], v[8], v[13], b2b_message_pair<mom_blake2b::SIGMA[R][12]>(m0, m1),
-                   b2b_message_pair<mom_blake2b::SIGMA[R][13]>(m0, m1));
-  mom_blake2b::mix(v[3], v[4], v[9], v[14], b2b_message_pair<mom_blake2b::SIGMA[R][14]>(m0, m1),
-                   b2b_message_pair<mom_blake2b::SIGMA[R][15]>(m0, m1));
+    mom_blake2b::mix(a, b, c, d, x, y);
 #endif
-  if constexpr (R + 1 < 12) b2b_rounds_pair<R + 1>(v, m0, m1);
-}
+  }
+};
 
 // Pair-form stock hash. The message block is base_pending[0..11] || htole32(g) || zeros, so only the
 // first two message words are non-zero: m0={pending[0..3], pending[4..7]}, m1={pending[8..11], g}.
 // Pass those two precomputed (loop-invariant across the 16-block) as m0/m1.
 // Generate the stock indexed digest with paired words, matching native 64-bit BLAKE2b.
+#if defined(MOM_SYCL_HAS_CUDA)
+[[gnu::always_inline]]
+#endif
 inline void stock_hash_words_pair(const B2bPair base_h[8], B2bPair m0, B2bPair m1, uint32_t g, uint32_t out[16]) {
   m1.hi = g; // bytes 12..15 of the block (htole32(g)); pending fills lo + m0
   B2bPair v[16];
@@ -178,7 +143,7 @@ inline void stock_hash_words_pair(const B2bPair base_h[8], B2bPair m0, B2bPair m
     mom_blake2b::mix(v[3], v[4], v[9], v[14], mw(s[14]), mw(s[15]));
   }
 #else
-  b2b_rounds_pair<0>(v, m0, m1);
+  mom_equihash::b2_tail_rounds<PairMix>(v, m0, m1, std::make_index_sequence<12>{});
 #endif
   for (unsigned w = 0; w < 8; ++w) {
     out[2 * w] = base_h[w].lo ^ v[w].lo ^ v[w + 8].lo;
@@ -245,7 +210,7 @@ inline void row_to_fields(const uint8_t row[HASH_LENGTH], uint32_t f[NLEVELS]) {
 
 // Slice four little-endian words directly into five big-endian fields using fixed shifts.
 inline void words_to_fields_25(const uint32_t* w, uint32_t f[NLEVELS]) {
-#if defined(__NVPTX__)
+#if defined(__NVPTX__) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   const uint32_t q0 = __builtin_bswap32(w[0]);
   const uint32_t q1 = __builtin_bswap32(w[1]);
   const uint32_t q2 = __builtin_bswap32(w[2]);

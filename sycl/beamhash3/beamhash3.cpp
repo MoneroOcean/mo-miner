@@ -50,7 +50,7 @@
 // - The B580's 66.3 ms is a complete solve. Its four collision rounds account for about 54 ms
 //   (14.2, 14.5, 15.3 and 10.3 ms), so faster seeding alone cannot close the gap.
 
-#include <sycl/sycl.hpp>
+#include "../lib-internal.h"
 
 #if defined(PEARLHASH_ESIMD) && !defined(MOM_SYCL_ADAPTIVECPP)
 // The build defines PEARLHASH_ESIMD only for its oneAPI ESIMD-capable worker.
@@ -58,29 +58,18 @@
 #include <sycl/ext/intel/esimd.hpp>
 #endif
 
-#include <algorithm>
-#include <array>
-#include <chrono>
 #include <cmath>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <exception>
-#include <memory>
-#include <mutex>
-#include <type_traits>
-#include <vector>
 #include "../blake2b.h"
 #include "../equihash-core.h"
 #include "../equihash-pow.h"
-#include "../lib-internal.h"
 #include "../nvidia-features.h"
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
 #include "../hiprtc-api.h"
 #endif
 #include "../nvidia-matrix.h"
-#include "../../native/consts.h"
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && defined(__acpp_if_target_sscp)
+#include "../nvidia-local-atomic.h"
+#endif
 
 namespace mom_beamhash3 {
 
@@ -325,8 +314,9 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
                                              : (size_t)compact_nbuckets(0) * COMPACT_COUNT_STRIDE * sizeof(uint32_t));
 #if defined(MOM_BEAMHASH3_ESIMD)
       auto compact_event = !use_esimd_seed ? submit_compact_seed(q, key, state.compact[0], state.compact_ns[0], wg)
-                           : battlemage    ? submit_compact_seed_esimd64(q, key, state.compact[0], state.compact_ns[0])
-                                           : submit_compact_seed_esimd(q, key, state.compact[0], state.compact_ns[0]);
+                           : battlemage
+                               ? submit_compact_seed_esimd<true>(q, key, state.compact[0], state.compact_ns[0])
+                               : submit_compact_seed_esimd<false>(q, key, state.compact[0], state.compact_ns[0]);
 #else
       // AMD HIP flushes the seed rows as 16-byte vectors too: RX 9060 XT seed 15 -> 9 ms (+5 % solves); W6800, with
       // other HIP knobs, 12 -> 7 ms. Diagnostic: MOM_BEAMHASH3_HIP_SEEDVEC=0 restores the word-wise flush.
@@ -525,12 +515,14 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     // Level 0 is never materialized: round-1 scatter regenerates each leaf at slot==index. Thereafter,
     // collision R immediately applies mix R+1 and advances into the opposite parity bucket arena. This
     // preserves the linear oslot as the tree-log source ID while eliminating levels 1..4's linear arena.
+    const auto wait_or_track = [&](sycl::event ev) {
+      if (async_pipeline) fused_tail = ev;
+      else sycl_wait_and_throw(ev, state.device);
+    };
     const uint64_t t_gen0 = prof ? mom_now_ms() : 0;
-    auto gen_clear = q.memset(state.bucket_ns[0], 0, (size_t)NBUCKETS * sizeof(uint32_t));
-    if (!async_pipeline) sycl_wait_and_throw(gen_clear, state.device);
-    auto gen_scatter = submit_mix_scatter<1>(q, nullptr, (uint32_t)NUM_ENTRIES, state.bucket[0], state.bucket_ns[0],
-                                             scatter_wg, state.prePow);
-    if (!async_pipeline) sycl_wait_and_throw(gen_scatter, state.device);
+    wait_or_track(q.memset(state.bucket_ns[0], 0, (size_t)NBUCKETS * sizeof(uint32_t)));
+    wait_or_track(submit_mix_scatter<1>(q, nullptr, (uint32_t)NUM_ENTRIES, state.bucket[0], state.bucket_ns[0],
+                                        scatter_wg, state.prePow));
     if (prof) {
       std::fprintf(stderr, "beamhash3 gen/mix/scatter r1: %llu ms\n", (unsigned long long)(mom_now_ms() - t_gen0));
       std::fflush(stderr);
@@ -544,11 +536,8 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
     // compact final merged word. Each output counter remains a linear source-ID namespace for tree logs.
     auto do_round = [&](auto Rconst) {
       constexpr unsigned R = decltype(Rconst)::value;
-      constexpr unsigned L = R - 1;
-      constexpr unsigned CUR = L & 1u;
-      constexpr unsigned NEXT = R & 1u;
-      uint32_t in_count = 0;
-      if (!async_pipeline) in_count = std::min<uint32_t>(state.mixed_count[L], (uint32_t)MIXED_CAP);
+      constexpr unsigned L = R - 1, CUR = L & 1u, NEXT = R & 1u;
+      const uint32_t in_count = async_pipeline ? 0u : std::min<uint32_t>(state.mixed_count[L], (uint32_t)MIXED_CAP);
       if constexpr (R < NUM_ROUNDS)
         if (!cuda_layout) {
           auto clear = q.memset(state.bucket_ns[NEXT], 0, (size_t)NBUCKETS * sizeof(uint32_t));
@@ -560,25 +549,19 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
         // NVIDIA keeps a linear/coalesced handoff: the direct fused random wide writes regress by
         // 8--33% there. One reusable max-stride bucket and one reusable linear arena still fit in
         // 6.76 GiB, while preserving the packed source-ID representation and fused leaf generation.
-        auto collide = submit_collide<R, false, false>(q, state.bucket[0], state.bucket_ns[0], state.linear_mixed,
-                                                       state.mixed_count + R, state.tree[R], nullptr, nullptr, wg);
-        if (async_cuda) fused_tail = collide;
-        else sycl_wait_and_throw(collide, state.device);
+        wait_or_track(submit_collide<R, false, false>(q, state.bucket[0], state.bucket_ns[0], state.linear_mixed,
+                                                      state.mixed_count + R, state.tree[R], nullptr, nullptr, wg));
         t_collide_done = prof ? mom_now_ms() : 0;
         if constexpr (R < NUM_ROUNDS) {
-          auto clear = q.memset(state.bucket_ns[0], 0, (size_t)NBUCKETS * sizeof(uint32_t));
-          if (async_cuda) fused_tail = clear;
-          else sycl_wait_and_throw(clear, state.device);
+          wait_or_track(q.memset(state.bucket_ns[0], 0, (size_t)NBUCKETS * sizeof(uint32_t)));
           const uint32_t out_count =
               async_cuda ? (uint32_t)MIXED_CAP : std::min<uint32_t>(state.mixed_count[R], (uint32_t)MIXED_CAP);
-          auto scatter =
+          wait_or_track(
               async_cuda
                   ? submit_mix_scatter<R + 1, true>(q, state.linear_mixed, out_count, state.bucket[0],
                                                     state.bucket_ns[0], scatter_wg, state.prePow, state.mixed_count + R)
                   : submit_mix_scatter<R + 1, false>(q, state.linear_mixed, out_count, state.bucket[0],
-                                                     state.bucket_ns[0], scatter_wg, state.prePow, nullptr);
-          if (async_cuda) fused_tail = scatter;
-          else sycl_wait_and_throw(scatter, state.device);
+                                                     state.bucket_ns[0], scatter_wg, state.prePow, nullptr));
         }
       } else {
         const auto submit_l0 = [&](auto l0_tag) {
@@ -586,9 +569,7 @@ int beamhash3(const unsigned, const uint32_t, const uint8_t* const input, const 
               q, state.bucket[CUR], state.bucket_ns[CUR], state.final_mixed, state.mixed_count + R, state.tree[R],
               R < NUM_ROUNDS ? state.bucket[NEXT] : nullptr, R < NUM_ROUNDS ? state.bucket_ns[NEXT] : nullptr, wg);
         };
-        auto collide = level_zero_layout ? submit_l0(std::true_type{}) : submit_l0(std::false_type{});
-        if (async_fused) fused_tail = collide;
-        else sycl_wait_and_throw(collide, state.device);
+        wait_or_track(level_zero_layout ? submit_l0(std::true_type{}) : submit_l0(std::false_type{}));
       }
       if (!async_pipeline && (prof || log)) {
         const uint32_t out = std::min<uint32_t>(state.mixed_count[R], (uint32_t)MIXED_CAP);

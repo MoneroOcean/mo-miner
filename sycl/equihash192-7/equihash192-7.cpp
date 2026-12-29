@@ -63,18 +63,6 @@
 // - The final compute event completes through the shared low-CPU wait before result-copy submission;
 //   some runtimes otherwise busy-spin while enqueuing that copy behind live kernels.
 
-#include <algorithm>
-#include <array>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <memory>
-#include <mutex>
-#include <string>
-
-#include "../equihash-pow.h"
-#include "../lib-internal.h"
-#include "../../native/consts.h"
 #include "session.h"
 
 namespace mom_equihash192_7 {
@@ -127,13 +115,9 @@ int equihash192_7(unsigned, std::uint32_t, const std::uint8_t* input, const unsi
   std::lock_guard<std::mutex> lock(state.mutex);
   std::uint8_t header[Spec::header_length];
   std::memcpy(header, input, sizeof(header));
-  // Mining and benchmark calls on HIP and Linux Alchemist queue the next header's solve (Session::queue_ready); a
-  // test, or the first call after mining, drains the queue and solves synchronously. MOM_EQUIHASH192_7_QUEUE=0 opts
-  // out.
-  static const bool queue_enabled = mom_env_flag("MOM_EQUIHASH192_7_QUEUE").value_or(true);
-  // MOM_EQUIHASH192_7_QUEUE_TEST runs a test's full solve through the queue too.
-  const bool queued = queue_enabled && (!is_test || mom_env_flag("MOM_EQUIHASH192_7_QUEUE_TEST").value_or(false)) &&
-                      state.solver.queue_ready();
+  // Mining and benchmark calls on HIP, Linux Alchemist and Linux Battlemage queue the next header's solve
+  // (Session::queue_ready); a test, or the first call after mining, drains the queue and solves synchronously.
+  const bool queued = !is_test && state.solver.queue_ready();
   if (!queued) state.solver.drain_solves();
   auto solutions = queued ? state.queued
                                 .run(state.solver, header, nonce ? *nonce : 0,

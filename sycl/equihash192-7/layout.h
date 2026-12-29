@@ -48,24 +48,15 @@ struct StagedArenaLayout {
   using Round5Layout = Round5;
   using Round6Layout = Round6;
   using Level0Record = mom_equihash::PackedBucketLevel0Record<Spec, Level0Layout::local_bits>;
-  using Round1Record =
-      mom_equihash::PackedBucketCollisionRecord<Spec, 7, Round1Layout::local_bits, Level0Layout::bucket_bits,
-                                                Level0Layout::bucket_slot_capacity>;
-  using Round2Record =
-      mom_equihash::PackedBucketCollisionRecord<Spec, 6, Round2Layout::local_bits, Round1Layout::bucket_bits,
-                                                Round1Layout::bucket_slot_capacity>;
-  using Round3Record =
-      mom_equihash::PackedBucketCollisionRecord<Spec, 5, Round3Layout::local_bits, Round2Layout::bucket_bits,
-                                                Round2Layout::bucket_slot_capacity>;
-  using Round4Record =
-      mom_equihash::PackedBucketCollisionRecord<Spec, 4, Round4Layout::local_bits, Round3Layout::bucket_bits,
-                                                Round3Layout::bucket_slot_capacity>;
-  using Round5Record =
-      mom_equihash::PackedBucketCollisionRecord<Spec, 3, Round5Layout::local_bits, Round4Layout::bucket_bits,
-                                                Round4Layout::bucket_slot_capacity>;
-  using Round6Record =
-      mom_equihash::PackedBucketCollisionRecord<Spec, 2, Round6Layout::local_bits, Round5Layout::bucket_bits,
-                                                Round5Layout::bucket_slot_capacity>;
+  template <unsigned Fields, typename Output, typename Input>
+  using Collision = mom_equihash::PackedBucketCollisionRecord<Spec, Fields, Output::local_bits, Input::bucket_bits,
+                                                               Input::bucket_slot_capacity>;
+  using Round1Record = Collision<7, Round1, Level0>;
+  using Round2Record = Collision<6, Round2, Round1>;
+  using Round3Record = Collision<5, Round3, Round2>;
+  using Round4Record = Collision<4, Round4, Round3>;
+  using Round5Record = Collision<3, Round5, Round4>;
+  using Round6Record = Collision<2, Round6, Round5>;
   using RootRecord = mom_equihash::EquihashRootRecord<Spec>;
 
   static_assert(Level0Layout::slot_count == Round1Layout::slot_count &&
@@ -81,12 +72,9 @@ struct StagedArenaLayout {
   static_assert(Layout::slot_count < (1ull << Spec::parent_ref_bits));
 #if defined(__INTEL_LLVM_COMPILER) || defined(MOM_SYCL_INTEL_LAYOUT)
   static constexpr std::size_t level0_record_bytes = 28;
-#else
-  static constexpr std::size_t level0_record_bytes = 32;
-#endif
-#if defined(__INTEL_LLVM_COMPILER) || defined(MOM_SYCL_INTEL_LAYOUT)
   static constexpr std::size_t round1_record_bytes = Round1Record::word_count * sizeof(std::uint32_t);
 #else
+  static constexpr std::size_t level0_record_bytes = 32;
   static constexpr std::size_t round1_record_bytes = 32;
 #endif
 #if defined(MOM_SYCL_HAS_HIP) || defined(__INTEL_LLVM_COMPILER) || defined(MOM_SYCL_INTEL_LAYOUT) || \
@@ -220,21 +208,19 @@ static_assert(!mom_equihash::keeps_parent_bin<CompactArena<HybridArena>::Round1R
 #endif
 
 template <typename Storage, typename Active>
+inline constexpr bool record_fits = sizeof(Storage) >= sizeof(Active) && alignof(Storage) >= alignof(Active);
+
+// Only compact round 3 checks alignment at runtime, against the actual USM base.
+template <typename Storage, typename Active, bool Compact = false>
 inline constexpr bool arena_storage_compatible =
-    sizeof(typename Storage::Level0Record) >= sizeof(typename Active::Level0Record) &&
-    alignof(typename Storage::Level0Record) >= alignof(typename Active::Level0Record) &&
-    sizeof(typename Storage::Round1Record) >= sizeof(typename Active::Round1Record) &&
-    alignof(typename Storage::Round1Record) >= alignof(typename Active::Round1Record) &&
-    sizeof(typename Storage::Round2Record) >= sizeof(typename Active::Round2Record) &&
-    alignof(typename Storage::Round2Record) >= alignof(typename Active::Round2Record) &&
+    record_fits<typename Storage::Level0Record, typename Active::Level0Record> &&
+    record_fits<typename Storage::Round1Record, typename Active::Round1Record> &&
+    record_fits<typename Storage::Round2Record, typename Active::Round2Record> &&
     sizeof(typename Storage::Round3Record) >= sizeof(typename Active::Round3Record) &&
-    alignof(typename Storage::Round3Record) >= alignof(typename Active::Round3Record) &&
-    sizeof(typename Storage::Round4Record) >= sizeof(typename Active::Round4Record) &&
-    alignof(typename Storage::Round4Record) >= alignof(typename Active::Round4Record) &&
-    sizeof(typename Storage::Round5Record) >= sizeof(typename Active::Round5Record) &&
-    alignof(typename Storage::Round5Record) >= alignof(typename Active::Round5Record) &&
-    sizeof(typename Storage::Round6Record) >= sizeof(typename Active::Round6Record) &&
-    alignof(typename Storage::Round6Record) >= alignof(typename Active::Round6Record);
+    (Compact || alignof(typename Storage::Round3Record) >= alignof(typename Active::Round3Record)) &&
+    record_fits<typename Storage::Round4Record, typename Active::Round4Record> &&
+    record_fits<typename Storage::Round5Record, typename Active::Round5Record> &&
+    record_fits<typename Storage::Round6Record, typename Active::Round6Record>;
 
 static_assert(ProductionArena::Layout::slot_count == RetryArena::Layout::slot_count);
 static_assert(arena_storage_compatible<ProductionArena, RetryArena>);
@@ -248,20 +234,7 @@ static_assert(sizeof(ProductionArena::Round5Record) >= sizeof(QueuedArena::Round
               sizeof(ProductionArena::Round6Record) >= sizeof(QueuedArena::Round6Record));
 // CompactArena's records fit in the full backing storage; HIP L3's 16-byte alignment is checked on the USM pointer.
 template <typename Storage, typename Active>
-inline constexpr bool compact_storage_compatible =
-    sizeof(typename Storage::Level0Record) >= sizeof(typename Active::Level0Record) &&
-    alignof(typename Storage::Level0Record) >= alignof(typename Active::Level0Record) &&
-    sizeof(typename Storage::Round1Record) >= sizeof(typename Active::Round1Record) &&
-    alignof(typename Storage::Round1Record) >= alignof(typename Active::Round1Record) &&
-    sizeof(typename Storage::Round2Record) >= sizeof(typename Active::Round2Record) &&
-    alignof(typename Storage::Round2Record) >= alignof(typename Active::Round2Record) &&
-    sizeof(typename Storage::Round3Record) >= sizeof(typename Active::Round3Record) &&
-    sizeof(typename Storage::Round4Record) >= sizeof(typename Active::Round4Record) &&
-    alignof(typename Storage::Round4Record) >= alignof(typename Active::Round4Record) &&
-    sizeof(typename Storage::Round5Record) >= sizeof(typename Active::Round5Record) &&
-    alignof(typename Storage::Round5Record) >= alignof(typename Active::Round5Record) &&
-    sizeof(typename Storage::Round6Record) >= sizeof(typename Active::Round6Record) &&
-    alignof(typename Storage::Round6Record) >= alignof(typename Active::Round6Record);
+inline constexpr bool compact_storage_compatible = arena_storage_compatible<Storage, Active, true>;
 #ifdef MOM_SYCL_HAS_HIP
 static_assert(compact_storage_compatible<ProductionArena, CompactArena<ProductionArena>>);
 static_assert(compact_storage_compatible<ProductionArena, CompactArena<RetryArena>>);
@@ -313,11 +286,11 @@ inline sycl::event submit_recover_leaves(
     if constexpr (resolves_right_parents<Arena>) {
       // A candidate whose last-round halves share a parent is no solution: the root rule of the full records, which
       // the root scan could apply to the left parents only.
-      ok = mom_equihash::expand_left_parent_round<typename Arena::Round6Layout, typename Arena::Round5Layout>(
-               round6, resolved + 2 * candidate, current, next, count) &&
+      ok = mom_equihash::expand_recovery_round<typename Arena::Round6Layout, typename Arena::Round5Layout>(
+               round6, current, next, count, resolved + 2 * candidate) &&
            mom_equihash::root_parents_distinct(current[0], current[1], current[2], current[3]) &&
-           mom_equihash::expand_left_parent_round<typename Arena::Round5Layout, typename Arena::Round4Layout>(
-               round5, resolved + 2 * candidate_capacity + 4 * candidate, current, next, count);
+           mom_equihash::expand_recovery_round<typename Arena::Round5Layout, typename Arena::Round4Layout>(
+               round5, current, next, count, resolved + 2 * candidate_capacity + 4 * candidate);
     } else {
       ok = mom_equihash::expand_recovery_round<typename Arena::Round6Layout>(round6, current, next, count) &&
            mom_equihash::expand_recovery_round<typename Arena::Round5Layout>(round5, current, next, count);
@@ -335,8 +308,9 @@ inline sycl::event submit_recover_leaves(
 #ifdef MOM_SYCL_HAS_HIP
     ok = ok && mom_equihash::expand_recovery_round<typename Arena::Round3Layout>(round3, current, next, count);
 #else
-    ok = ok && mom_equihash::expand_split_recovery_round<typename Arena::Round3Layout, typename Arena::Round3Record>(
-                   round3_heads, round3_tails, current, next, count);
+    ok = ok && mom_equihash::expand_recovery_round<typename Arena::Round3Layout>(
+                   mom_equihash::SplitRecordInput<typename Arena::Round3Record>{round3_heads, round3_tails}, current,
+                   next, count);
 #endif
     ok = ok && mom_equihash::expand_recovery_round<typename Arena::Round2Layout>(round2, current, next, count) &&
          mom_equihash::expand_recovery_round<typename Arena::Round1Layout>(round1, current, next, count);
@@ -386,14 +360,14 @@ inline sycl::event submit_compact_prefix(sycl::queue& queue, const typename Aren
     current[1] = mom_equihash::load_collision_right<Spec, 1>(root);
     unsigned count = 2;
     if constexpr (resolves_right_parents<Arena>) {
-      if (!mom_equihash::expand_left_parent_round<typename Arena::Round6Layout, typename Arena::Round5Layout>(
-              round6, resolved + 2 * candidate, current, next, count)) {
+      if (!mom_equihash::expand_recovery_round<typename Arena::Round6Layout, typename Arena::Round5Layout>(
+              round6, current, next, count, resolved + 2 * candidate)) {
         mom_equihash::global_atomic_u32(*misses).fetch_add(1u);
         return;
       }
       if (!mom_equihash::root_parents_distinct(current[0], current[1], current[2], current[3])) return;
-      if (!mom_equihash::expand_left_parent_round<typename Arena::Round5Layout, typename Arena::Round4Layout>(
-              round5, resolved + 2 * static_cast<std::size_t>(raw_capacity) + 4 * candidate, current, next, count)) {
+      if (!mom_equihash::expand_recovery_round<typename Arena::Round5Layout, typename Arena::Round4Layout>(
+              round5, current, next, count, resolved + 2 * static_cast<std::size_t>(raw_capacity) + 4 * candidate)) {
         mom_equihash::global_atomic_u32(*misses).fetch_add(1u);
         return;
       }

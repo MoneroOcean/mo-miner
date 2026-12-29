@@ -16,7 +16,7 @@
 // All vendors run the same complete proof pipeline and exact vectors. Compare matching binaries,
 // configurations, and steady samples before attributing a throughput difference to the backend.
 
-#include <sycl/sycl.hpp>
+#include "../lib-internal.h"
 
 #if !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(__NVPTX__) && !defined(__AMDGCN__) && \
     !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL) &&                                     \
@@ -25,24 +25,15 @@
 #define MOM_ZELHASH_INTEL_LARGE_GRF 1
 #endif
 
-#include <algorithm>
-#include <array>
 #include <cmath>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <limits>
-#include <memory>
-#include <mutex>
-#include <vector>
 
 #include "../blake2b.h"
 #include "../equihash-core.h"
 #include "../equihash-pow.h"
-#include "../lib-internal.h"
 #include "../nvidia-features.h"
-#include "../../native/consts.h"
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && defined(__acpp_if_target_sscp)
+#include "../nvidia-matrix.h"
+#endif
 
 namespace mom_zelhash {
 
@@ -194,26 +185,21 @@ int zelhash(const unsigned, const uint32_t, const uint8_t* const input, const un
   lv.parent_snap = state.parent_snap;
 #endif
   auto submit_recovery = [&](uint32_t count, const uint32_t* device_count) {
+    const auto call = [&](auto compact_tag, auto packed_tag) {
+      return submit_recover<decltype(compact_tag)::value, decltype(packed_tag)::value>(
+          q, lv, state.nslots, state.ref, count, state.cand, state.cand_count, State::CAND_CAP, wg,
+          state.slot_capacity, device_count);
+    };
 #if defined(MOM_SYCL_HAS_CUDA)
-    if (state.cuda_direct)
-      return submit_recover<true, true>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count,
-                                        State::CAND_CAP, wg, state.slot_capacity, device_count);
-    if (state.gpu_compact)
-      return submit_recover<true>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count, State::CAND_CAP,
-                                  wg, state.slot_capacity, device_count);
-    return submit_recover<false>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count, State::CAND_CAP,
-                                 wg, state.slot_capacity, device_count);
+    if (state.cuda_direct) return call(std::true_type{}, std::true_type{});
+    return state.gpu_compact ? call(std::true_type{}, std::false_type{}) : call(std::false_type{}, std::false_type{});
 #elif defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP)
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-    if (state.packed_l2)
-      return submit_recover<true, true>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count,
-                                        State::CAND_CAP, wg, state.slot_capacity, device_count);
+    if (state.packed_l2) return call(std::true_type{}, std::true_type{});
 #endif
-    return submit_recover<true>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count, State::CAND_CAP,
-                                wg, state.slot_capacity, device_count);
+    return call(std::true_type{}, std::false_type{});
 #else
-    return submit_recover<false>(q, lv, state.nslots, state.ref, count, state.cand, state.cand_count, State::CAND_CAP,
-                                 wg, state.slot_capacity, device_count);
+    return call(std::false_type{}, std::false_type{});
 #endif
   };
 

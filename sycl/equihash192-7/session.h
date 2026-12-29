@@ -1,26 +1,13 @@
 #pragma once
 
-#include <sycl/sycl.hpp>
-
-#include <algorithm>
-#include <array>
-#include <chrono>
-#include <cstdio>
-#include <cstdlib>
-#include <cstdint>
-#include <cstring>
-#include <stdexcept>
-#include <string>
-#include <type_traits>
-#include <vector>
-
 #include "../lib-internal.h"
+
+#include "../equihash-pow.h"
 #include "../nvidia-features.h"
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
 #ifndef __HIP_PLATFORM_AMD__
 #define __HIP_PLATFORM_AMD__
 #endif
-#include "../amd-features.h"
 #include "../hiprtc-api.h"
 #endif
 #include "layout.h"
@@ -33,6 +20,8 @@ constexpr unsigned default_round0_partitions = 8;
 constexpr unsigned default_round0_partitions = 2;
 #endif
 
+// Compact parent-bin records on HIP and Battlemage. Both CUDA workers keep their slot rounds: on DPC++ CUDA the compact
+// records solved 8.8 % (RTX 5060 Ti; 11.4 % with left-parent last rounds) and 20.3 % (RTX 4060 Ti) slower.
 #if !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_SYCL_PORTABLE_OPENCL) && \
     (defined(MOM_SYCL_HAS_HIP) || defined(MOM_EQUIHASH192_7_TILED_ARENA))
 #define MOM_EQUIHASH192_7_HAS_COMPACT
@@ -82,6 +71,17 @@ public:
         level_zero_(sycl_is_level_zero_gpu(device)), tiled_(tiled_hybrid_fits(device)) {
 #ifdef MOM_SYCL_HAS_HIP
     cache_partition_inputs_ = device.get_info<sycl::info::device::local_mem_size>() >= required_cache_local_bytes;
+#elif defined(MOM_EQUIHASH192_7_HAS_COMPACT)
+    // Untiled hybrid rounds 0-2 share a 2,308-slot layout. Six words per slot fit alongside the heads and links
+    // in 64 KiB with one range. Round 0 leaves the leaf index in global storage for recovery.
+    constexpr auto bytes = std::max({
+        mom_equihash::cached_collision_local_bytes<HybridArena::Level0Layout, 1, 6>,
+        mom_equihash::cached_collision_local_bytes<HybridArena::Round1Layout, 1, HybridArena::Round1Record::word_count>,
+        mom_equihash::cached_collision_local_bytes<HybridArena::Round2Layout, 1, HybridArena::Round2Record::word_count>,
+    });
+    static_assert(bytes == 64104);
+    cache_hybrid_ = mom_is_linux_alchemist(device) &&
+                    sycl_workgroup_fits(device, std::max({Round0WorkGroup, Round1WorkGroup, Round2WorkGroup}), bytes);
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
     try {
@@ -97,10 +97,26 @@ public:
     debug_log_ = mom_parse_env_ulong("log_level", log_level) && log_level >= 3;
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-    cuda_ranges_ = cuda_ranges_sm(mom::nvidia::compute_capability(device));
-    cuda_wide_ranges_ = cuda_wide_ranges_sm(mom::nvidia::compute_capability(device));
+    cuda_sm_ = mom::nvidia::compute_capability(device);
+    cuda_ranges_ = cuda_ranges_sm(cuda_sm_);
+    cuda_wide_ranges_ = cuda_wide_ranges_sm(cuda_sm_);
+    // MOM_EQUIHASH192_7_CUDA_RANGES=0, 1 or 2 (ranges on the wide counts) overrides the choice, so that a card outside
+    // cuda_ranges_sm can check the ranged rounds.
+    if (unsigned long ranges = 0; mom_parse_env_ulong("MOM_EQUIHASH192_7_CUDA_RANGES", ranges)) {
+      cuda_ranges_ = ranges >= 1;
+      cuda_wide_ranges_ = ranges >= 2;
+    }
+    // The ranged rounds write round-3 heads only (submit_solve); cuda_wide_ranges_ implies cuda_ranges_.
+    head_only_round3_ = cuda_ranges_;
+    // RetryArena (13-bit) caches selected partner records in local memory (<= 48 KiB per work-group) on ranged SMs;
+    // select_cuda_arena measures 12-bit uncached against 13-bit cached with exact proof verification.
+    cuda_cache_ = cuda_ranges_;
+    if (const auto cache = mom_env_flag("MOM_EQUIHASH192_7_CUDA_CACHE")) cuda_cache_ = *cache;
+    if (cuda_cache_ && device.get_info<sycl::info::device::local_mem_size>() < cuda_cached_local_bytes())
+      cuda_cache_ = false;
 #elif defined(MOM_SYCL_HAS_CUDA) // the device query exists only in CUDA workers (nvidia-features.h)
-    // DPC++ measures no CUDA layout. SM 8.9 starts on the 13-bit one (RTX 4060 Ti +9.0% same-session over 12-bit).
+    // DPC++ measures no CUDA layout. SM 8.9 starts on the 13-bit one (RTX 4060 Ti +9.0% same-session over 12-bit);
+    // 512-lane collision groups regressed RTX 4060 Ti by -4.7% (23.14 -> 22.05 I/s) and stay off.
     if (mom_is_cuda(device) && mom::nvidia::compute_capability(device) == 89) cuda_arena_ = 1;
     head_only_round3_ = mom_is_cuda(device);
 #endif
@@ -146,30 +162,8 @@ public:
     if (compact_) {
 #endif
       try {
-        std::vector<Solution> solutions = [&] {
-#ifdef MOM_SYCL_HAS_HIP
-          // init_compact() requires cache_partition_inputs_ on HIP, so compact HIP arenas always run cached.
-          if (compact_left_parent_)
-            return wide_start_ ? run_layout<CompactWideLeftArena, true>(header)
-                               : run_layout<CompactProdLeftArena, true>(header);
-          return wide_start_ ? run_layout<CompactArena<RetryArena>, true>(header)
-                             : run_layout<CompactArena<Arena>, true>(header);
-#elif defined(MOM_EQUIHASH192_7_TILED_ARENA)
-          if (tiled_) return run_layout<CompactArena<TiledHybridArena>, false>(header);
-          return run_layout<CompactArena<HybridArena>, false>(header);
-#endif
-        }();
-        if (mom_env_flag("MOM_EQUIHASH192_7_COMPACT_COMPARE").value_or(false)) {
-          const auto reference = run_slots();
-          const bool same =
-              solutions.size() == reference.size() &&
-              std::equal(solutions.begin(), solutions.end(), reference.begin(),
-                         [](const Solution& a, const Solution& b) { return a.encoded == b.encoded; });
-          std::fprintf(stderr, "Equihash192_7 compact compare: compact %zu slot %zu%s\n", solutions.size(),
-                       reference.size(), same ? "" : " DIFFER");
-          if (!same) throw std::runtime_error("Equihash(192,7) compact and slot proofs differ");
-        }
-        return solutions;
+        return with_compact_arena(
+            [&]<typename Active, bool CacheInput>() { return run_layout<Active, CacheInput>(header); });
       } catch (const BucketArenaOverflow&) {
         // Any compact overflow, parent-bin miss, or root-capacity breach falls back to the slot solver.
       }
@@ -179,9 +173,32 @@ public:
   }
 
 private:
+#ifdef MOM_EQUIHASH192_7_HAS_COMPACT
+  // Call solve.template operator()<Arena, CacheInput>() with the compact arena this session solves on: Battlemage's by
+  // its tiles; HIP's (always cached: init_compact requires cache_partition_inputs_) by its start width, with
+  // left-parent last rounds where init_compact chose them.
+  template <typename Solve> decltype(auto) with_compact_arena(Solve&& solve) {
+#ifdef MOM_EQUIHASH192_7_TILED_ARENA
+    if (tiled_) return solve.template operator()<CompactArena<TiledHybridArena>, false>();
+    return solve.template operator()<CompactArena<HybridArena>, false>();
+#else
+    if (compact_left_parent_)
+      return wide_start_ ? solve.template operator()<CompactWideLeftArena, true>()
+                         : solve.template operator()<CompactProdLeftArena, true>();
+    return wide_start_ ? solve.template operator()<CompactArena<RetryArena>, true>()
+                       : solve.template operator()<CompactArena<Arena>, true>();
+#endif
+  }
+#endif
+
   template <bool CacheInput>
   // Retry the same header after bounded arena overflow; explicit diagnostic layout overrides stay strict.
   std::vector<Solution> run_with_cache(const std::uint8_t (&header)[Spec::header_length]) {
+    const auto try_pair = [&](auto first_tag, auto second_tag) {
+      try {
+        return run_layout<decltype(first_tag), CacheInput>(header);
+      } catch (const BucketArenaOverflow&) { return run_layout<decltype(second_tag), CacheInput>(header); }
+    };
 #ifndef MOM_SYCL_HAS_HIP
     if (mom_env_flag("MOM_EQUIHASH192_7_HYBRID_ARENA").value_or(false))
       return run_layout<HybridArena, CacheInput>(header);
@@ -207,11 +224,7 @@ private:
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
         if (cuda_arena_ < 0) return select_cuda_arena<CacheInput>(header);
 #endif
-        if (cuda_arena_ == 1) {
-          try {
-            return run_layout<RetryArena, CacheInput>(header);
-          } catch (const BucketArenaOverflow&) { return run_layout<Arena, CacheInput>(header); }
-        }
+        if (cuda_arena_ == 1) return try_pair(RetryArena{}, Arena{});
       }
     }
 #if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
@@ -222,21 +235,13 @@ private:
 #endif
         return run_layout<HybridArena, CacheInput>(header);
       } catch (const BucketArenaOverflow&) {
-        try {
-          return run_layout<RetryArena, CacheInput>(header);
-        } catch (const BucketArenaOverflow&) {
-          if constexpr (std::is_same_v<Arena, RetryArena>) throw;
-          return run_layout<Arena, CacheInput>(header);
-        }
+        if constexpr (std::is_same_v<Arena, RetryArena>) return run_layout<RetryArena, CacheInput>(header);
+        return try_pair(RetryArena{}, Arena{});
       }
     }
 #endif
-    try {
-      return run_layout<Arena, CacheInput>(header);
-    } catch (const BucketArenaOverflow&) {
-      if constexpr (std::is_same_v<Arena, RetryArena>) throw;
-      return run_layout<RetryArena, CacheInput>(header);
-    }
+    if constexpr (std::is_same_v<Arena, RetryArena>) return run_layout<Arena, CacheInput>(header);
+    else return try_pair(Arena{}, RetryArena{});
   }
 
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
@@ -290,10 +295,6 @@ private:
   template <typename ActiveArena, bool CacheInput>
   // Run all collision stages in compatible retained storage, then recover, verify, and deduplicate roots.
   std::vector<Solution> run_layout(const std::uint8_t (&header)[Spec::header_length]) {
-    constexpr unsigned forced_rank = is_hybrid_arena<ActiveArena>                 ? 1u
-                                     : ActiveArena::Layout::bucket_bits == 13     ? 2u
-                                                                                  : 3u;
-    if (forced_overflow() >= forced_rank) throw BucketArenaOverflow(" (test)");
     const auto started = std::chrono::steady_clock::now();
     const bool profile = mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false) && profile_reports_ < 8;
     if (profile) { ++profile_reports_; }
@@ -307,13 +308,22 @@ private:
     MomSyclHostTransferGuard input_transfer(queue_, "equihash192_7 input upload");
     std::array<sycl::event, 9> stages;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-    if constexpr (std::is_same_v<ActiveArena, ProductionArena> || std::is_same_v<ActiveArena, RetryArena>) {
+    if constexpr (std::is_same_v<ActiveArena, RetryArena> || std::is_same_v<ActiveArena, ProductionArena>) {
+      if constexpr (std::is_same_v<ActiveArena, RetryArena>) {
+        if (cuda_ranges_ && cuda_cache_) {
+          submit_solve<ActiveArena, true, true, false>(header, input.data(), stages);
+          goto submitted;
+        }
+      }
       if (cuda_wide_ranges_) submit_solve<ActiveArena, CacheInput, true, true>(header, input.data(), stages);
       else if (cuda_ranges_) submit_solve<ActiveArena, CacheInput, true>(header, input.data(), stages);
       else submit_solve<ActiveArena, CacheInput>(header, input.data(), stages);
     } else
 #endif
       submit_solve<ActiveArena, CacheInput>(header, input.data(), stages);
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  submitted:
+#endif
     // A D2H submission behind live kernels can itself busy-spin. Complete recovery first so the
     // low-CPU result-copy wait starts after submission has become nonblocking.
     sycl_wait_and_throw(stages.back(), queue_.get_device());
@@ -327,6 +337,38 @@ private:
     const unsigned bits = Wide && ActiveArena::Layout::bucket_bits == 12 ? 13 : ActiveArena::Layout::bucket_bits;
     return 1u << ((round < 4 ? 15 : 14) - bits);
   }
+
+  // Minimum bin ranges per bucket so every 13-bit RetryArena cached collision round fits CUDA's 48 KiB default
+  // per-work-group local-memory limit (48,644 / 47,532 / 48,644 / 43,696 / 43,696 / 43,696 B).
+  static constexpr unsigned cuda_cached_partitions(const unsigned round) {
+    return round == 1 ? 5u : round < 3 ? 4u : round < 6 ? 3u : 2u;
+  }
+
+  template <typename ActiveArena, unsigned P0, unsigned P1, unsigned P2, unsigned P3, unsigned P4, unsigned P5,
+            unsigned R3Words = ActiveArena::Round3Record::word_count>
+  static constexpr std::size_t cached_arena_local_bytes() {
+    return std::max({
+        mom_equihash::cached_collision_local_bytes<typename ActiveArena::Level0Layout, P0, 6>,
+        mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round1Layout, P1,
+                                                   ActiveArena::Round1Record::word_count>,
+        mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round2Layout, P2,
+                                                   ActiveArena::Round2Record::word_count>,
+        mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round3Layout, P3, R3Words>,
+        mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round4Layout, P4,
+                                                   ActiveArena::Round4Record::word_count>,
+        mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round5Layout, P5,
+                                                   ActiveArena::Round5Record::word_count>,
+    });
+  }
+
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  static constexpr std::size_t cuda_cached_local_bytes() {
+    return cached_arena_local_bytes<RetryArena, cuda_cached_partitions(0), cuda_cached_partitions(1),
+                                    cuda_cached_partitions(2), cuda_cached_partitions(3), cuda_cached_partitions(4),
+                                    cuda_cached_partitions(5), 4>();
+  }
+  static_assert(cuda_cached_local_bytes() <= 48u * 1024u);
+#endif
 
   // HIP partitions per bucket of round `round` (0-5): 8/8/8/8/4/4 (round 0: Round0Partitions); the 13-bit layout takes
   // cuda_range_partitions' 4/4/4/4/2/2, half the key rescans, which its cached inputs still fit (60,500 of 64 KiB).
@@ -364,161 +406,177 @@ private:
     input[9] = mom_equihash::load32_le(header + 136);
     queue_.memcpy(input_, input, 10 * sizeof(std::uint64_t));
     clear();
-    stages[0] = mom_equihash::submit_generation_bucketed_full<Spec, ActiveRound0>(queue_, input_, input_ + 8, level0,
-                                                                                  counts_[0], overflow_);
-    constexpr unsigned round0_partitions = CudaRanges ? cuda_range_partitions<ActiveArena, Wide>(0)
+    stages[0] = mom_equihash::submit_generation_bucketed<Spec, ActiveRound0>(queue_, input_, input_ + 8, level0,
+                                                                             counts_[0], overflow_);
+    constexpr bool cuda_cached = CudaRanges && CacheInput;
+    constexpr unsigned round0_partitions = cuda_cached ? cuda_cached_partitions(0)
+                                           : CudaRanges ? cuda_range_partitions<ActiveArena, Wide>(0)
                                            : is_hybrid_arena<ActiveArena> ? 2
 #ifdef MOM_SYCL_HAS_HIP
                                                                           : hip_partitions<ActiveArena>(0);
 #else
                                                                           : Round0Partitions;
 #endif
-#ifdef MOM_SYCL_HAS_HIP
-    if constexpr (compact<ActiveArena> && CacheInput)
-      stages[1] = mom_equihash::submit_bucket_round_bucketed_full<
-          Spec, ActiveRound0, ActiveRound1, typename ActiveArena::Round1Record, round0_partitions, false, true>(
+    const auto first_round = [&]<unsigned Parts, bool NonCoherent = false, bool Cache = false, bool Warp = false> {
+      return mom_equihash::submit_bucket_round_bucketed_full<
+          Spec, ActiveRound0, ActiveRound1, typename ActiveArena::Round1Record, Parts, NonCoherent, Cache, Warp>(
           queue_, level0, counts_[0], round1, counts_[1], overflow_);
+    };
+#if defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    // DPC++ already runs all subsequent rounds flat; single-range round 0 removes the duplicate L0 key scan.
+    if (mom_is_cuda(queue_.get_device()))
+      stages[1] = first_round.template operator()<1>();
     else
 #endif
-      stages[1] = mom_equihash::submit_bucket_round_bucketed_full<
-          Spec, ActiveRound0, ActiveRound1, typename ActiveArena::Round1Record, round0_partitions, CudaRanges>(
-          queue_, level0, counts_[0], round1, counts_[1], overflow_);
-    const auto round = [&](const auto active_bits, const auto partitions, auto in_layout, auto out_layout,
-                           auto out_record_tag, const auto* in_records, const std::uint32_t* in_counts,
-                           auto out_records, std::uint32_t* out_counts) {
-      constexpr unsigned Bits = decltype(active_bits)::value;
-      [[maybe_unused]] constexpr unsigned Parts = decltype(partitions)::value;
-      using L1 = decltype(in_layout);
-      using L2 = decltype(out_layout);
-      using R1 = std::remove_const_t<std::remove_reference_t<decltype(in_records[0])>>;
-      using R2 = std::remove_pointer_t<decltype(out_record_tag)>;
 #ifdef MOM_SYCL_HAS_HIP
-      return mom_equihash::submit_collision_round_bucketed_partitioned<Spec, Bits, L1, L2, R1, R2, Parts, CacheInput>(
-          queue_, in_records, in_counts, out_records, out_counts, overflow_);
-#else
-      // Bits (the input's fields) 7, 6, 4 and 3 are rounds 1, 2, 4 and 5.
-      if constexpr (CudaRanges)
-        return mom_equihash::submit_collision_round_bucketed_partitioned<
-            Spec, Bits, L1, L2, R1, R2, cuda_range_partitions<ActiveArena, Wide>(Bits >= 6 ? 1 : 4), false, false,
-            true>(queue_, in_records, in_counts, out_records, out_counts, overflow_);
-#if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
-      if (level_zero_)
-        return mom_equihash::submit_collision_round_bucketed_partitioned<Spec, Bits, L1, L2, R1, R2, Parts>(
-            queue_, in_records, in_counts, out_records, out_counts, overflow_);
+    if constexpr (compact<ActiveArena> && CacheInput)
+      stages[1] = first_round.template operator()<round0_partitions, false, true>();
+    else
+#elif defined(MOM_EQUIHASH192_7_HAS_COMPACT)
+    // One group per bucket avoids a second key scan and per-record selection atomic. Battlemage's tiled compact
+    // rounds use just the heads and links (8,960 bytes). Alchemist also stages the untiled inputs for partner loads.
+    constexpr bool tiled_compact = std::is_same_v<ActiveArena, CompactArena<TiledHybridArena>>;
+    constexpr bool hybrid_slots = std::is_same_v<ActiveArena, HybridArena> || std::is_same_v<ActiveArena, QueuedArena>;
+    if ((tiled_compact && single_range_) || (hybrid_slots && cache_hybrid_))
+      stages[1] = first_round.template operator()<1, false, hybrid_slots>();
+    else
 #endif
-      return mom_equihash::submit_collision_round_bucketed<Spec, Bits, L1, L2, R1, R2>(
-          queue_, in_records, in_counts, out_records, out_counts, overflow_);
+      stages[1] = first_round.template operator()<
+          round0_partitions, CudaRanges && !cuda_cached, cuda_cached, cuda_cached>();
+
+    // The input record determines the field count and the adjacent count buffers.
+    // Round 3 can have split storage, so its output argument need not be a record pointer.
+    // On CUDA, the split third round may omit its tails. Recovery reconstructs only the ones it reads.
+#ifndef MOM_SYCL_HAS_HIP
+    const bool head_only = !compact<ActiveArena> && (CudaRanges || head_only_round3_);
+#endif
+    const auto round = [&]<unsigned Parts, typename L1, typename L2, typename Stored>(const Stored* in, auto out) {
+      constexpr bool split = std::is_same_v<Stored, mom_equihash::SplitRecordHead>;
+      using R1 = std::conditional_t<split, typename ActiveArena::Round3Record, Stored>;
+      constexpr unsigned Bits = R1::field_count, r = Spec::rounds - Bits;
+      using R2 = std::conditional_t<r == 2, typename ActiveArena::Round3Record, std::remove_pointer_t<decltype(out)>>;
+      const auto partitioned =
+          [&]<unsigned N, bool Cache = false, bool Warp = false, bool NonCoherent = false, typename Launch = L1> {
+#ifndef MOM_SYCL_HAS_HIP
+        if constexpr (split)
+          return mom_equihash::submit_split_collision_round_bucketed_partitioned<Spec, Launch, L2, R1, R2, N, Cache,
+                                                                                 Warp, NonCoherent, !CudaRanges>(
+              queue_, in, compact<ActiveArena> ? nullptr : round3_tails_.get(), counts_[r], out, counts_[r + 1],
+              overflow_);
+        else
+#endif
+          return mom_equihash::submit_collision_round_bucketed_partitioned<Spec, Bits, Launch, L2, R1, R2, N, Cache,
+                                                                           Warp, NonCoherent>(
+              queue_, in, counts_[r], out, counts_[r + 1], overflow_);
+      };
+#ifdef MOM_SYCL_HAS_HIP
+      return partitioned.template operator()<Parts, CacheInput>();
+#else
+      if constexpr (cuda_cached) {
+#if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+        // Two 640-lane groups fit SM 8.6's thread and shared-memory limits in cached rounds 1 and 2.
+        if constexpr (r == 1 || r == 2) {
+          if (cuda_sm_ == 86)
+            return partitioned
+                .template operator()<cuda_cached_partitions(r), true, true, false, LaunchLayout<640, L1>>();
+        }
+#endif
+        return partitioned.template operator()<cuda_cached_partitions(r), true, true>();
+      } else if constexpr (CudaRanges)
+        return partitioned.template operator()<cuda_range_partitions<ActiveArena, Wide>(r), false, false, true>();
+      else if constexpr (split) {
+        if constexpr (compact<ActiveArena>) return partitioned.template operator()<Parts>();
+        else {
+          const auto flat = [&]<bool Ties> {
+            return mom_equihash::submit_split_collision_round_bucketed<Spec, L1, L2, R1, R2, Ties>(
+                queue_, in, round3_tails_, counts_[r], out, counts_[r + 1], overflow_);
+          };
+          if (head_only) return flat.template operator()<false>();
+#if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
+          if (level_zero_) return partitioned.template operator()<Parts>();
+#endif
+          return flat.template operator()<true>();
+        }
+      } else {
+#if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
+#ifdef MOM_EQUIHASH192_7_HAS_COMPACT
+        if constexpr (hybrid_slots && L1::bucket_bits == 14) {
+          if (cache_hybrid_) return partitioned.template operator()<1, true>();
+        }
+        const bool single_range = tiled_compact && L1::bucket_bits == 14 && single_range_;
+        if (level_zero_ && !single_range)
+#else
+        if (level_zero_)
+#endif
+          return partitioned.template operator()<Parts>();
+#endif
+        return mom_equihash::submit_collision_round_bucketed<Spec, Bits, L1, L2, R1, R2>(queue_, in, counts_[r], out,
+                                                                                         counts_[r + 1], overflow_);
+      }
 #endif
     };
-    constexpr unsigned round1_parts =
 #ifdef MOM_SYCL_HAS_HIP
-        hip_partitions<ActiveArena>(1);
+    constexpr unsigned round1_parts = hip_partitions<ActiveArena>(1);
+    constexpr unsigned round2_parts = hip_partitions<ActiveArena>(2);
+    constexpr unsigned late_parts = hip_partitions<ActiveArena>(4);
 #else
-        1u << (15 - ActiveRound1::bucket_bits);
+    constexpr unsigned round1_parts = 1u << (15 - ActiveRound1::bucket_bits);
+    constexpr unsigned round2_parts = is_hybrid_arena<ActiveArena> ? 2u : 4u;
+    constexpr unsigned late_parts = 2u;
 #endif
-    constexpr unsigned round2_parts =
+    stages[2] = round.template operator()<round1_parts, ActiveRound1, ActiveRound2>(round1, round2);
 #ifdef MOM_SYCL_HAS_HIP
-        hip_partitions<ActiveArena>(2);
-#else
-        is_hybrid_arena<ActiveArena> ? 2u : 4u;
-#endif
-    constexpr unsigned late_parts =
-#ifdef MOM_SYCL_HAS_HIP
-        hip_partitions<ActiveArena>(4);
-#else
-        2u;
-#endif
-    stages[2] = round(std::integral_constant<unsigned, 7>{}, std::integral_constant<unsigned, round1_parts>{},
-                      ActiveRound1{}, ActiveRound2{}, round2, round1, counts_[1], round2, counts_[2]);
-#ifdef MOM_SYCL_HAS_HIP
+    constexpr unsigned round3_parts = hip_partitions<ActiveArena>(3);
+    const auto default_r2 = [&] {
+      return round.template operator()<round2_parts, ActiveRound2, ActiveRound3>(round2, round3);
+    };
+    const auto default_r3 = [&] {
+      return round.template operator()<round3_parts, ActiveRound3, ActiveRound4>(round3, round4);
+    };
     if constexpr (compact<ActiveArena> && ActiveArena::Layout::bucket_bits == 13 && CacheInput) {
-      if (compact_l2_two_part_) {
-        using CappedL2 = mom_equihash::CappedSelection<ActiveRound2, compact_l2_two_part_cap>;
-        stages[3] = mom_equihash::submit_collision_round_bucketed_partitioned<
-            Spec, 6, CappedL2, ActiveRound3, typename ActiveArena::Round2Record, typename ActiveArena::Round3Record,
-            2u, true>(queue_, round2, counts_[2], round3, counts_[3], overflow_);
-      } else {
-        stages[3] = round(std::integral_constant<unsigned, 6>{}, std::integral_constant<unsigned, round2_parts>{},
-                          ActiveRound2{}, ActiveRound3{}, round3, round2, counts_[2], round3, counts_[3]);
-      }
-      if (compact_l3_two_part_) {
-        stages[4] = mom_equihash::submit_collision_round_bucketed_partitioned<
-            Spec, 5, ActiveRound3, ActiveRound4, typename ActiveArena::Round3Record, typename ActiveArena::Round4Record,
-            2u, true>(queue_, round3, counts_[3], round4, counts_[4], overflow_);
-      } else {
-        stages[4] = round(std::integral_constant<unsigned, 5>{},
-                          std::integral_constant<unsigned, hip_partitions<ActiveArena>(3)>{}, ActiveRound3{},
-                          ActiveRound4{}, round4, round3, counts_[3], round4, counts_[4]);
-      }
+      using CappedL2 = mom_equihash::CappedSelection<ActiveRound2, compact_l2_two_part_cap>;
+      stages[3] = compact_l2_two_part_ ? round.template operator()<2, CappedL2, ActiveRound3>(round2, round3)
+                                      : default_r2();
+      stages[4] = compact_l3_two_part_ ? round.template operator()<2, ActiveRound3, ActiveRound4>(round3, round4)
+                                      : default_r3();
     } else {
-      stages[3] = round(std::integral_constant<unsigned, 6>{}, std::integral_constant<unsigned, round2_parts>{},
-                        ActiveRound2{}, ActiveRound3{}, round3, round2, counts_[2], round3, counts_[3]);
-      stages[4] = round(std::integral_constant<unsigned, 5>{},
-                        std::integral_constant<unsigned, hip_partitions<ActiveArena>(3)>{}, ActiveRound3{},
-                        ActiveRound4{}, round4, round3, counts_[3], round4, counts_[4]);
+      stages[3] = default_r2();
+      stages[4] = default_r3();
     }
 #else
-    // head_only_round3_ is set on DPC++ CUDA devices only, which never take compact, Level Zero or ranged rounds.
-    const bool head_only = !compact<ActiveArena> && !CudaRanges && head_only_round3_;
-    if constexpr (compact<ActiveArena>) {
-      stages[3] = round(std::integral_constant<unsigned, 6>{}, std::integral_constant<unsigned, 2>{}, ActiveRound2{},
-                        ActiveRound3{}, static_cast<typename ActiveArena::Round3Record*>(nullptr), round2, counts_[2],
-                        mom_equihash::SplitRecordHeadOutput{round3_heads_.get()}, counts_[3]);
-      stages[4] = mom_equihash::submit_split_collision_round_bucketed_partitioned<
-          Spec, ActiveRound3, ActiveRound4, typename ActiveArena::Round3Record, typename ActiveArena::Round4Record, 4>(
-          queue_, round3_heads_.get(), nullptr, counts_[3], round4, counts_[4], overflow_);
-    } else {
-      const mom_equihash::SplitRecordOutput round3{round3_heads_, round3_tails_};
-      if (head_only)
-        stages[3] = mom_equihash::submit_collision_round_bucketed<Spec, 6, ActiveRound2, ActiveRound3,
-                                                                  typename ActiveArena::Round2Record,
-                                                                  typename ActiveArena::Round3Record>(
-            queue_, round2, counts_[2], mom_equihash::SplitRecordHeadOutput{round3_heads_}, counts_[3], overflow_);
-      else
-        stages[3] =
-            round(std::integral_constant<unsigned, 6>{}, std::integral_constant<unsigned, round2_parts>{},
-                  ActiveRound2{}, ActiveRound3{}, (typename ActiveArena::Round3Record*)nullptr, round2, counts_[2],
-                  round3, counts_[3]);
-      if constexpr (CudaRanges)
-        stages[4] = mom_equihash::submit_split_collision_round_bucketed_partitioned<
-            Spec, ActiveRound3, ActiveRound4, typename ActiveArena::Round3Record, typename ActiveArena::Round4Record,
-            cuda_range_partitions<ActiveArena, Wide>(3), false, false, true>(queue_, round3_heads_, round3_tails_,
-                                                                             counts_[3], round4, counts_[4], overflow_);
-      else if (head_only)
-        stages[4] = mom_equihash::submit_split_collision_round_bucketed<Spec, ActiveRound3, ActiveRound4,
-                                                                        typename ActiveArena::Round3Record,
-                                                                        typename ActiveArena::Round4Record, false>(
-            queue_, round3_heads_, round3_tails_, counts_[3], round4, counts_[4], overflow_);
-      else
-#if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
-        stages[4] =
-            level_zero_
-                ? mom_equihash::submit_split_collision_round_bucketed_partitioned<
-                      Spec, ActiveRound3, ActiveRound4, typename ActiveArena::Round3Record,
-                      typename ActiveArena::Round4Record, 4>(queue_, round3_heads_, round3_tails_, counts_[3], round4,
-                                                             counts_[4], overflow_)
-                : mom_equihash::submit_split_collision_round_bucketed<Spec, ActiveRound3, ActiveRound4,
-                                                                      typename ActiveArena::Round3Record,
-                                                                      typename ActiveArena::Round4Record>(
-                      queue_, round3_heads_, round3_tails_, counts_[3], round4, counts_[4], overflow_);
-#else
-        stages[4] = mom_equihash::submit_split_collision_round_bucketed<Spec, ActiveRound3, ActiveRound4,
-                                                                        typename ActiveArena::Round3Record,
-                                                                        typename ActiveArena::Round4Record>(
-            queue_, round3_heads_, round3_tails_, counts_[3], round4, counts_[4], overflow_);
+    const mom_equihash::SplitRecordHeadOutput heads{round3_heads_};
+    if constexpr (compact<ActiveArena> || CudaRanges)
+      stages[3] =
+          round.template operator()<compact<ActiveArena> ? 2 : round2_parts, ActiveRound2, ActiveRound3>(round2, heads);
+    else if (head_only)
+      stages[3] = mom_equihash::submit_collision_round_bucketed<
+          Spec, 6, ActiveRound2, ActiveRound3, typename ActiveArena::Round2Record, typename ActiveArena::Round3Record>(
+          queue_, round2, counts_[2], heads, counts_[3], overflow_);
+    else
+      stages[3] = round.template operator()<round2_parts, ActiveRound2, ActiveRound3>(
+          round2, mom_equihash::SplitRecordOutput{round3_heads_, round3_tails_});
+    stages[4] = round.template operator()<4, ActiveRound3, ActiveRound4>(round3_heads_.get(), round4);
 #endif
-    }
-#endif
-    stages[5] = round(std::integral_constant<unsigned, 4>{}, std::integral_constant<unsigned, late_parts>{},
-                      ActiveRound4{}, ActiveRound5{}, round5, round4, counts_[4], round5, counts_[5]);
-    stages[6] = round(std::integral_constant<unsigned, 3>{}, std::integral_constant<unsigned, late_parts>{},
-                      ActiveRound5{}, ActiveRound6{}, round6, round5, counts_[5], round6, counts_[6]);
+    stages[5] = round.template operator()<late_parts, ActiveRound4, ActiveRound5>(round4, round5);
+    stages[6] = round.template operator()<late_parts, ActiveRound5, ActiveRound6>(round5, round6);
     // A CudaRanges bin range past its selected slots counts as an arena overflow: the header re-runs on the other
     // layout.
-    if constexpr (CudaRanges)
+    if constexpr (cuda_cached)
+      stages[7] = mom_equihash::submit_zero_root_round_bucketed_partitioned<
+          Spec, ActiveRound6, typename ActiveArena::Round6Record, cuda_cached_partitions(6), true, true>(
+          queue_, round6, counts_[6], roots_, root_count_, root_capacity, overflow_);
+    else if constexpr (CudaRanges)
       stages[7] = mom_equihash::submit_zero_root_round_bucketed_partitioned<
           Spec, ActiveRound6, typename ActiveArena::Round6Record, cuda_range_partitions<ActiveArena, Wide>(6), false,
           true>(queue_, round6, counts_[6], roots_, root_count_, root_capacity, overflow_);
+#if defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    else if (mom_is_cuda(queue_.get_device()) &&
+             queue_.get_device().get_info<sycl::info::device::local_mem_size>() >=
+                 ActiveRound6::local_memory_bytes + ActiveRound6::bucket_slot_capacity)
+      stages[7] = mom_equihash::submit_zero_root_round_bucketed<Spec, ActiveRound6,
+                                                                typename ActiveArena::Round6Record, true>(
+          queue_, round6, counts_[6], roots_, root_count_, root_capacity);
+#endif
     else
       stages[7] = mom_equihash::submit_zero_root_round_bucketed<Spec, ActiveRound6>(queue_, round6, counts_[6], roots_,
                                                                                     root_count_, root_capacity);
@@ -530,39 +588,22 @@ private:
       // synchronously.
       std::uint32_t candidates = root_capacity;
       if constexpr (resolves_right_parents<ActiveArena>) {
-        using Round5Layout = typename ActiveArena::Round5Layout;
-        using Round6Layout = typename ActiveArena::Round6Layout;
         candidates = resolved_roots;
-        const auto* const roots = roots_.get();
-        const std::uint32_t* const resolved = resolved_.get();
-        const auto half = [=](const unsigned candidate, const unsigned index) {
-          return index ? mom_equihash::load_collision_right<Spec, 1>(roots[candidate])
-                       : mom_equihash::load_collision_left<Spec, 1>(roots[candidate]);
-        };
-        mom_equihash::submit_resolve_right_parents<Spec, Round6Layout, typename ActiveArena::Round5Record,
-                                                   typename ActiveArena::Round6Record, Round5Layout, 2, 64>(
-            queue_, round5, counts_[5], round6, half, root_count_, resolved_.get(), 0, candidates);
-        mom_equihash::submit_resolve_right_parents<Spec, Round5Layout, typename ActiveArena::Round4Record,
-                                                   typename ActiveArena::Round5Record,
-                                                   typename ActiveArena::Round4Layout, 4, 64>(
-            queue_, round4, counts_[4], round5,
-            // A half's two round-5 records: its stored left parent, then its resolved right one (both ~0u when that
-            // was not found, which also covers a half outside the arena). This level reads the first 2 * resolved_roots
-            // words of resolved_ and writes the disjoint range behind them.
-            [=](const unsigned candidate, const unsigned index) {
-          const std::uint32_t right = resolved[2 * candidate + index / 2];
-          if (index % 2 != 0 || right == ~0u) return right;
-          const auto& record = round6[mom_equihash::reference_position<Round6Layout>(half(candidate, index / 2))];
-          return mom_equihash::load_left_parent_bucket(record) * Round5Layout::bucket_slot_capacity +
-                 mom_equihash::load_left_parent_slot(record);
-        }, root_count_, resolved_.get() + 2 * resolved_roots, 0, candidates);
+        submit_resolve_left_parents<ActiveArena, 0>(round4, round5, round6, resolved_.get(),
+                                                    resolved_.get() + 2 * resolved_roots, candidates);
       }
+      const auto recover = [&](std::uint32_t* refs) {
+        return submit_recover_leaves<ActiveArena>(
+#ifdef MOM_SYCL_HAS_HIP
+            queue_, level0, round1, round2, round3, round4, round5, round6,
+#else
+            queue_, level0, round1, round2, round3_heads_, round3_tails_, round4, round5, round6,
+#endif
+            roots_, root_count_, candidates, leaves_, valid_, resolved_.get(), packed_count_, queued_roots, refs);
+      };
 #ifndef MOM_SYCL_HAS_HIP
       if (head_only) {
-        // The candidates' round-three references, then those records' tails, then the recovery that reads them.
-        submit_recover_leaves<ActiveArena>(queue_, level0, round1, round2, round3_heads_, round3_tails_, round4, round5,
-                                           round6, roots_, root_count_, candidates, leaves_, valid_, resolved_.get(),
-                                           packed_count_, queued_roots, split_refs_.get());
+        recover(split_refs_.get());
         mom_equihash::submit_resolve_split_tails<Spec, typename ActiveArena::Round3Layout,
                                                  typename ActiveArena::Round3Record,
                                                  typename ActiveArena::Round2Layout>(
@@ -570,14 +611,40 @@ private:
             split_refs_per_candidate);
       }
 #endif
-      stages[8] = submit_recover_leaves<ActiveArena>(
-#ifdef MOM_SYCL_HAS_HIP
-          queue_, level0, round1, round2, round3, round4, round5, round6,
-#else
-          queue_, level0, round1, round2, round3_heads_, round3_tails_, round4, round5, round6,
-#endif
-          roots_, root_count_, candidates, leaves_, valid_, resolved_.get(), packed_count_, queued_roots);
+      stages[8] = recover(nullptr);
     }
+  }
+
+  // Resolve the two right parents at round 6 and the four at round 5 for left-parent arenas.
+  template <typename ActiveArena, unsigned Tag>
+  void submit_resolve_left_parents(const typename ActiveArena::Round4Record* const round4,
+                                   const typename ActiveArena::Round5Record* const round5,
+                                   const typename ActiveArena::Round6Record* const round6, std::uint32_t* const res6,
+                                   std::uint32_t* const res5, const std::uint32_t candidates) {
+    using L4 = typename ActiveArena::Round4Layout;
+    using L5 = typename ActiveArena::Round5Layout;
+    using L6 = typename ActiveArena::Round6Layout;
+    const auto* const roots = roots_.get();
+    const auto half = [=](const unsigned candidate, const unsigned index) {
+      return index ? mom_equihash::load_collision_right<Spec, 1>(roots[candidate])
+                   : mom_equihash::load_collision_left<Spec, 1>(roots[candidate]);
+    };
+    mom_equihash::submit_resolve_right_parents<Spec, L6, typename ActiveArena::Round5Record,
+                                               typename ActiveArena::Round6Record, L5, 2, 64, Tag>(
+        queue_, round5, counts_[5], round6, half, root_count_, res6, 0, candidates);
+    mom_equihash::submit_resolve_right_parents<Spec, L5, typename ActiveArena::Round4Record,
+                                               typename ActiveArena::Round5Record, L4, 4, 64, Tag>(
+        queue_, round4, counts_[4], round5,
+        [=](const unsigned candidate, const unsigned index) {
+      const std::uint32_t right = res6[2 * candidate + index / 2];
+      if (index % 2 != 0 || right == ~0u) return right;
+      const std::uint32_t child6 = half(candidate, index / 2);
+      if constexpr (Tag != 0)
+        if (child6 >= L6::slot_count) return ~0u;
+      const auto& record = round6[mom_equihash::reference_position<L6>(child6)];
+      return mom_equihash::load_left_parent_bucket(record) * L5::bucket_slot_capacity +
+             mom_equihash::load_left_parent_slot(record);
+    }, root_count_, res5, 0, candidates);
   }
 
   // Submit packed compact parent-bin recovery on the in-order queue: filter up to compact_raw_roots by
@@ -589,8 +656,6 @@ private:
     using L2 = typename ActiveArena::Round2Layout;
     using L3 = typename ActiveArena::Round3Layout;
     using L4 = typename ActiveArena::Round4Layout;
-    using L5 = typename ActiveArena::Round5Layout;
-    using L6 = typename ActiveArena::Round6Layout;
     auto* level0 = reinterpret_cast<const typename ActiveArena::Level0Record*>(level0_.get());
     auto* round1 = reinterpret_cast<const typename ActiveArena::Round1Record*>(round1_.get());
     auto* round2 = reinterpret_cast<const typename ActiveArena::Round2Record*>(round2_.get());
@@ -604,54 +669,30 @@ private:
     auto* round6 = reinterpret_cast<const typename ActiveArena::Round6Record*>(round6_.get());
     constexpr std::size_t P = compact_packed_capacity;
     std::uint32_t* const r4 = compact_refs_.get();
-    std::uint32_t* const r3 = r4 + 8 * P;
-    std::uint32_t* const r2 = r4 + 24 * P;
-    std::uint32_t* const r1 = r4 + 56 * P;
-    std::uint32_t* const r0 = r4 + 120 * P;
+    std::uint32_t* const r3 = r4 + 8 * P, *const r2 = r4 + 24 * P, *const r1 = r4 + 56 * P, *const r0 = r4 + 120 * P;
     std::uint32_t* const res6 = r4 + 248 * P;
     std::uint32_t* const res5 = res6 + 2 * static_cast<std::size_t>(compact_raw_roots);
-    if constexpr (resolves_right_parents<ActiveArena>) {
-      const auto* const roots = roots_.get();
-      const auto half = [=](const unsigned candidate, const unsigned index) {
-        return index ? mom_equihash::load_collision_right<Spec, 1>(roots[candidate])
-                     : mom_equihash::load_collision_left<Spec, 1>(roots[candidate]);
-      };
-      mom_equihash::submit_resolve_right_parents<Spec, L6, typename ActiveArena::Round5Record,
-                                                 typename ActiveArena::Round6Record, L5, 2, 64, 1>(
-          queue_, round5, counts_[5], round6, half, root_count_, res6, 0, compact_raw_roots);
-      mom_equihash::submit_resolve_right_parents<Spec, L5, typename ActiveArena::Round4Record,
-                                                 typename ActiveArena::Round5Record, L4, 4, 64, 1>(
-          queue_, round4, counts_[4], round5,
-          [=](const unsigned candidate, const unsigned index) {
-        const std::uint32_t right = res6[2 * candidate + index / 2];
-        if (index % 2 != 0 || right == ~0u) return right;
-        const std::uint32_t child6 = half(candidate, index / 2);
-        if (child6 >= L6::slot_count) return ~0u;
-        const auto& record = round6[mom_equihash::reference_position<L6>(child6)];
-        return mom_equihash::load_left_parent_bucket(record) * L5::bucket_slot_capacity +
-               mom_equihash::load_left_parent_slot(record);
-      }, root_count_, res5, 0, compact_raw_roots);
-    }
+    if constexpr (resolves_right_parents<ActiveArena>)
+      submit_resolve_left_parents<ActiveArena, 1>(round4, round5, round6, res6, res5, compact_raw_roots);
     submit_compact_prefix<ActiveArena>(queue_, round5, round6, roots_.get(), root_count_, compact_raw_roots, r4,
                                        valid_.get(), packed_count_, compact_packed_capacity, compact_misses_, res6);
-    mom_equihash::submit_resolve_parent_bins<Spec, L4, L3, 8, 256>(
-        queue_, round4, round3, counts_[3], r4, r3, packed_count_, compact_misses_, 0, compact_packed_capacity);
-    mom_equihash::submit_resolve_parent_bins<Spec, L3, L2, 16, 256>(queue_, round3, round2, counts_[2], r3, r2,
-                                                                    packed_count_, compact_misses_, 0,
-                                                                    compact_packed_capacity);
-    mom_equihash::submit_resolve_parent_bins<Spec, L2, L1, 32, 256>(queue_, round2, round1, counts_[1], r2, r1,
-                                                                    packed_count_, compact_misses_, 0,
-                                                                    compact_packed_capacity);
+    const auto resolve_bins = [&]<typename Child, typename Parent, unsigned Refs>(
+        const auto& child, const auto& parent, const std::uint32_t* counts,
+        const std::uint32_t* in_refs, std::uint32_t* out_refs) {
+      mom_equihash::submit_resolve_parent_bins<Spec, Child, Parent, Refs, 256>(
+          queue_, child, parent, counts, in_refs, out_refs, packed_count_, compact_misses_, 0, compact_packed_capacity);
+    };
+    resolve_bins.template operator()<L4, L3, 8>(round4, round3, counts_[3], r4, r3);
+    resolve_bins.template operator()<L3, L2, 16>(round3, round2, counts_[2], r3, r2);
+    resolve_bins.template operator()<L2, L1, 32>(round2, round1, counts_[1], r2, r1);
+    std::uint32_t* gather_refs = r1;
     if constexpr (mom_equihash::keeps_parent_bin<typename ActiveArena::Round1Record>) {
-      mom_equihash::submit_resolve_parent_bins<Spec, L1, L0, 64, 256>(queue_, round1, level0, counts_[0], r1, r0,
-                                                                      packed_count_, compact_misses_, 0,
-                                                                      compact_packed_capacity);
-      return submit_compact_gather<ActiveArena>(queue_, level0, round1, r0, packed_count_, 0, compact_packed_capacity,
-                                                compact_packed_capacity, leaves_.get(), valid_.get(), compact_misses_);
-    } else {
-      return submit_compact_gather<ActiveArena>(queue_, level0, round1, r1, packed_count_, 0, compact_packed_capacity,
-                                                compact_packed_capacity, leaves_.get(), valid_.get(), compact_misses_);
+      resolve_bins.template operator()<L1, L0, 64>(round1, level0, counts_[0], r1, r0);
+      gather_refs = r0;
     }
+    return submit_compact_gather<ActiveArena>(queue_, level0, round1, gather_refs, packed_count_, 0,
+                                              compact_packed_capacity, compact_packed_capacity, leaves_.get(),
+                                              valid_.get(), compact_misses_);
   }
 
   // Read back the synchronous solve's status and candidate proofs (its queue is idle), then verify them.
@@ -659,14 +700,6 @@ private:
   std::vector<Solution> finish_layout(const std::uint8_t (&header)[Spec::header_length], std::uint32_t (&status)[4],
                                       const std::array<sycl::event, 9>& stages,
                                       const std::chrono::steady_clock::time_point started, const bool profile) {
-    using ActiveRound0 = LaunchLayout<Round0WorkGroup, typename ActiveArena::Level0Layout>;
-    using ActiveRound1 = LaunchLayout<Round1WorkGroup, typename ActiveArena::Round1Layout>;
-    using ActiveRound2 = LaunchLayout<Round2WorkGroup, typename ActiveArena::Round2Layout>;
-    using ActiveRound3 = LaunchLayout<Round3WorkGroup, typename ActiveArena::Round3Layout>;
-    using ActiveRound4 = LaunchLayout<Round4WorkGroup, typename ActiveArena::Round4Layout>;
-    using ActiveRound5 = LaunchLayout<Round5WorkGroup, typename ActiveArena::Round5Layout>;
-    constexpr unsigned active_root_work_group = is_hybrid_arena<ActiveArena> ? 512 : RootWorkGroup;
-    using ActiveRound6 = LaunchLayout<active_root_work_group, typename ActiveArena::Round6Layout>;
     constexpr std::size_t status_bytes = (compact<ActiveArena> ? 4u : 2u) * sizeof(std::uint32_t);
     // The queue is idle now. HIP waits for the small result copies natively: polling each of them cost a ~0.25-ms
     // wakeup per solve (RX 9060 XT +0.5 %). Other backends keep the low-CPU poll.
@@ -690,9 +723,10 @@ private:
       std::vector<std::uint32_t> bucket_counts(count_stride);
       MomSyclHostTransferGuard overflow_transfer(queue_, "equihash192_7 overflow readback");
       constexpr std::array<std::uint32_t, 7> capacities{
-          ActiveRound0::bucket_slot_capacity, ActiveRound1::bucket_slot_capacity, ActiveRound2::bucket_slot_capacity,
-          ActiveRound3::bucket_slot_capacity, ActiveRound4::bucket_slot_capacity, ActiveRound5::bucket_slot_capacity,
-          ActiveRound6::bucket_slot_capacity};
+          ActiveArena::Level0Layout::bucket_slot_capacity, ActiveArena::Round1Layout::bucket_slot_capacity,
+          ActiveArena::Round2Layout::bucket_slot_capacity, ActiveArena::Round3Layout::bucket_slot_capacity,
+          ActiveArena::Round4Layout::bucket_slot_capacity, ActiveArena::Round5Layout::bucket_slot_capacity,
+          ActiveArena::Round6Layout::bucket_slot_capacity};
       for (unsigned round = 0; round < counts_.size(); ++round) {
         sycl_wait_and_throw(
             queue_.memcpy(bucket_counts.data(), counts_[round], bucket_counts.size() * sizeof(bucket_counts[0])),
@@ -730,25 +764,18 @@ private:
                    "roots=%u unique=%zu wall_ms=%.3f host_ms=%.3f "
                    "stage_ms=gen:%.3f,r0:%.3f,r1:%.3f,r2:%.3f,r3:%.3f,r4:%.3f,r5:%.3f,root:%.3f,"
                    "recover:%.3f\n",
-                   ActiveRound0::bucket_count, ActiveRound0::bucket_slot_capacity, ActiveRound1::bucket_count,
-                   ActiveRound1::bucket_slot_capacity, ActiveRound2::bucket_count, ActiveRound2::bucket_slot_capacity,
-                   ActiveRound3::bucket_count, ActiveRound3::bucket_slot_capacity, ActiveRound4::bucket_count,
-                   ActiveRound4::bucket_slot_capacity, ActiveRound5::bucket_count, ActiveRound5::bucket_slot_capacity,
-                   ActiveRound6::bucket_count, ActiveRound6::bucket_slot_capacity, root_count, solutions.size(),
+                   ActiveArena::Level0Layout::bucket_count, ActiveArena::Level0Layout::bucket_slot_capacity,
+                   ActiveArena::Round1Layout::bucket_count, ActiveArena::Round1Layout::bucket_slot_capacity,
+                   ActiveArena::Round2Layout::bucket_count, ActiveArena::Round2Layout::bucket_slot_capacity,
+                   ActiveArena::Round3Layout::bucket_count, ActiveArena::Round3Layout::bucket_slot_capacity,
+                   ActiveArena::Round4Layout::bucket_count, ActiveArena::Round4Layout::bucket_slot_capacity,
+                   ActiveArena::Round5Layout::bucket_count, ActiveArena::Round5Layout::bucket_slot_capacity,
+                   ActiveArena::Round6Layout::bucket_count, ActiveArena::Round6Layout::bucket_slot_capacity,
+                   root_count, solutions.size(),
                    elapsed_ms(started, device_done), elapsed_ms(device_done, host_done), stage_ms[0], stage_ms[1],
                    stage_ms[2], stage_ms[3], stage_ms[4], stage_ms[5], stage_ms[6], stage_ms[7], stage_ms[8]);
     }
     return solutions;
-  }
-
-  // Test: MOM_EQUIHASH192_7_OVERFLOW_TEST=1 treats the Hybrid layout as overflowed, =2 the Retry layout too,
-  // so the vectors cover the Hybrid -> Retry -> full arena fallback (and, queued, the re-run behind it).
-  static unsigned forced_overflow() {
-    static const unsigned forced = [] {
-      const char* const value = std::getenv("MOM_EQUIHASH192_7_OVERFLOW_TEST");
-      return value ? static_cast<unsigned>(std::atoi(value)) : 0u;
-    }();
-    return forced;
   }
 
   // Encode, verify and deduplicate the candidates the recovery kernel marked valid.
@@ -762,11 +789,7 @@ private:
       mom_equihash::encode_indices<Spec>(solution.indices.data(), solution.encoded.data());
       if (mom_equihash::verify_solution<Spec>(header, solution.encoded.data())) solutions.push_back(solution);
     }
-    std::sort(solutions.begin(), solutions.end(),
-              [](const auto& left, const auto& right) { return left.encoded < right.encoded; });
-    solutions.erase(std::unique(solutions.begin(), solutions.end(),
-                                [](const auto& left, const auto& right) { return left.encoded == right.encoded; }),
-                    solutions.end());
+    mom_equihash::pow::deduplicate_solutions(solutions);
     return solutions;
   }
 
@@ -790,20 +813,14 @@ public:
 #ifndef MOM_EQUIHASH192_7_HAS_QUEUED
     return false;
 #else
-#ifdef MOM_EQUIHASH192_7_HAS_COMPACT
-#ifdef MOM_SYCL_HAS_HIP
-    if (compact_ && mom_env_flag("MOM_EQUIHASH192_7_COMPACT_COMPARE").value_or(false)) return false;
-#else
-    if (compact_) return false;
-#endif
-#endif
+    // Level Zero: Linux Alchemist's QueuedArena and Battlemage's compact arenas (Arc B580 Linux, see queue_solve).
     if (!(
 #ifdef MOM_SYCL_HAS_HIP
             (mom_is_hip(queue_.get_device()) && cache_partition_inputs_)
 #else
             mom_is_hip(queue_.get_device())
 #endif
-            || (level_zero_ && mom_is_linux_alchemist(queue_.get_device()))) ||
+            || (level_zero_ && (compact_ || mom_is_linux_alchemist(queue_.get_device())))) ||
         mom_env_flag("MOM_EQUIHASH192_7_PROFILE").value_or(false) ||
         mom_env_flag("MOM_EQUIHASH192_7_HYBRID_ARENA").value_or(false) ||
         mom_env_flag("MOM_EQUIHASH192_7_RETRY_ARENA").value_or(false))
@@ -812,11 +829,7 @@ public:
     if (!queue_.get_device().has(sycl::aspect::usm_host_allocations)) return false;
     if constexpr (resolves_right_parents<QueuedArena>)
       if (!compact_) resolved_ = allocate<std::uint32_t>(6 * resolved_roots);
-    return slots_.ensure([&](QueuedSolve& slot) {
-      slot.packet = UsmPtr<Packet>(sycl::malloc_host<Packet>(1, queue_), queue_);
-      slot.input = UsmPtr<std::uint64_t>(sycl::malloc_host<std::uint64_t>(10, queue_), queue_);
-      return slot.packet && slot.input;
-    });
+    return slots_.ensure([&](QueuedSolve& slot) { return slot.allocate(queue_, 10); });
 #endif
   }
 
@@ -832,33 +845,27 @@ public:
     QueuedSolve& queued = slots_.slots[slot];
     std::memcpy(queued.header, header, Spec::header_length);
     std::array<sycl::event, 9> stages;
-#ifdef MOM_SYCL_HAS_HIP
+    std::size_t copy_count = queued_roots;
+#ifdef MOM_EQUIHASH192_7_HAS_COMPACT
     if (compact_) {
-      if (compact_left_parent_) {
-        if (wide_start_) submit_solve<CompactWideLeftArena, true>(header, queued.input.get(), stages);
-        else submit_solve<CompactProdLeftArena, true>(header, queued.input.get(), stages);
-      } else if (wide_start_) {
-        submit_solve<CompactArena<RetryArena>, true>(header, queued.input.get(), stages);
-      } else {
-        submit_solve<CompactArena<Arena>, true>(header, queued.input.get(), stages);
-      }
-      Packet* packet = queued.packet.get();
-      queue_.memcpy(packet->status, overflow_, sizeof(packet->status));
-      queue_.memcpy(packet->valid, valid_, compact_packed_capacity * sizeof(std::uint8_t));
-      queued.done = queue_.memcpy(packet->leaves, leaves_,
-                                  compact_packed_capacity * Spec::proof_indices * sizeof(std::uint32_t));
-      queued.busy = true;
-      return;
-    }
-    if (wide_start_) submit_solve<WideQueuedArena, true>(header, queued.input.get(), stages);
-    else submit_solve<QueuedArena, true>(header, queued.input.get(), stages);
-#else
-    submit_solve<QueuedArena, false>(header, queued.input.get(), stages);
+      with_compact_arena([&]<typename Active, bool CacheInput>() {
+        submit_solve<Active, CacheInput>(header, queued.input.get(), stages);
+      });
+      copy_count = compact_packed_capacity;
+    } else
 #endif
+    {
+#ifdef MOM_SYCL_HAS_HIP
+      if (wide_start_) submit_solve<WideQueuedArena, true>(header, queued.input.get(), stages);
+      else submit_solve<QueuedArena, true>(header, queued.input.get(), stages);
+#else
+      submit_solve<QueuedArena, false>(header, queued.input.get(), stages);
+#endif
+    }
     Packet* packet = queued.packet.get();
     queue_.memcpy(packet->status, overflow_, sizeof(packet->status));
-    queue_.memcpy(packet->valid, valid_, sizeof(packet->valid));
-    queued.done = queue_.memcpy(packet->leaves, leaves_, sizeof(packet->leaves));
+    queue_.memcpy(packet->valid, valid_, copy_count * sizeof(std::uint8_t));
+    queued.done = queue_.memcpy(packet->leaves, leaves_, copy_count * Spec::proof_indices * sizeof(std::uint32_t));
     queued.busy = true;
 #endif
   }
@@ -877,16 +884,18 @@ public:
       overflowed_queued_ = packet.status[0] != 0;
       if (overflowed_queued_) std::memcpy(overflowed_header_, queued.header, Spec::header_length);
     }
+#endif
+#ifdef MOM_EQUIHASH192_7_HAS_COMPACT
     if (compact_) {
       const std::uint32_t packed = packet.status[2], misses = packet.status[3];
-      if (forced_overflow() >= 1 || packet.status[0] != 0 || roots > compact_raw_roots ||
+      if (packet.status[0] != 0 || roots > compact_raw_roots ||
           packed > compact_packed_capacity || misses != 0)
         return {{}, true};
       return {verified(queued.header, packed, packet.leaves, packet.valid), false};
     }
 #endif
     const std::uint32_t candidates = resolves_right_parents<QueuedArena> ? packet.status[2] : roots;
-    if (forced_overflow() >= 1 || packet.status[0] != 0 || roots > resolved_roots || candidates > queued_roots)
+    if (packet.status[0] != 0 || roots > resolved_roots || candidates > queued_roots)
       return {{}, true};
     return {verified(queued.header, candidates, packet.leaves, packet.valid), false};
   }
@@ -900,14 +909,7 @@ private:
     std::uint8_t valid[queued_roots];
     std::uint32_t leaves[queued_roots * Spec::proof_indices];
   };
-  struct QueuedSolve {
-    UsmPtr<Packet> packet;
-    UsmPtr<std::uint64_t> input;
-    std::uint8_t header[Spec::header_length]{};
-    sycl::event done; // the packet's last copy, the slot's last command
-    bool busy = false;
-    bool ready() const noexcept { return static_cast<bool>(packet); }
-  };
+  using QueuedSolve = MomQueuedSolve<Packet, std::uint64_t, Spec::header_length>;
 
 #ifdef MOM_SYCL_HAS_HIP
   // The queued form of the 13-bit start (prefers_equihash192_7_13bit_start): its overflow re-runs the header with run().
@@ -918,23 +920,9 @@ private:
 
   // Calculate the worst cached-input local-memory demand across this arena's collision stages.
   template <typename ActiveArena> static constexpr std::size_t cache_local_bytes() {
-    return std::max({mom_equihash::cached_collision_local_bytes<typename ActiveArena::Level0Layout,
-                                                                hip_partitions<ActiveArena>(0), 6>,
-                     mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round1Layout,
-                                                                hip_partitions<ActiveArena>(1),
-                                                                ActiveArena::Round1Record::word_count>,
-                     mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round2Layout,
-                                                                hip_partitions<ActiveArena>(2),
-                                                                ActiveArena::Round2Record::word_count>,
-                     mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round3Layout,
-                                                                hip_partitions<ActiveArena>(3),
-                                                                ActiveArena::Round3Record::word_count>,
-                     mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round4Layout,
-                                                                hip_partitions<ActiveArena>(4),
-                                                                ActiveArena::Round4Record::word_count>,
-                     mom_equihash::cached_collision_local_bytes<typename ActiveArena::Round5Layout,
-                                                                hip_partitions<ActiveArena>(5),
-                                                                ActiveArena::Round5Record::word_count>});
+    return cached_arena_local_bytes<ActiveArena, hip_partitions<ActiveArena>(0), hip_partitions<ActiveArena>(1),
+                                    hip_partitions<ActiveArena>(2), hip_partitions<ActiveArena>(3),
+                                    hip_partitions<ActiveArena>(4), hip_partitions<ActiveArena>(5)>();
   }
 
   // log_level 3 (compute core debug): how often the 13-bit start overflowed into the 12-bit layout, at every power
@@ -1007,8 +995,8 @@ private:
 #else
   UsmPtr<mom_equihash::SplitRecordHead> round3_heads_;
   UsmPtr<std::uint32_t> round3_tails_;
-  // DPC++ CUDA: round 2 writes heads only and the tails of recovered records are rebuilt (SplitRecordHeadOutput);
-  // split_refs_ holds the round-three references of each root candidate for that.
+  // DPC++ CUDA and AdaptiveCpp's ranged rounds: round 2 writes heads only and the tails of recovered records are
+  // rebuilt (SplitRecordHeadOutput); split_refs_ holds the round-three references of each root candidate for that.
   bool head_only_round3_ = false;
   UsmPtr<std::uint32_t> split_refs_;
 #endif
@@ -1021,9 +1009,10 @@ private:
   // CUDA's first layout, with the other as its overflow fallback: 1 is the 13-bit RetryArena. AdaptiveCpp measures it
   // at the first solve (select_cuda_arena); DPC++ sets it from the device.
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  int cuda_arena_ = -1;
+  int cuda_arena_ = -1, cuda_sm_ = 0;
   bool cuda_ranges_ = false; // cuda_ranges_sm
   bool cuda_wide_ranges_ = false; // cuda_wide_ranges_sm
+  bool cuda_cache_ = false; // 13-bit RetryArena LDS-cached partner rounds
 #else
   int cuda_arena_ = 0;
 #endif
@@ -1038,6 +1027,9 @@ private:
   std::uint64_t wide_headers_ = 0, wide_overflows_ = 0;
   bool overflowed_queued_ = false; // overflowed_header_ is the last queued 13-bit solve's overflowed header
   std::uint8_t overflowed_header_[Spec::header_length]{};
+#elif defined(MOM_EQUIHASH192_7_HAS_COMPACT)
+  bool single_range_ = false;
+  bool cache_hybrid_ = false;
 #endif
   bool compact_ = false;
   UsmPtr<std::uint32_t> compact_refs_;
@@ -1150,6 +1142,7 @@ private:
     const std::size_t resolver_need = tiled_ ? compact_resolver_local_bytes<CompactArena<TiledHybridArena>>()
                                              : compact_resolver_local_bytes<CompactArena<HybridArena>>();
     if (local_mem < resolver_need) return;
+    single_range_ = tiled_ && mom_is_bmg_g21(device);
 #endif
     try {
       compact_refs_ = allocate<std::uint32_t>(compact_ref_words);

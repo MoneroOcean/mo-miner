@@ -47,10 +47,8 @@ static unsigned zelhash_configured_slots(const sycl::device& device) {
 
 // Per-device state: queue + USM arenas. The Wagner arenas are allocated lazily on the first solve;
 // the generation test path only needs the small base-state and rows buffers.
-class State {
+class State : public MomInOrderState {
 public:
-  sycl::device device;
-  sycl::queue queue;
   bool shared_io, gpu_compact;
   unsigned slot_capacity;
 #if defined(MOM_SYCL_HAS_CUDA)
@@ -89,13 +87,11 @@ public:
   static constexpr uint32_t CAND_CAP = 4096;
   bool arenas_built = false;
   MomSyclRateWindow solutionRate;
-  std::mutex mutex;
 
   // Select backend record layout and capacity before creating persistent ordered solver state.
   explicit State(const std::string& dev_str)
-      : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(mom_io_usm_shared(device)), gpu_compact(mom_is_cuda(device) || mom_is_hip(device)),
-        slot_capacity(zelhash_configured_slots(device)) {
+      : MomInOrderState(dev_str), shared_io(mom_io_usm_shared(device)),
+        gpu_compact(mom_is_cuda(device) || mom_is_hip(device)), slot_capacity(zelhash_configured_slots(device)) {
 #if defined(MOM_SYCL_HAS_CUDA)
     // SM 8.6 and 8.9 keep the tiled round 0 and run rounds 1-3 direct: RTX 3060 38.5 -> 40.8 Sol/s, where all four
     // direct rounds lost 15%; RTX 4060 Ti 49.2 -> 55.5 Sol/s, where all four direct rounds gained nothing.
@@ -129,9 +125,7 @@ public:
   }
 
   // Drain submitted work before the USM members free their allocations.
-  ~State() {
-    sycl_cleanup_noexcept("zelhash wait", [&] { queue.wait_and_throw(); });
-  }
+  ~State() { drainForCleanup("zelhash wait"); }
 
   // Allocate I/O-placed USM (shared on CPUs and devices without device USM).
   template <typename T> UsmPtr<T> alloc(const size_t n, const char* const failure) {
@@ -141,15 +135,9 @@ public:
   // Clear layout-specific arenas and recovery scratch so failed construction can be retried cleanly.
   void free_all_arenas() {
     for (auto& arena : level) arena.reset();
-    l0_index.reset();
-    nslots.reset();
-    ref.reset();
-    ref_count.reset();
-    cand.reset();
-    cand_count.reset();
+    mom_equihash::pow::reset_arenas(l0_index, nslots, ref, ref_count, cand, cand_count);
 #if defined(MOM_ZELHASH_CUDA_TILES)
-    parent_tags.reset();
-    parent_snap.reset();
+    mom_equihash::pow::reset_arenas(parent_tags, parent_snap);
 #endif
     arenas_built = false;
   }
@@ -173,10 +161,8 @@ public:
   void ensure_arenas(bool log) {
     if (arenas_built) return;
     const uint64_t t0 = mom_now_ms();
-    free_all_arenas();
-    try {
+    mom_equihash::pow::build_wagner_arenas(*this, log, [&](const auto& alloc_arena) {
       const size_t slots_per_level = (size_t)NBUCKETS * slot_capacity;
-      size_t total = 0;
       for (unsigned L = 0; L < NSTORED_LEVELS; ++L) {
 #if defined(MOM_ZELHASH_CUDA_TILES)
         // The packed level 2 and its recovery address eight-byte records (layout.inc).
@@ -184,42 +170,28 @@ public:
 #else
         const size_t lvl_u32 = slots_per_level * level_u32(L, gpu_compact);
 #endif
-        level[L] = alloc<uint32_t>(lvl_u32, "Can't allocate zelhash level arena");
-        total += lvl_u32 * 4;
+        alloc_arena(level[L], lvl_u32, "Can't allocate zelhash level arena");
       }
-      if (level_u32(0, gpu_compact) == 4u) {
-        l0_index = alloc<uint32_t>(slots_per_level, "Can't allocate zelhash level-0 index arena");
-        total += slots_per_level * sizeof(uint32_t);
-      }
+      if (level_u32(0, gpu_compact) == 4u)
+        alloc_arena(l0_index, slots_per_level, "Can't allocate zelhash level-0 index arena");
       constexpr const char* counters = "Can't allocate zelhash counters/candidates";
-      nslots = alloc<uint32_t>((size_t)NSTORED_LEVELS * NBUCKETS, counters);
-      total += (size_t)NSTORED_LEVELS * NBUCKETS * 4;
+      alloc_arena(nslots, (size_t)NSTORED_LEVELS * NBUCKETS, counters);
       ref = alloc<EqCandidateRef>(CAND_CAP, counters);
       ref_count = mom_usm_alloc<uint32_t>(queue, 1, true, counters);
       cand = alloc<EqCandidate>(CAND_CAP, counters);
       cand_count = mom_usm_alloc<uint32_t>(queue, 1, true, counters); // host reads the count
 #if defined(MOM_ZELHASH_CUDA_TILES)
       if (packed_l2) {
-        constexpr size_t tag_words = (size_t)NBUCKETS * PARENT_TAG_WORDS;
-        constexpr size_t snap_entries = (size_t)PARENT_SNAP_ROWS * NBUCKETS;
-        parent_tags = alloc<uint32_t>(tag_words, counters);
-        parent_snap = alloc<uint16_t>(snap_entries, counters);
-        total += tag_words * sizeof(uint32_t) + snap_entries * sizeof(uint16_t);
+        alloc_arena(parent_tags, (size_t)NBUCKETS * PARENT_TAG_WORDS, counters);
+        alloc_arena(parent_snap, (size_t)PARENT_SNAP_ROWS * NBUCKETS, counters);
       }
 #endif
       // Touch the counter array (lazily mapped USM device allocs surface OOM here, not mid-kernel).
       sycl_wait_and_throw(queue.memset(nslots, 0, (size_t)NSTORED_LEVELS * NBUCKETS * sizeof(uint32_t)), device);
-      arenas_built = true;
-      if (log) {
-        std::fprintf(stderr, "zelhash Wagner arenas (~%.1f GiB, %u slots/bucket) allocated (%llu ms)\n",
-                     (double)total / (1024.0 * 1024.0 * 1024.0), slot_capacity,
-                     (unsigned long long)(mom_now_ms() - t0));
-        std::fflush(stderr);
-      }
-    } catch (...) {
-      free_all_arenas();
-      throw;
-    }
+    }, [&](const double gib) {
+      std::fprintf(stderr, "zelhash Wagner arenas (~%.1f GiB, %u slots/bucket) allocated (%llu ms)\n",
+                   gib, slot_capacity, (unsigned long long)(mom_now_ms() - t0));
+    });
   }
 };
 

@@ -57,10 +57,8 @@ static sycl::event submit_final(sycl::queue& q, const uint32_t* d_mixed5, uint32
 
 // =========================================================================================== Per-device state: queue +
 // USM arenas. ===========================================================================================
-class State {
+class State : public MomInOrderState {
 public:
-  sycl::device device;
-  sycl::queue queue;
   bool shared_io;
   // Generation-test I/O
   UsmPtr<uint64_t> prePow; // 4 u64 (the SipHash key / IndividualWork)
@@ -88,7 +86,6 @@ public:
   bool arenas_built = false;
   bool hip_paired_rounds = false; // AMD HIP runs compact rounds 1-4 paired (mom::amd::prefers_beamhash3_paired_rounds)
   mom::nvidia::Beamhash3Shape nvidia_shape; // what the compact arenas were sized for (beam_nvidia_shape)
-  std::mutex mutex;
   // CUDA mining and benchmarks keep two compact solves queued: while the host recovers one header's proofs, the solve
   // of the predicted next header already runs, so the card never waits for the host between solves. Each slot owns its
   // SipHash key and candidate counter in device memory and its candidates in pinned host memory: the host touches no
@@ -113,8 +110,8 @@ public:
     return pipe.ensure([&](PipeSlot& slot) {
       slot.key = mom_usm_alloc<uint64_t>(queue, 4, false, "Can't allocate beamhash3 pipeline key");
       slot.count = mom_usm_alloc<uint32_t>(queue, 1, false, "Can't allocate beamhash3 pipeline counter");
-      slot.count_host = UsmPtr<uint32_t>(sycl::malloc_host<uint32_t>(1, queue), queue);
-      slot.cand = UsmPtr<BeamCandidate>(sycl::malloc_host<BeamCandidate>(CAND_CAP, queue), queue);
+      slot.count_host = mom_usm_host<uint32_t>(queue, 1);
+      slot.cand = mom_usm_host<BeamCandidate>(queue, CAND_CAP);
       return slot.count_host && slot.cand;
     });
   }
@@ -123,16 +120,14 @@ public:
   void drain_pipe() { pipe.drain(device); }
 
   // Create the per-device ordered pipeline and require host-visible I/O plus GPU device allocations.
-  explicit State(const std::string& dev_str)
-      : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(mom_io_usm_shared(device)) {
+  explicit State(const std::string& dev_str) : MomInOrderState(dev_str), shared_io(mom_io_usm_shared(device)) {
     mom_require_io_usm(device, "beamhash3 SYCL device does not support required allocations");
   }
   ~State() {
     // Miner workers exit immediately after a benchmark sample. Keep process teardown noexcept like
     // every other persistent SYCL state: live kernel errors have already propagated through the
     // explicit waits, while a late CUDA-runtime-unloading result must not abort a completed worker.
-    sycl_cleanup_noexcept("beamhash3 wait", [&] { queue.wait_and_throw(); });
+    drainForCleanup("beamhash3 wait");
   }
 
   // Allocate I/O-placed USM (shared on CPUs and devices without device USM).
@@ -154,9 +149,7 @@ public:
   void ensure_arenas(bool log) {
     if (arenas_built) return;
     const uint64_t t0 = mom_now_ms();
-    free_all_arenas();
-    try {
-      size_t total = 0;
+    mom_equihash::pow::build_wagner_arenas(*this, log, [&](const auto& alloc_arena) {
       const bool cuda_layout = mom_is_cuda(device);
       const bool compact_layout = beam_compact_enabled(device);
       if (compact_layout) {
@@ -168,14 +161,9 @@ public:
         // MOM_BEAMHASH3_HIP_PAIRED=0 or 1 overrides the per-architecture default; the paired kernel needs its LDS.
         hip_paired_rounds = false;
         if (mom_is_hip(device)) {
-          try {
-            std::string architecture;
-            sycl::queue arch_queue{device};
-            hip_paired_rounds = mom::hip_queue_architecture(arch_queue, architecture, nullptr) &&
-                                mom::amd::prefers_beamhash3_paired_rounds(architecture);
-          } catch (...) {
-            // Optional performance information must not make an otherwise usable device fail.
-          }
+          sycl::queue arch_queue{device};
+          hip_paired_rounds = mom::hip_tuning_enabled(arch_queue, [] { return true; },
+                                                      mom::amd::prefers_beamhash3_paired_rounds);
           hip_paired_rounds = mom_env_flag("MOM_BEAMHASH3_HIP_PAIRED").value_or(hip_paired_rounds) &&
                               sycl_workgroup_fits(device, 512, COMPACT_PAIRED_COLLISION_LOCAL_BYTES);
         }
@@ -188,17 +176,14 @@ public:
           const size_t rows = fine_level ? FINE_ROWS : COMPACT_MAX_ROWS;
           const size_t counters = fine_level ? FINE_NBUCKETS : (size_t)COMPACT_MAX_NBUCKETS * COMPACT_COUNT_STRIDE;
           constexpr const char* failure = "Can't allocate beamhash3 compact arenas";
-          compact[parity] = alloc<BeamCompactRow>(rows, failure);
-          total += rows * sizeof(BeamCompactRow);
-          compact_ns[parity] = alloc<uint32_t>(counters, failure);
-          total += counters * sizeof(uint32_t);
+          alloc_arena(compact[parity], rows, failure);
+          alloc_arena(compact_ns[parity], counters, failure);
         }
 #if defined(MOM_BEAMHASH3_DIR_ROUNDS)
         if (dir_route) {
           constexpr const char* failure = "Can't allocate beamhash3 directories";
-          for (auto& level : dir) level = alloc<uint32_t>(DIR_ENTRIES, failure);
-          dir_aux = alloc<uint32_t>(DIR_AUX_WORDS, failure);
-          total += (2 * DIR_ENTRIES + DIR_AUX_WORDS) * sizeof(uint32_t);
+          for (auto& level : dir) alloc_arena(level, DIR_ENTRIES, failure);
+          alloc_arena(dir_aux, DIR_AUX_WORDS, failure);
         }
 #endif
         if (fine || nvidia_shape.vector_seed || dir_route) {
@@ -214,66 +199,41 @@ public:
                                                   : "stock");
           std::fflush(stderr);
         }
-      } else if (cuda_layout) {
-        const size_t n = (size_t)MIXED_CAP * MAX_MIXED_STRIDE;
-        linear_mixed = alloc<uint32_t>(n, "Can't allocate beamhash3 CUDA linear arena");
-        total += n * 4;
       } else {
-        // Fused round 5 emits only one u64 work word per survivor.
-        const size_t n = (size_t)MIXED_CAP * mixed_stride_u32(NUM_ROUNDS);
-        final_mixed = alloc<uint32_t>(n, "Can't allocate beamhash3 final arena");
-        total += n * 4;
-      }
-      if (!compact_layout) {
-        for (unsigned L = 1; L <= NUM_ROUNDS; ++L) {
-          const size_t tn = (size_t)MIXED_CAP * 2;
-          tree[L] = alloc<uint32_t>(tn, "Can't allocate beamhash3 tree log");
-          total += tn * 4;
-        }
         if (cuda_layout) {
-          const size_t n = (size_t)NBUCKETS * NSLOTS * MAX_BUCKET_STRIDE_ALL;
-          constexpr const char* failure = "Can't allocate beamhash3 CUDA bucket arena";
-          bucket[0] = alloc<uint32_t>(n, failure);
-          total += n * 4;
-          bucket_ns[0] = alloc<uint32_t>(NBUCKETS, failure);
-          total += (size_t)NBUCKETS * 4;
+          alloc_arena(linear_mixed, (size_t)MIXED_CAP * MAX_MIXED_STRIDE, "Can't allocate beamhash3 CUDA linear arena");
         } else {
-          const unsigned bucket_stride[2] = {MAX_BUCKET_STRIDE_EVEN, MAX_BUCKET_STRIDE_ODD};
-          for (unsigned parity = 0; parity < 2; ++parity) {
-            const size_t n = (size_t)NBUCKETS * NSLOTS * bucket_stride[parity];
-            constexpr const char* failure = "Can't allocate beamhash3 fused bucket arena";
-            bucket[parity] = alloc<uint32_t>(n, failure);
-            total += n * 4;
-            bucket_ns[parity] = alloc<uint32_t>(NBUCKETS, failure);
-            total += (size_t)NBUCKETS * 4;
-          }
+          // Fused round 5 emits only one u64 work word per survivor.
+          alloc_arena(final_mixed, (size_t)MIXED_CAP * mixed_stride_u32(NUM_ROUNDS),
+                      "Can't allocate beamhash3 final arena");
+        }
+        for (unsigned L = 1; L <= NUM_ROUNDS; ++L)
+          alloc_arena(tree[L], (size_t)MIXED_CAP * 2, "Can't allocate beamhash3 tree log");
+        const unsigned count = cuda_layout ? 1u : 2u;
+        const unsigned strides[2] = {cuda_layout ? MAX_BUCKET_STRIDE_ALL : MAX_BUCKET_STRIDE_EVEN,
+                                     MAX_BUCKET_STRIDE_ODD};
+        const char* const failure =
+            cuda_layout ? "Can't allocate beamhash3 CUDA bucket arena" : "Can't allocate beamhash3 fused bucket arena";
+        for (unsigned parity = 0; parity < count; ++parity) {
+          alloc_arena(bucket[parity], (size_t)NBUCKETS * NSLOTS * strides[parity], failure);
+          alloc_arena(bucket_ns[parity], NBUCKETS, failure);
         }
         mixed_count =
             mom_usm_alloc<uint32_t>(queue, NUM_ROUNDS + 1, true, "Can't allocate beamhash3 counters/candidates");
       }
       cand = alloc<BeamCandidate>(CAND_CAP, "Can't allocate beamhash3 counters/candidates");
       cand_count = mom_usm_alloc<uint32_t>(queue, 1, true, "Can't allocate beamhash3 counters/candidates");
-      arenas_built = true;
-      if (log) {
-        std::fprintf(stderr, "beamhash3 Wagner arenas (~%.1f GiB) allocated (%llu ms)\n",
-                     (double)total / (1024.0 * 1024.0 * 1024.0), (unsigned long long)(mom_now_ms() - t0));
-        std::fflush(stderr);
-      }
-    } catch (...) {
-      free_all_arenas();
-      throw;
-    }
+    }, [&](const double gib) {
+      std::fprintf(stderr, "beamhash3 Wagner arenas (~%.1f GiB) allocated (%llu ms)\n",
+                   gib, (unsigned long long)(mom_now_ms() - t0));
+    });
   }
 
   // Clear all layout-specific allocations and the built flag so a later solve can recreate state.
   void free_all_arenas() {
-    final_mixed.reset();
-    linear_mixed.reset();
+    mom_equihash::pow::reset_arenas(final_mixed, linear_mixed);
     for (unsigned parity = 0; parity < 2; ++parity) {
-      compact[parity].reset();
-      compact_ns[parity].reset();
-      bucket[parity].reset();
-      bucket_ns[parity].reset();
+      mom_equihash::pow::reset_arenas(compact[parity], compact_ns[parity], bucket[parity], bucket_ns[parity]);
     }
 #if defined(MOM_BEAMHASH3_DIR_ROUNDS)
     for (auto& level : dir) level.reset();
@@ -281,9 +241,7 @@ public:
 #endif
     for (auto& level : tree) level.reset();
     nvidia_shape = {};
-    mixed_count.reset();
-    cand.reset();
-    cand_count.reset();
+    mom_equihash::pow::reset_arenas(mixed_count, cand, cand_count);
     arenas_built = false;
   }
 };

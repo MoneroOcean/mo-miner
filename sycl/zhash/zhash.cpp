@@ -19,19 +19,9 @@
 // - Navi 31, 32 and 48 solve rounds 2-4 on 13-bit buckets (WideLaterState,
 //   mom::amd::prefers_zhash_13bit_later_rounds).
 
-#include <algorithm>
-#include <array>
-#include <chrono>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <memory>
-#include <mutex>
+#include <string_view>
 
-#include "../equihash-pow.h"
-#include "../lib-internal.h"
-#include "../../native/consts.h"
-#include "../equihash-sycl.h"
 #include "session.h"
 
 namespace mom_zhash {
@@ -67,6 +57,55 @@ using DefaultTiledLayout = TiledZHashArenaLayout;
 using DefaultTiledLayout = void; // no tiled session
 #endif
 
+// MOM_ZHASH_PROFILE: means over every `period` solves. Stage times and roots are the fast-layout attempt's; a
+// safe-layout retry's device time is counted apart (retry_ms), so wall minus staged time stays recovery plus host
+// work. Overflows and parent-bin misses count fast-layout attempts that such a retry repeated.
+struct ProfileTotals {
+  static constexpr unsigned period = 1000;
+  unsigned solves = 0, retries = 0, overflows = 0, parent_misses = 0, roots_over_window = 0, roots_max = 0;
+  double wall_ms = 0, staged_ms = 0, retry_ms = 0, roots = 0, solutions = 0;
+  std::array<double, 6> stage_ms{};
+  bool retrying = false; // the next solve() report is a safe retry's
+
+  static double staged(const RunReport& report) {
+    double total = 0;
+    for (const double elapsed : report.stage_ms) total += elapsed;
+    return total;
+  }
+  // Every fast-layout attempt, before the retry decision; `retry` tells whether a safe-layout retry follows.
+  void fast(const RunReport& report, const unsigned fast_window, const bool retry) {
+    for (unsigned i = 0; i < stage_ms.size(); ++i) stage_ms[i] += report.stage_ms[i];
+    staged_ms += staged(report), roots += report.zero_root_count;
+    roots_max = std::max(roots_max, report.zero_root_count);
+    roots_over_window += report.zero_root_count > fast_window;
+    retrying = retry;
+    if (!retry) return;
+    ++retries;
+    if (report.parent_misses != 0) ++parent_misses;
+    else if (report.status == SessionStatus::capacity_overflow) ++overflows;
+  }
+  // The solve's final report. Returns true when it completed a period, printed its summary and restarted the totals.
+  bool solve(const RunReport& report, const double wall, const unsigned fast_window) {
+    if (retrying) {
+      const double retry = staged(report);
+      retry_ms += retry, staged_ms += retry;
+      retrying = false;
+    }
+    wall_ms += wall, solutions += report.solutions.size();
+    if (++solves < period) return false;
+    const double n = period;
+    std::fprintf(stderr,
+                 "ZHash profile summary solves=%u wall_ms=%.3f staged_ms=%.3f unstaged_ms=%.3f stage_ms="
+                 "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f retries=%u retry_ms=%.3f roots_mean=%.1f roots_max=%u "
+                 "roots_over_%u=%u overflows=%u parent_misses=%u solutions_mean=%.3f\n",
+                 period, wall_ms / n, staged_ms / n, (wall_ms - staged_ms) / n, stage_ms[0] / n, stage_ms[1] / n,
+                 stage_ms[2] / n, stage_ms[3] / n, stage_ms[4] / n, stage_ms[5] / n, retries, retry_ms / n, roots / n,
+                 roots_max, fast_window, roots_over_window, overflows, parent_misses, solutions / n);
+    *this = {};
+    return true;
+  }
+};
+
 template <typename Fast, typename TiledLayout = DefaultTiledLayout> class StateT {
 public:
   sycl::queue queue;
@@ -75,6 +114,8 @@ public:
   std::mutex mutex;
   const bool profile;
   unsigned profile_reports = 0;
+  ProfileTotals profile_totals;
+  static constexpr unsigned fast_window = Fast::fast_candidate_roots; // roots recovered in the fast readback
 #ifdef MOM_ZHASH_INTEL_LATE_BUCKETS
   // Battlemage solves in the tiled arena; other Intel devices keep FastZHashArenaLayout.
   const bool tiled = mom_is_bmg_g21(queue.get_device());
@@ -187,7 +228,15 @@ private:
   }
 
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
-  int cuda_schedule_ = -1;
+  // MOM_ZHASH_CUDA_SCHEDULE=flat|partitioned skips the probe, so a profile times the schedule mining would run.
+  static int cuda_schedule_override() {
+    const char* const value = std::getenv("MOM_ZHASH_CUDA_SCHEDULE");
+    if (!value || !*value) return -1;
+    if (std::string_view(value) == "flat") return 0;
+    if (std::string_view(value) == "partitioned") return 1;
+    throw std::string("MOM_ZHASH_CUDA_SCHEDULE must be flat or partitioned");
+  }
+  int cuda_schedule_ = cuda_schedule_override();
 
   // Warm both existing schedules, then compare ABBA on one header without extra allocations.
   // Return its first result only; probes must agree on every proof and never hide a device fault.
@@ -247,8 +296,10 @@ private:
   template <typename Active>
   bool retry_safe(std::unique_ptr<Active>& session, const std::uint8_t (&header)[ZHashSpec::header_length],
                   RunReport& report, const bool force_safe_retry, const char* mismatch) {
-    if (report.status == SessionStatus::device_error) return false;
-    if (report.status != SessionStatus::capacity_overflow && !force_safe_retry) return false;
+    const bool retry = report.status != SessionStatus::device_error &&
+                       (report.status == SessionStatus::capacity_overflow || force_safe_retry);
+    if (profile) profile_totals.fast(report, fast_window, retry);
+    if (!retry) return false;
 
     RunReport first;
     const bool compare_retries = force_safe_retry && report.status != SessionStatus::capacity_overflow;
@@ -293,7 +344,7 @@ using ParentBinWideLaterState = StateT<Session<ParentBinWideLaterZHashArenaLayou
 // Per device: the arena family that solves. HIP takes WideLaterZHashArenaLayout's 13-bit later rounds by
 // mom::amd::prefers_zhash_13bit_later_rounds, and parent-bin records (ParentBinZHashArenaLayout) by
 // mom::amd::prefers_zhash_parent_bin_records; Intel takes parent-bin records on Battlemage (Arc B580 190 W:
-// 81.44 -> 88.14 Sol/s, +8.24%; ABBA +8.18%, BAAB +8.30%). MOM_ZHASH_COMPACT=0/1 overrides the parent-bin choice.
+// 81.44 -> 88.14 Sol/s, +8.24%; ABBA +8.18%, BAAB +8.30%).
 struct LayoutPlan {
   bool wide = false, parent_bins = false;
   explicit LayoutPlan([[maybe_unused]] const std::string& device_name) {
@@ -313,14 +364,13 @@ struct LayoutPlan {
     } catch (...) {
       // Optional performance information must not make an otherwise usable device fail.
     }
-    parent_bins = cached_fits && mom_env_flag("MOM_ZHASH_COMPACT").value_or(parent_bins);
+    parent_bins = cached_fits && parent_bins;
 #else
     try {
       parent_bins = mom_is_bmg(get_dev(device_name));
     } catch (...) {
       parent_bins = false;
     }
-    parent_bins = mom_env_flag("MOM_ZHASH_COMPACT").value_or(parent_bins);
 #endif
   }
 };
@@ -348,20 +398,19 @@ static int zhash_solve(State& state, const std::uint8_t* input, std::uint8_t* so
   std::memcpy(header, input, sizeof(header));
   std::chrono::steady_clock::time_point run_start;
   if (state.profile) run_start = std::chrono::steady_clock::now();
-  // MOM_ZHASH_QUEUE=0 is a diagnostic opt-out of the queued solves (State::run_queued).
-  static const bool queue_enabled = mom_env_flag("MOM_ZHASH_QUEUE").value_or(true);
   // MOM_ZHASH_RETRY_TEST forces the safe-layout retry to compare both schedules: tests fail on a difference, and a
   // benchmark logs one comparison per header (StateT::compare_retry).
   static const bool retry_test = mom_env_flag("MOM_ZHASH_RETRY_TEST").value_or(false);
   state.compare_only = retry_test && !is_test;
-  const bool queued = queue_enabled && !is_test && !retry_test && nonce && state.queued_solves();
+  const bool queued = !is_test && !retry_test && nonce && state.queued_solves();
   if (!queued) state.drain_queued();
   auto report = queued ? state.run_queued(header, *nonce) : state.run(header, retry_test && (is_test || is_benchmark));
+  const double wall_ms =
+      state.profile ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - run_start).count()
+                    : 0;
+  if (state.profile) state.profile_totals.solve(report, wall_ms, State::fast_window);
   if (state.profile && state.profile_reports++ < 8) {
-    const auto run_end = std::chrono::steady_clock::now();
-    const double wall_ms = std::chrono::duration<double, std::milli>(run_end - run_start).count();
-    double staged_ms = 0;
-    for (const double elapsed : report.stage_ms) staged_ms += elapsed;
+    const double staged_ms = mom_zhash::ProfileTotals::staged(report);
     std::fprintf(stderr,
                  "ZHash profile wall_ms=%.3f staged_ms=%.3f stage_ms="
                  "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f roots=%u solutions=%zu\n",
@@ -388,20 +437,16 @@ int zhash(unsigned, std::uint32_t, const std::uint8_t* input, const unsigned inp
   // Test mode checks generation unless MOM_ZHASH_SOLVE requests the full solve.
   if (is_test && !mom_env_flag("MOM_ZHASH_SOLVE").value_or(false))
     return mom_zhash::run_generation_test(device_name, input, solution_out);
+  const auto solve = [&](auto& state) {
+    return zhash_solve(state, input, solution_out, nonce, target, is_test, is_benchmark);
+  };
 #ifdef MOM_ZHASH_HAS_PARENT_BINS
   const auto& plan = persistentDeviceState<mom_zhash::LayoutPlan>(device_name);
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
-  if (plan.wide && plan.parent_bins)
-    return zhash_solve(persistentDeviceState<mom_zhash::ParentBinWideLaterState>(device_name), input, solution_out,
-                       nonce, target, is_test, is_benchmark);
-  if (plan.wide)
-    return zhash_solve(persistentDeviceState<mom_zhash::WideLaterState>(device_name), input, solution_out, nonce,
-                       target, is_test, is_benchmark);
+  if (plan.wide && plan.parent_bins) return solve(persistentDeviceState<mom_zhash::ParentBinWideLaterState>(device_name));
+  if (plan.wide) return solve(persistentDeviceState<mom_zhash::WideLaterState>(device_name));
 #endif
-  if (plan.parent_bins)
-    return zhash_solve(persistentDeviceState<mom_zhash::ParentBinState>(device_name), input, solution_out, nonce,
-                       target, is_test, is_benchmark);
+  if (plan.parent_bins) return solve(persistentDeviceState<mom_zhash::ParentBinState>(device_name));
 #endif
-  return zhash_solve(persistentDeviceState<mom_zhash::State>(device_name), input, solution_out, nonce, target, is_test,
-                     is_benchmark);
+  return solve(persistentDeviceState<mom_zhash::State>(device_name));
 }

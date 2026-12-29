@@ -16,13 +16,15 @@ SYCL_ESIMD_FUNCTION inline U32 mask_to_u32(Mask mask) {
 }
 
 // Carry each SIMD lane's split-word addition exactly without native 64-bit arithmetic.
-SYCL_ESIMD_FUNCTION inline U64Pair add(U64Pair a, U64Pair b) {
+SYCL_ESIMD_FUNCTION inline void operator+=(U64Pair& a, U64Pair b) {
   const U32 lo = a.lo + b.lo;
   const U32 carry = mask_to_u32(lo < a.lo);
-  return {lo, a.hi + b.hi + carry};
+  a = {lo, a.hi + b.hi + carry};
 }
 
-SYCL_ESIMD_FUNCTION inline U64Pair bit_xor(U64Pair a, U64Pair b) { return {a.lo ^ b.lo, a.hi ^ b.hi}; }
+SYCL_ESIMD_FUNCTION inline U64Pair operator^(U64Pair a, U64Pair b) { return {a.lo ^ b.lo, a.hi ^ b.hi}; }
+
+SYCL_ESIMD_FUNCTION inline void operator^=(U64Pair& a, U64Pair b) { a = a ^ b; }
 
 template <unsigned Bits>
 // Rotate each lane's paired words at the SipHash compile-time constants.
@@ -38,83 +40,10 @@ SYCL_ESIMD_FUNCTION inline U64Pair rotl(U64Pair value) {
   }
 }
 
-// SipHash nonce (index << 3) + Offset of one leaf work word, as 32-bit halves.
-template <unsigned Offset> SYCL_ESIMD_FUNCTION inline U64Pair nonce(U32 index) {
-  static_assert(Offset < 8);
-  return {(index << 3) | U32(Offset), index >> 29};
-}
-
-// Apply the Beam SipHash mixing round independently in every ESIMD lane.
-SYCL_ESIMD_FUNCTION inline void sip_round(U64Pair& v0, U64Pair& v1, U64Pair& v2, U64Pair& v3) {
-  v0 = add(v0, v1);
-  v2 = add(v2, v3);
-  v1 = rotl<13>(v1);
-  v3 = rotl<16>(v3);
-  v1 = bit_xor(v1, v0);
-  v3 = bit_xor(v3, v2);
-  v0 = rotl<32>(v0);
-  v2 = add(v2, v1);
-  v0 = add(v0, v3);
-  v1 = rotl<17>(v1);
-  v3 = rotl<21>(v3);
-  v1 = bit_xor(v1, v2);
-  v3 = bit_xor(v3, v0);
-  v2 = rotl<32>(v2);
-}
-
-// Generate the vectorized Beam leaf hash with the same 2/4 rounds as the scalar path.
-SYCL_ESIMD_FUNCTION inline U64Pair siphash24(U64Pair s0, U64Pair s1, U64Pair s2, U64Pair s3, U64Pair msg) {
-  U64Pair v0 = s0, v1 = s1, v2 = s2, v3 = s3;
-  v3 = bit_xor(v3, msg);
-  sip_round(v0, v1, v2, v3);
-  sip_round(v0, v1, v2, v3);
-  v0 = bit_xor(v0, msg);
-  v2.lo ^= 0xffu;
-  sip_round(v0, v1, v2, v3);
-  sip_round(v0, v1, v2, v3);
-  sip_round(v0, v1, v2, v3);
-  sip_round(v0, v1, v2, v3);
-  return bit_xor(bit_xor(v0, v1), bit_xor(v2, v3));
-}
-
-// Scatter SIMD compact rows only into reserved in-capacity bucket slots.
-SYCL_ESIMD_FUNCTION inline void store_rows(uint32_t* output, U32 buckets, U32 slots, U32 indices, U64Pair w0,
-                                           U64Pair w1, U64Pair w2, U64Pair w3, U64Pair w4, U64Pair w5, U64Pair w6) {
-  constexpr unsigned ROW_U32 = sizeof(BeamCompactRow) / sizeof(uint32_t);
-#pragma unroll
-  for (unsigned lane = 0; lane < 16; ++lane) {
-    const uint32_t slot = slots[lane];
-    if (slot >= COMPACT_EARLY_NSLOTS) continue;
-    const uint32_t dst = buckets[lane] * COMPACT_EARLY_NSLOTS + slot;
-    U32 row(0u);
-    row[0] = w0.lo[lane];
-    row[1] = w0.hi[lane];
-    row[2] = w1.lo[lane];
-    row[3] = w1.hi[lane];
-    row[4] = w2.lo[lane];
-    row[5] = w2.hi[lane];
-    row[6] = w3.lo[lane];
-    row[7] = w3.hi[lane];
-    row[8] = w4.lo[lane];
-    row[9] = w4.hi[lane];
-    row[10] = w5.lo[lane];
-    row[11] = w5.hi[lane];
-    row[12] = w6.lo[lane];
-    row[13] = w6.hi[lane];
-    row[14] = indices[lane];
-    row[15] = 0u;
-    esimd::block_store<uint32_t, ROW_U32>(output + (size_t)dst * ROW_U32, row);
-  }
-}
-} // namespace beamhash3_esimd
-
 // Xe2 (Battlemage) executes 64-bit integer add, xor and rotate natively, so its seed keeps each SipHash word in one
 // 64-bit lane instead of the 32-bit halves above (carries through compare/select, rotates through four shifts):
 // B580 seed 10.2 -> 9.55 ms. Alchemist has no 64-bit integer ALU and keeps the paired form.
-namespace beamhash3_esimd64 {
-namespace esimd = sycl::ext::intel::esimd;
 using U64 = esimd::simd<uint64_t, 16>;
-using U32 = esimd::simd<uint32_t, 16>;
 
 template <unsigned Bits> SYCL_ESIMD_FUNCTION inline U64 rotl(U64 value) {
   static_assert(Bits > 0 && Bits < 64);
@@ -122,7 +51,7 @@ template <unsigned Bits> SYCL_ESIMD_FUNCTION inline U64 rotl(U64 value) {
 }
 
 // Apply the Beam SipHash mixing round independently in every ESIMD lane.
-SYCL_ESIMD_FUNCTION inline void sip_round(U64& v0, U64& v1, U64& v2, U64& v3) {
+template <typename Word> SYCL_ESIMD_FUNCTION inline void sip_round(Word& v0, Word& v1, Word& v2, Word& v3) {
   v0 += v1;
   v2 += v3;
   v1 = rotl<13>(v1);
@@ -139,112 +68,92 @@ SYCL_ESIMD_FUNCTION inline void sip_round(U64& v0, U64& v1, U64& v2, U64& v3) {
   v2 = rotl<32>(v2);
 }
 
-// SipHash-2-4 of each lane's leaf-word nonce under the shared key, as in the paired path.
-SYCL_ESIMD_FUNCTION inline U64 siphash24(uint64_t s0, uint64_t s1, uint64_t s2, uint64_t s3, U64 msg) {
-  U64 v0(s0), v1(s1), v2(s2), v3(s3);
+template <typename Word> SYCL_ESIMD_FUNCTION inline Word siphash24(const Word key[4], Word msg) {
+  Word v0 = key[0], v1 = key[1], v2 = key[2], v3 = key[3];
   v3 ^= msg;
   sip_round(v0, v1, v2, v3);
   sip_round(v0, v1, v2, v3);
   v0 ^= msg;
-  v2 ^= 0xffull;
+  if constexpr (std::is_same_v<Word, U64Pair>) v2.lo ^= 0xffu;
+  else v2 ^= 0xffull;
   sip_round(v0, v1, v2, v3);
   sip_round(v0, v1, v2, v3);
   sip_round(v0, v1, v2, v3);
   sip_round(v0, v1, v2, v3);
   return (v0 ^ v1) ^ (v2 ^ v3);
 }
-} // namespace beamhash3_esimd64
+} // namespace beamhash3_esimd
 
 class BeamCompactSeedEsimd64Kernel;
-// The 64-bit-lane form of submit_compact_seed_esimd: same rows, reservations and dropped overflow slots.
-static sycl::event submit_compact_seed_esimd64(sycl::queue& q, const uint64_t* d_prePow, BeamCompactRow* d_out,
-                                               uint32_t* d_out_ns) {
+class BeamCompactSeedEsimdKernel;
+
+// Each work-item reserves 16 rows. Keep the native and paired block loads and stores at their original widths.
+template <bool Native>
+static sycl::event submit_compact_seed_esimd(sycl::queue& q, const uint64_t* d_prePow, BeamCompactRow* d_out,
+                                             uint32_t* d_out_ns) {
   static_assert(NUM_ENTRIES % 16 == 0, "ESIMD seed requires 16 leaves per work-item");
+  using Kernel = std::conditional_t<Native, BeamCompactSeedEsimd64Kernel, BeamCompactSeedEsimdKernel>;
   return q.submit([&](sycl::handler& h) {
-    h.parallel_for<BeamCompactSeedEsimd64Kernel>(sycl::range<1>((size_t)NUM_ENTRIES / 16),
-                                                 [=](sycl::id<1> id) SYCL_ESIMD_KERNEL MOM_SYCL_KERNEL_ARGS_RESTRICT {
-      using namespace beamhash3_esimd64;
-      const auto key = esimd::block_load<uint64_t, 4>(d_prePow);
-      const uint64_t s0 = key[0], s1 = key[1], s2 = key[2], s3 = key[3];
-      const U64 indices = U32((uint32_t)id[0] * 16u, 1u);
-      const U64 nonce = indices << 3;
-      const U64 w0 = siphash24(s0, s1, s2, s3, nonce);
-      U64 sum = rotl<29>(w0);
-      const U64 w1 = siphash24(s0, s1, s2, s3, nonce | 1ull);
-      sum += rotl<58>(w1);
-      const U64 w2 = siphash24(s0, s1, s2, s3, nonce | 2ull);
-      sum += rotl<23>(w2);
-      const U64 w3 = siphash24(s0, s1, s2, s3, nonce | 3ull);
-      sum += rotl<52>(w3);
-      const U64 w4 = siphash24(s0, s1, s2, s3, nonce | 4ull);
-      sum += rotl<17>(w4);
-      const U64 w5 = siphash24(s0, s1, s2, s3, nonce | 5ull);
-      sum += rotl<46>(w5);
-      const U64 w6 = siphash24(s0, s1, s2, s3, nonce | 6ull);
-      sum += rotl<11>(w6);
-      sum += rotl<40>(indices);
-      const U64 mixed = rotl<24>(sum);
-      const U32 buckets = U32(mixed) & U32(compact_nbuckets(0) - 1u);
+    h.parallel_for<Kernel>(sycl::range<1>((size_t)NUM_ENTRIES / 16),
+                           [=](sycl::id<1> id) SYCL_ESIMD_KERNEL MOM_SYCL_KERNEL_ARGS_RESTRICT {
+      using namespace beamhash3_esimd;
+      using Word = std::conditional_t<Native, U64, U64Pair>;
+      Word key[4];
+      if constexpr (Native) {
+        const auto words = esimd::block_load<uint64_t, 4>(d_prePow);
+#pragma unroll
+        for (unsigned i = 0; i < 4; ++i) key[i] = U64(words[i]);
+      } else {
+        const auto words = esimd::block_load<uint32_t, 8>(reinterpret_cast<const uint32_t*>(d_prePow));
+#pragma unroll
+        for (unsigned i = 0; i < 4; ++i) key[i] = U64Pair{U32(words[2 * i]), U32(words[2 * i + 1])};
+      }
+      const U32 indices((uint32_t)id[0] * 16u, 1u);
+      Word row[8];
+#pragma unroll
+      for (unsigned i = 0; i < 7; ++i) {
+        Word nonce;
+        if constexpr (Native) nonce = (U64(indices) << 3) | uint64_t(i);
+        else nonce = U64Pair{(indices << 3) | U32(i), indices >> 29};
+        row[i] = siphash24(key, nonce);
+      }
+      if constexpr (Native) row[7] = U64(indices);
+      else row[7] = U64Pair{indices, U32(0u)};
+      Word sum = rotl<29>(row[0]);
+      sum += rotl<58>(row[1]);
+      sum += rotl<23>(row[2]);
+      sum += rotl<52>(row[3]);
+      sum += rotl<17>(row[4]);
+      sum += rotl<46>(row[5]);
+      sum += rotl<11>(row[6]);
+      sum += rotl<40>(row[7]);
+      row[0] = rotl<24>(sum);
+      U32 buckets;
+      if constexpr (Native) buckets = U32(row[0]);
+      else buckets = row[0].lo;
+      buckets &= U32(compact_nbuckets(0) - 1u);
       const U32 slots = esimd::atomic_update<esimd::atomic_op::add>(d_out_ns, buckets * U32(4u * COMPACT_COUNT_STRIDE),
-                                                                     U32(1u), esimd::simd_mask<16>(1));
-      uint64_t* const output = reinterpret_cast<uint64_t*>(d_out);
+                                                                    U32(1u), esimd::simd_mask<16>(1));
 #pragma unroll
       for (unsigned lane = 0; lane < 16; ++lane) {
         const uint32_t slot = slots[lane];
         if (slot >= COMPACT_EARLY_NSLOTS) continue;
         const uint32_t dst = buckets[lane] * COMPACT_EARLY_NSLOTS + slot;
-        esimd::simd<uint64_t, 8> row;
-        row[0] = mixed[lane];
-        row[1] = w1[lane];
-        row[2] = w2[lane];
-        row[3] = w3[lane];
-        row[4] = w4[lane];
-        row[5] = w5[lane];
-        row[6] = w6[lane];
-        row[7] = indices[lane];
-        esimd::block_store<uint64_t, 8>(output + (size_t)dst * 8u, row);
+        if constexpr (Native) {
+          esimd::simd<uint64_t, 8> words;
+#pragma unroll
+          for (unsigned i = 0; i < 8; ++i) words[i] = row[i][lane];
+          esimd::block_store<uint64_t, 8>(reinterpret_cast<uint64_t*>(d_out) + (size_t)dst * 8u, words);
+        } else {
+          U32 words;
+#pragma unroll
+          for (unsigned i = 0; i < 8; ++i) {
+            words[2 * i] = row[i].lo[lane];
+            words[2 * i + 1] = row[i].hi[lane];
+          }
+          esimd::block_store<uint32_t, 16>(reinterpret_cast<uint32_t*>(d_out) + (size_t)dst * 16u, words);
+        }
       }
-    });
-  });
-}
-
-class BeamCompactSeedEsimdKernel;
-// Seed compact buckets through ESIMD while retaining bounded reservations and the scalar path's leaf work.
-static sycl::event submit_compact_seed_esimd(sycl::queue& q, const uint64_t* d_prePow, BeamCompactRow* d_out,
-                                             uint32_t* d_out_ns) {
-  static_assert(NUM_ENTRIES % 16 == 0, "ESIMD seed requires 16 leaves per work-item");
-  return q.submit([&](sycl::handler& h) {
-    h.parallel_for<BeamCompactSeedEsimdKernel>(sycl::range<1>((size_t)NUM_ENTRIES / 16),
-                                               [=](sycl::id<1> id) SYCL_ESIMD_KERNEL MOM_SYCL_KERNEL_ARGS_RESTRICT {
-      const uint32_t base = (uint32_t)id[0] * 16u;
-      using namespace beamhash3_esimd;
-      const auto key = esimd::block_load<uint32_t, 8>(reinterpret_cast<const uint32_t*>(d_prePow));
-      const U64Pair s0{U32(key[0]), U32(key[1])};
-      const U64Pair s1{U32(key[2]), U32(key[3])};
-      const U64Pair s2{U32(key[4]), U32(key[5])};
-      const U64Pair s3{U32(key[6]), U32(key[7])};
-      const U32 indices(base, 1u);
-      const U64Pair w0 = siphash24(s0, s1, s2, s3, nonce<0>(indices));
-      U64Pair sum = rotl<29>(w0);
-      const U64Pair w1 = siphash24(s0, s1, s2, s3, nonce<1>(indices));
-      sum = add(sum, rotl<58>(w1));
-      const U64Pair w2 = siphash24(s0, s1, s2, s3, nonce<2>(indices));
-      sum = add(sum, rotl<23>(w2));
-      const U64Pair w3 = siphash24(s0, s1, s2, s3, nonce<3>(indices));
-      sum = add(sum, rotl<52>(w3));
-      const U64Pair w4 = siphash24(s0, s1, s2, s3, nonce<4>(indices));
-      sum = add(sum, rotl<17>(w4));
-      const U64Pair w5 = siphash24(s0, s1, s2, s3, nonce<5>(indices));
-      sum = add(sum, rotl<46>(w5));
-      const U64Pair w6 = siphash24(s0, s1, s2, s3, nonce<6>(indices));
-      sum = add(sum, rotl<11>(w6));
-      sum = add(sum, rotl<40>(U64Pair{indices, U32(0u)}));
-      const U64Pair mixed = rotl<24>(sum);
-      const U32 buckets = mixed.lo & U32(compact_nbuckets(0) - 1u);
-      const U32 byte_offsets = buckets * U32(4u * COMPACT_COUNT_STRIDE);
-      const U32 slots =
-          esimd::atomic_update<esimd::atomic_op::add>(d_out_ns, byte_offsets, U32(1u), esimd::simd_mask<16>(1));
-      store_rows(reinterpret_cast<uint32_t*>(d_out), buckets, slots, indices, mixed, w1, w2, w3, w4, w5, w6);
     });
   });
 }
@@ -306,6 +215,10 @@ inline void beam_fetch_second_sector(const BeamCompactRow& row) {
 }
 #endif
 
+// A 16-byte quarter of a row as a vector, so a lane moves its share as one 128-bit access.
+using BeamRowQuarter = uint64_t __attribute__((vector_size(16)));
+static_assert(sizeof(BeamCompactRow) == 4 * sizeof(BeamRowQuarter) && alignof(BeamRowQuarter) == 16);
+
 template <bool VectorFlush> class BeamCompactSeedKernel;
 template <bool VectorFlush, bool Fine, bool UnrolledLeaf> class BeamNvidiaSeedKernel;
 // Generate and scatter compact leaf rows for the supported GPU pipeline. VectorFlush stores each staged row from four
@@ -323,7 +236,7 @@ static sycl::event submit_compact_seed(sycl::queue& q, const uint64_t* d_prePow,
   return q.submit([&](sycl::handler& h) {
     constexpr uint32_t SENTINEL = 0xffffffffu;
     constexpr unsigned ROW_U32 = sizeof(BeamCompactRow) / sizeof(uint32_t);
-    sycl::local_accessor<uint32_t, 1> stage(sycl::range<1>((size_t)wg * ROW_U32), h);
+    sycl::local_accessor<BeamCompactRow, 1> stage(sycl::range<1>(wg), h);
     sycl::local_accessor<uint32_t, 1> destination(sycl::range<1>(wg), h);
     // Xe2 otherwise emits this seed as SIMD32. SIMD16 cuts its generated instruction count from
     // 1,096 to 651 and raised B580 solve-loop throughput from 85 to 86-87 iterations per 10 seconds.
@@ -334,11 +247,13 @@ static sycl::event submit_compact_seed(sycl::queue& q, const uint64_t* d_prePow,
       const uint32_t index = (uint32_t)it.get_global_id(0);
       const unsigned lid = (unsigned)it.get_local_id(0);
       const unsigned lsz = (unsigned)it.get_local_range(0);
+      BeamCompactRow* const stage_ptr = stage.template get_multi_ptr<sycl::access::decorated::no>().get();
       if (index < NUM_ENTRIES) {
 #if defined(MOM_BEAMHASH3_INTEL_PAIR32)
         // Stream leaf pairs directly to SLM. An indexed seven-word aggregate made IGC
         // use 896 bytes of private storage and cost about 1% of B580 throughput.
         using mom::SplitWord64;
+        uint32_t* const stage_row = reinterpret_cast<uint32_t*>(stage_ptr + lid);
         const auto key = beam_split_key(d_prePow);
         auto sum = SplitWord64::rotate_left(beam_leaf_word(key, index, 0), 29);
         // Beam rotates successive 64-bit words by multiples of 29 before summing.
@@ -346,15 +261,15 @@ static sycl::event submit_compact_seed(sycl::queue& q, const uint64_t* d_prePow,
         for (unsigned offset = 1; offset < WORK_WORDS; ++offset) {
           const auto word = beam_leaf_word(key, index, offset);
           sum = sum + SplitWord64::rotate_left(word, 29 * (offset + 1));
-          stage[(size_t)lid * ROW_U32 + 2 * offset] = word.lo;
-          stage[(size_t)lid * ROW_U32 + 2 * offset + 1] = word.hi;
+          stage_row[2 * offset] = word.lo;
+          stage_row[2 * offset + 1] = word.hi;
         }
         sum = sum + SplitWord64::rotate_left({index, 0}, 40);
         const auto w0 = SplitWord64::rotate_left(sum, 24);
-        stage[(size_t)lid * ROW_U32] = w0.lo;
-        stage[(size_t)lid * ROW_U32 + 1] = w0.hi;
-        stage[(size_t)lid * ROW_U32 + 14] = index;
-        stage[(size_t)lid * ROW_U32 + 15] = 0;
+        stage_row[0] = w0.lo;
+        stage_row[1] = w0.hi;
+        stage_row[14] = index;
+        stage_row[15] = 0;
         const uint32_t bucket = w0.lo & ((Fine ? FINE_NBUCKETS : compact_nbuckets(0)) - 1u);
 #else
         uint64_t prePow[4];
@@ -370,7 +285,8 @@ static sycl::event submit_compact_seed(sycl::queue& q, const uint64_t* d_prePow,
         if (slot < (Fine ? FINE_NSLOTS : compact_nslots(0))) {
 #if !defined(MOM_BEAMHASH3_INTEL_PAIR32)
           const uint32_t* src = reinterpret_cast<const uint32_t*>(&row);
-          for (unsigned k = 0; k < ROW_U32; ++k) stage[(size_t)lid * ROW_U32 + k] = src[k];
+          uint32_t* const stage_row = reinterpret_cast<uint32_t*>(stage_ptr + lid);
+          for (unsigned k = 0; k < ROW_U32; ++k) stage_row[k] = src[k];
 #endif
           if constexpr (Fine) destination[lid] = fine_pos(bucket, slot);
           else destination[lid] = (uint32_t)beam_pos<0>(bucket, slot, compact_nbuckets(0), compact_nslots(0));
@@ -389,7 +305,6 @@ static sycl::event submit_compact_seed(sycl::queue& q, const uint64_t* d_prePow,
       const unsigned lane = (unsigned)sg.get_local_id()[0];
       const unsigned subgroups = (unsigned)sg.get_group_range()[0];
       const unsigned subgroup = (unsigned)sg.get_group_id()[0];
-      uint32_t* output = reinterpret_cast<uint32_t*>(d_out);
 #if defined(__NVPTX__)
       constexpr bool vector_flush = true;
 #else
@@ -401,22 +316,22 @@ static sycl::event submit_compact_seed(sycl::queue& q, const uint64_t* d_prePow,
         // Four lanes store one row as 16-byte vectors, so a warp flushes eight rows per step instead of
         // one: the one-row loop was about half of the seed's instructions on the RTX 5060 Ti (seed 9 -> 7 ms).
         static_assert(ROW_U32 == 16);
-        const sycl::uint4* staged =
-            reinterpret_cast<const sycl::uint4*>(stage.template get_multi_ptr<sycl::access::decorated::no>().get());
+        const BeamRowQuarter* const staged = reinterpret_cast<const BeamRowQuarter*>(stage_ptr);
         for (unsigned j = lane >> 2;; j += sg_size >> 2) {
           const unsigned r = subgroup + subgroups * j;
           if (r >= lsz) break;
           const uint32_t dst = destination[r];
           if (dst == SENTINEL) continue;
-          reinterpret_cast<sycl::uint4*>(output + (size_t)dst * ROW_U32)[lane & 3u] =
-              staged[(size_t)r * 4u + (lane & 3u)];
+          reinterpret_cast<BeamRowQuarter*>(d_out + dst)[lane & 3u] = staged[(size_t)r * 4u + (lane & 3u)];
         }
       } else {
+        uint32_t* const output = reinterpret_cast<uint32_t*>(d_out);
+        const uint32_t* const staged = reinterpret_cast<const uint32_t*>(stage_ptr);
         for (unsigned r = subgroup; r < lsz; r += subgroups) {
           const uint32_t dst = destination[r];
           if (dst == SENTINEL) continue;
           for (unsigned k = lane; k < ROW_U32; k += sg_size)
-            output[(size_t)dst * ROW_U32 + k] = stage[(size_t)r * ROW_U32 + k];
+            output[(size_t)dst * ROW_U32 + k] = staged[(size_t)r * ROW_U32 + k];
         }
       }
     });
@@ -585,25 +500,10 @@ static sycl::event submit_compact_round4_bucket(sycl::queue& q, const BeamCompac
 }
 #endif
 
-#if defined(MOM_BEAMHASH3_DIR_ROUNDS)
-// The directory rounds of SM 7.0 and 8.6 (DIR_* in layout.inc). The split rounds append every row at a random (bucket,
-// slot) of a tiled arena: one partial 128-byte line per row, which binds rounds 1-3 on the V100's 6 MiB L2. Here each
-// producer writes its rows contiguously and appends only a 32-bit directory entry to the row's bucket. Round 1 joins
-// the fine seed's buckets (submit_dir_round1); rounds 2-4 run eight sibling groups per bucket that scan its directory,
-// gather their rows by id into shared memory and join them there. Round 4 writes the stock thin level-4 rows with
-// level-3 row ids as parents, which the whole-bucket final round reads directly. Level L lives in arena, directory and
-// counters L & 1. Tesla V100 SXM2, 300 W, profiled solve ms against the split rounds 1-3, key pass and gathered round 4
-// they replaced (round 1 then read the split level 0): round 1 17.2 -> 15.0, rounds 2 and 3 17.2 / 17.7 -> 14.1 each,
-// round 4 9.7 -> 10.2.
-
-// A 16-byte quarter of a row as a vector, so a lane moves its share as one 128-bit access.
-using BeamRowQuarter = uint64_t __attribute__((vector_size(16)));
-static_assert(sizeof(BeamCompactRow) == 4 * sizeof(BeamRowQuarter) && alignof(BeamRowQuarter) == 16);
-
 // Join rows a and b of level R - 1 (their 24 collision bits equal): the level-R row, or for R == 4 the thin row's work
 // in word 0. `a_first` tells whether a leads.
 template <unsigned R>
-inline BeamCompactRow beam_dir_join(const BeamCompactRow& arow, const BeamCompactRow& brow, bool& a_first) {
+inline BeamCompactRow beam_join(const BeamCompactRow& arow, const BeamCompactRow& brow, bool& a_first) {
   constexpr unsigned L = R - 1, IN_TREE = compact_tree_len(L), OUT_TREE = compact_tree_len(R);
   uint64_t aw[WORK_WORDS], bw[WORK_WORDS], merged[WORK_WORDS];
   compact_load_work<L>(arow, aw);
@@ -628,6 +528,17 @@ inline BeamCompactRow beam_dir_join(const BeamCompactRow& arow, const BeamCompac
     return compact_make_row<R>(merged, tree);
   }
 }
+
+#if defined(MOM_BEAMHASH3_DIR_ROUNDS)
+// The directory rounds of SM 7.0 and 8.6 (DIR_* in layout.inc). The split rounds append every row at a random (bucket,
+// slot) of a tiled arena: one partial 128-byte line per row, which binds rounds 1-3 on the V100's 6 MiB L2. Here each
+// producer writes its rows contiguously and appends only a 32-bit directory entry to the row's bucket. Round 1 joins
+// the fine seed's buckets (submit_dir_round1); rounds 2-4 run eight sibling groups per bucket that scan its directory,
+// gather their rows by id into shared memory and join them there. Round 4 writes the stock thin level-4 rows with
+// level-3 row ids as parents, which the whole-bucket final round reads directly. Level L lives in arena, directory and
+// counters L & 1. Tesla V100 SXM2, 300 W, profiled solve ms against the split rounds 1-3, key pass and gathered round 4
+// they replaced (round 1 then read the split level 0): round 1 17.2 -> 15.0, rounds 2 and 3 17.2 / 17.7 -> 14.1 each,
+// round 4 9.7 -> 10.2.
 
 // Append a level-R output. R < 4: row `id` of the payload `d_out` (dropped past `rows_cap`) and its directory entry,
 // at a slot of its bucket. R == 4: a stock thin level-4 row whose parents are the level-3 ids, leader first.
@@ -738,113 +649,6 @@ inline void beam_thin_rows(const sycl::nd_item<1>& it, const uint32_t bucket, co
   }
 }
 
-class BeamDirRound1Kernel;
-class BeamThinDirRound1Kernel;
-// Round 1, from the fine seed's level 0: one group per fine bucket streams its rows into shared memory and joins there,
-// as submit_fine_round does, and writes producer-order rows with their level-1 directory entries. A group takes ids for
-// all its pairs at once; with at most one pair per lane (nearly every bucket) its rows are parked in the dead row cache
-// and stored by four lanes each, 64 contiguous bytes per row. Against a round 1 that scanned the split level 0 and
-// reloaded both rows of every pair, Tesla V100 SXM2, 300 W: seed 9 -> 13 ms, round 1 15 -> 7 ms, 34.38 -> 36.98 Sol/s.
-// Thin: from the thin level 0 (submit_thin_seed) and the key. Tesla V100 SXM2, 300 W: seed 13 -> 5 ms, round 1 7 -> 11
-// ms, 36.99 -> 41.64 Sol/s.
-template <bool Thin = false>
-static sycl::event submit_dir_round1(sycl::queue& q, const BeamCompactRow* d_in, const uint32_t* d_in_ns,
-                                     BeamCompactRow* d_out, uint32_t* d_out_dir, uint32_t* d_out_ns, uint32_t* d_aux,
-                                     const uint32_t rows_cap, const uint64_t* d_prePow = nullptr) {
-  using Kernel = std::conditional_t<Thin, BeamThinDirRound1Kernel, BeamDirRound1Kernel>;
-  constexpr unsigned STREAM_BATCH = 4, WG = FINE_ROUND_WG, QUARTER_LANES = WG / 4;
-  static_assert(FINE_NSLOTS <= WG);
-  return q.submit([&](sycl::handler& h) {
-    sycl::local_accessor<BeamCompactRow, 1> cache(sycl::range<1>(FINE_NSLOTS), h);
-    sycl::local_accessor<uint32_t, 1> bin_head(sycl::range<1>(FINE_BINS), h);
-    sycl::local_accessor<uint16_t, 1> bin_next(sycl::range<1>(FINE_NSLOTS), h);
-    sycl::local_accessor<uint32_t, 1> pair(sycl::range<1>(FINE_PAIR_CAP), h);
-    sycl::local_accessor<uint32_t, 1> counts(sycl::range<1>(Thin ? 3 : 2), h); // pairs, first output id, Thin: rows
-    h.parallel_for<Kernel>(
-        sycl::nd_range<1>(sycl::range<1>((size_t)FINE_NBUCKETS * WG), sycl::range<1>(WG)),
-        [=](sycl::nd_item<1> it) MOM_SYCL_KERNEL_ARGS_RESTRICT {
-      const unsigned lid = (unsigned)it.get_local_id(0);
-      const uint32_t bucket = (uint32_t)it.get_group(0);
-      if (lid < 2) counts[lid] = 0;
-      if (Thin && lid == 2) counts[2] = 0;
-      for (unsigned b = lid; b < FINE_BINS; b += WG) bin_head[b] = 0;
-      sycl::group_barrier(it.get_group());
-      const uint32_t count = Thin ? 0u : std::min<uint32_t>(d_in_ns[bucket], FINE_NSLOTS);
-      const unsigned half = 2u * (lid & 3u), step = WG >> 2;
-      for (unsigned base = lid >> 2; base < count; base += STREAM_BATCH * step) {
-        uint64_t lo[STREAM_BATCH] = {}, hi[STREAM_BATCH] = {};
-#pragma unroll
-        for (unsigned k = 0; k < STREAM_BATCH; ++k) {
-          const unsigned r = base + k * step;
-          if (r >= count) continue;
-          const BeamCompactRow& row = d_in[fine_pos(bucket, r)];
-          lo[k] = row.word[half];
-          hi[k] = row.word[half + 1u];
-        }
-#pragma unroll
-        for (unsigned k = 0; k < STREAM_BATCH; ++k) {
-          const unsigned r = base + k * step;
-          if (r >= count) continue;
-          cache[r].word[half] = lo[k];
-          cache[r].word[half + 1u] = hi[k];
-          if (half != 0) continue;
-          const uint32_t bin = ((uint32_t)lo[k] >> FINE_BUCKET_BITS) & (FINE_BINS - 1u);
-          bin_next[r] = static_cast<uint16_t>(slm_atomic_u32(bin_head[bin]).exchange(r + 1u));
-        }
-      }
-      if constexpr (Thin) {
-        beam_thin_rows(it, bucket, d_in, d_in_ns, d_prePow, pair, counts, 2u,
-                       [&](const uint32_t r, const BeamCompactRow& row) {
-          cache[r] = row;
-          const uint32_t bin = ((uint32_t)row.word[0] >> FINE_BUCKET_BITS) & (FINE_BINS - 1u);
-          bin_next[r] = static_cast<uint16_t>(slm_atomic_u32(bin_head[bin]).exchange(r + 1u));
-        });
-      }
-      sycl::group_barrier(it.get_group());
-      const uint32_t rows = Thin ? std::min<uint32_t>(counts[2], FINE_NSLOTS) : count;
-      for (unsigned a = lid; a < rows; a += WG) {
-        uint32_t links = 0;
-        for (uint32_t link = bin_next[a]; link != 0; link = bin_next[link - 1u]) ++links;
-        if (links == 0) continue;
-        uint32_t p = slm_atomic_u32(counts[0]).fetch_add(links);
-        for (uint32_t link = bin_next[a]; link != 0 && p < FINE_PAIR_CAP; link = bin_next[link - 1u])
-          pair[p++] = a | (link - 1u) << 16;
-      }
-      sycl::group_barrier(it.get_group());
-      const uint32_t pairs = std::min<uint32_t>(counts[0], FINE_PAIR_CAP);
-      if (lid == 0 && pairs != 0) counts[1] = dev_atomic_u32(d_aux[DIR_AUX_BUMP]).fetch_add(pairs);
-      sycl::group_barrier(it.get_group());
-      const uint32_t first = counts[1];
-      if (pairs <= WG) { // uniform: one pair per lane at most, and a cache row for each
-        BeamCompactRow out{};
-        bool kept = false;
-        if (lid < pairs) {
-          bool a_first;
-          out = beam_dir_join<1>(cache[pair[lid] & 0xffffu], cache[pair[lid] >> 16], a_first);
-          kept = beam_dir_emit_deferred<1>(out, first + lid, d_out_dir, d_out_ns, d_aux, rows_cap);
-        }
-        sycl::group_barrier(it.get_group()); // every join has read its rows and pair entry
-        if (lid < pairs) {
-          pair[lid] = kept;
-          if (kept) cache[lid] = out;
-        }
-        sycl::group_barrier(it.get_group());
-        const unsigned quad = lid >> 2, quarter = lid & 3u;
-        for (unsigned r = quad; r < pairs; r += QUARTER_LANES)
-          if (pair[r] != 0)
-            reinterpret_cast<BeamRowQuarter*>(d_out + first + r)[quarter] =
-                reinterpret_cast<const BeamRowQuarter*>(&cache[r])[quarter];
-        return;
-      }
-      for (unsigned p = lid; p < pairs; p += WG) {
-        bool a_first;
-        const BeamCompactRow out = beam_dir_join<1>(cache[pair[p] & 0xffffu], cache[pair[p] >> 16], a_first);
-        beam_dir_emit<1>(out, a_first, 0, 0, first + p, d_out, d_out_dir, d_out_ns, d_aux, rows_cap);
-      }
-    });
-  });
-}
-
 template <unsigned R> class BeamDirRoundKernel;
 // Rounds 2-4: group (bucket, sub) of the 8192 x 8 scans level R - 1's directory of its bucket, gathers the rows with its
 // sub-bucket by id (four lanes per row, 16 bytes each) into shared memory, chains them on the eight collision bits
@@ -950,7 +754,7 @@ static sycl::event submit_dir_round(sycl::queue& q, const BeamCompactRow* d_in, 
             const uint32_t a = pair[lid] & 0xffffu, b = pair[lid] >> 16;
             const BeamCompactRow arow = cache[a], brow = cache[b];
             bool a_first;
-            out = beam_dir_join<R>(arow, brow, a_first);
+            out = beam_join<R>(arow, brow, a_first);
             kept = beam_dir_emit_deferred<R>(out, first + lid, d_out_dir, d_out_ns, d_aux, rows_cap);
           }
           sycl::group_barrier(it.get_group()); // every join has read its rows and pair entry
@@ -971,7 +775,7 @@ static sycl::event submit_dir_round(sycl::queue& q, const BeamCompactRow* d_in, 
         const uint32_t a = pair[p] & 0xffffu, b = pair[p] >> 16;
         const BeamCompactRow arow = cache[a], brow = cache[b];
         bool a_first;
-        const BeamCompactRow out = beam_dir_join<R>(arow, brow, a_first);
+        const BeamCompactRow out = beam_join<R>(arow, brow, a_first);
         beam_dir_emit<R>(out, a_first, row_id[a], row_id[b], first + p, d_out, d_out_dir, d_out_ns, d_aux, rows_cap);
       }
     });
@@ -1021,7 +825,7 @@ static sycl::event submit_dir_replay(sycl::queue& q, const BeamCompactRow* d_in,
             const uint32_t b_id = row_id[link - 1u];
             const BeamCompactRow brow = d_in[b_id];
             bool a_first;
-            const BeamCompactRow out = beam_dir_join<R>(arow, brow, a_first);
+            const BeamCompactRow out = beam_join<R>(arow, brow, a_first);
             uint32_t id = 0;
             if constexpr (R < 4) id = dev_atomic_u32(d_aux[DIR_AUX_BUMP + R - 1]).fetch_add(1u);
             beam_dir_emit<R>(out, a_first, row_id[a], b_id, id, d_out, d_out_dir, d_out_ns, d_aux, rows_cap);
@@ -1033,6 +837,20 @@ static sycl::event submit_dir_replay(sycl::queue& q, const BeamCompactRow* d_in,
   });
 }
 #endif
+
+// IGC lowers a 64-byte vector to two 32-byte messages per lane on Xe2. A row assignment takes four
+// 16-byte messages. Copy via a local vector so the arena needs only BeamCompactRow's alignment.
+template <bool Bmg> inline void beam_copy_row(BeamCompactRow& dst, const BeamCompactRow& src) {
+#if defined(MOM_BEAMHASH3_ESIMD)
+  if constexpr (Bmg) {
+    using Row = uint64_t __attribute__((vector_size(64)));
+    const Row row = __builtin_bit_cast(Row, src);
+    __builtin_memcpy(&dst, &row, sizeof(row));
+    return;
+  }
+#endif
+  dst = src;
+}
 
 template <unsigned R, bool PairPartitions = false, bool Grouped = false> class BeamCompactRoundKernel;
 template <unsigned R> class BeamCompactBmgRoundKernel; // paired, in Battlemage's layout
@@ -1070,7 +888,11 @@ static sycl::event submit_compact_round(sycl::queue& q, const BeamCompactRow* d_
   constexpr unsigned BIN_COUNT = PairPartitions ? COMPACT_PAIRED_NRESTBINS : COMPACT_NRESTBINS;
   constexpr unsigned LOCAL_CAP = PairPartitions ? COMPACT_PAIRED_LOCAL_CAP : COMPACT_LOCAL_CAP;
   constexpr unsigned IN_NSLOTS = compact_nslots(L);
-  using local_index_t = std::conditional_t<PairPartitions, uint16_t, uint32_t>;
+  // Bmg rounds 1-3 store the slot and its predecessor in one SLM dword. In round 4 one group
+  // covers the whole bucket, so the input slot itself suffices as the chain index.
+  constexpr bool Direct = Bmg && R == 4, Packed = Bmg && R < 4;
+  static_assert(!Direct || (GROUP_SUBGROUPS == 1 && IN_NSLOTS <= LOCAL_CAP));
+  using local_index_t = std::conditional_t<PairPartitions && !Packed, uint16_t, uint32_t>;
   if constexpr (PairPartitions)
     static_assert(IN_NSLOTS <= UINT16_MAX && COMPACT_PAIRED_LOCAL_CAP <= UINT16_MAX,
                   "Compact paired slot indices must fit uint16_t");
@@ -1078,9 +900,11 @@ static sycl::event submit_compact_round(sycl::queue& q, const BeamCompactRow* d_
   const size_t global = (size_t)IN_NBUCKETS * GROUP_SUBGROUPS * wg;
   return q.submit([&](sycl::handler& h) {
     sycl::local_accessor<uint32_t, 1> bin_head(sycl::range<1>(BIN_COUNT), h);
-    sycl::local_accessor<local_index_t, 1> bin_next(sycl::range<1>(LOCAL_CAP), h);
-    sycl::local_accessor<local_index_t, 1> slot_index(sycl::range<1>(LOCAL_CAP), h);
-    sycl::local_accessor<uint32_t, 1> local_count(sycl::range<1>(1), h);
+    sycl::local_accessor<local_index_t, 1> bin_next(sycl::range<1>(Direct ? IN_NSLOTS : LOCAL_CAP), h);
+    sycl::local_accessor<local_index_t, 1> slot_index;
+    sycl::local_accessor<uint32_t, 1> local_count;
+    if constexpr (!Bmg) slot_index = sycl::local_accessor<local_index_t, 1>(sycl::range<1>(LOCAL_CAP), h);
+    if constexpr (!Direct) local_count = sycl::local_accessor<uint32_t, 1>(sycl::range<1>(1), h);
     using Kernel =
         std::conditional_t<Bmg, BeamCompactBmgRoundKernel<R>, BeamCompactRoundKernel<R, PairPartitions, Grouped>>;
     h.parallel_for<Kernel>(
@@ -1091,7 +915,7 @@ static sycl::event submit_compact_round(sycl::queue& q, const BeamCompactRow* d_
       const uint32_t group = (uint32_t)it.get_group(0);
       const uint32_t bucket = group / GROUP_SUBGROUPS;
       const uint32_t subgroup = group & (GROUP_SUBGROUPS - 1u);
-      if (lid == 0) local_count[0] = 0;
+      if constexpr (!Direct) { if (lid == 0) local_count[0] = 0; }
       for (unsigned b = lid; b < BIN_COUNT; b += lsz) bin_head[b] = 0;
       sycl::group_barrier(it.get_group());
 
@@ -1111,10 +935,23 @@ static sycl::event submit_compact_round(sycl::queue& q, const BeamCompactRow* d_
         const uint32_t input_subgroup = (collision >> IN_BUCKET_BITS) & (IN_SUBGROUPS - 1u);
         const bool selected = s < count && (input_subgroup >> MERGED_SUBGROUP_BITS) == subgroup;
         uint32_t pos;
-        if constexpr (Grouped) {
+        if constexpr (Direct) pos = s;
+        else if constexpr (Grouped) {
           const auto sg = it.get_sub_group();
+#if defined(__NVPTX__)
+          // The padded loop includes every non-exited lane, even in a short final warp.
+          // Use the same full participation mask as the subgroup broadcast below.
+          const unsigned lane = sg.get_local_linear_id();
+          uint32_t members;
+          asm volatile("{ .reg .pred p;\n setp.ne.u32 p, %1, 0;\n vote.sync.ballot.b32 %0, p, 0xffffffff;\n }"
+                       : "=r"(members)
+                       : "r"(unsigned(selected)));
+          const unsigned active = sycl::popcount(members);
+          const unsigned prefix = sycl::popcount(members & ((1u << lane) - 1u));
+#else
           const unsigned active = sycl::reduce_over_group(sg, unsigned(selected), sycl::plus<unsigned>());
           const unsigned prefix = sycl::exclusive_scan_over_group(sg, unsigned(selected), sycl::plus<unsigned>());
+#endif
           uint32_t base = 0;
           if (sg.leader() && active) base = slm_atomic_u32(local_count[0]).fetch_add(active);
           pos = sycl::group_broadcast(sg, base) + prefix;
@@ -1128,33 +965,20 @@ static sycl::event submit_compact_round(sycl::queue& q, const BeamCompactRow* d_
         const uint32_t rest =
             (original_rest << MERGED_SUBGROUP_BITS) | (input_subgroup & ((1u << MERGED_SUBGROUP_BITS) - 1u));
         const uint32_t prev = slm_atomic_u32(bin_head[rest]).exchange(pos + 1u);
-        slot_index[pos] = static_cast<local_index_t>(s);
-        bin_next[pos] = static_cast<local_index_t>(prev);
+        if constexpr (Packed) bin_next[pos] = (s << 16) | prev;
+        else {
+          if constexpr (!Direct) slot_index[pos] = static_cast<local_index_t>(s);
+          bin_next[pos] = static_cast<local_index_t>(prev);
+        }
       }
       sycl::group_barrier(it.get_group());
 
-      const uint32_t used = std::min<uint32_t>(local_count[0], LOCAL_CAP);
+      uint32_t used = count;
+      if constexpr (!Direct) used = std::min<uint32_t>(local_count[0], LOCAL_CAP);
       if constexpr (Grouped && R < 4) {
         // SM 8.9 and SM 12.0: each lane walks two positions' chains together, so the row loads and output reservations
         // of both are in flight at once. The joins are latency-bound: at 118 registers (two work-groups per SM instead
         // of three) rounds 1-3 still drop 12.83 -> 12.54 ms each on the RTX 5060 Ti.
-        const auto join = [&](const BeamCompactRow& arow, const BeamCompactRow& brow, uint32_t& out_bucket) {
-          uint64_t aw[WORK_WORDS], bw[WORK_WORDS], merged[WORK_WORDS];
-          compact_load_work<L>(arow, aw);
-          compact_load_work<L>(brow, bw);
-          const bool a_first =
-              compact_get_index(arow, compact_work_bits(L), 0) < compact_get_index(brow, compact_work_bits(L), 0);
-          const BeamCompactRow& leader = a_first ? arow : brow;
-          const BeamCompactRow& follower = a_first ? brow : arow;
-          merge_workbits(aw, bw, mergeLen, merged);
-          uint32_t tree[OUT_TREE];
-          for (unsigned i = 0; i < IN_TREE; ++i) tree[i] = compact_get_index(leader, compact_work_bits(L), i);
-          for (unsigned i = 0; i < IN_TREE; ++i)
-            tree[IN_TREE + i] = compact_get_index(follower, compact_work_bits(L), i);
-          apply_mix(merged, tree, OUT_TREE, ROUND_REMLEN[R + 1]);
-          out_bucket = (uint32_t)merged[0] & (OUT_NBUCKETS - 1u);
-          return compact_make_row<R>(merged, tree);
-        };
         for (unsigned p0 = lid; p0 < used; p0 += 2 * lsz) {
           uint32_t link[2];
           BeamCompactRow arow[2];
@@ -1174,7 +998,9 @@ static sycl::event submit_compact_round(sycl::queue& q, const BeamCompactRow* d_
             for (unsigned k = 0; k < 2; ++k) {
               out_slot[k] = OUT_NSLOTS;
               if (!link[k]) continue;
-              outrow[k] = join(arow[k], brow[k], out_bucket[k]);
+              bool a_first;
+              outrow[k] = beam_join<R>(arow[k], brow[k], a_first);
+              out_bucket[k] = (uint32_t)outrow[k].word[0] & (OUT_NBUCKETS - 1u);
               out_slot[k] = dev_atomic_u32(d_out_ns[out_bucket[k] * COMPACT_COUNT_STRIDE]).fetch_add(1u);
             }
 #pragma unroll
@@ -1187,21 +1013,31 @@ static sycl::event submit_compact_round(sycl::queue& q, const BeamCompactRow* d_
         }
         return;
       }
+      const auto slot_of = [=](unsigned pos) -> uint32_t {
+        if constexpr (Direct) return pos;
+        else if constexpr (Bmg) return bin_next[pos] >> 16;
+        else return slot_index[pos];
+      };
+      const auto next_of = [=](unsigned pos) -> uint32_t {
+        if constexpr (Packed) return bin_next[pos] & 0xffffu;
+        else return bin_next[pos];
+      };
       for (unsigned pos = lid; pos < used; pos += lsz) {
-        const uint32_t a_slot = slot_index[pos];
+        const uint32_t a_slot = slot_of(pos);
         BeamCompactRow arow{};
         bool have_a = false;
         uint64_t aw[WORK_WORDS];
         uint32_t a_lead = 0;
-        for (uint32_t link = bin_next[pos]; link != 0; link = bin_next[link - 1u]) {
-          const uint32_t b_slot = slot_index[link - 1u];
+        for (uint32_t link = next_of(pos); link != 0; link = next_of(link - 1u)) {
+          const uint32_t b_slot = slot_of(link - 1u);
           if (!have_a) {
-            arow = input[at(a_slot)];
+            beam_copy_row<Bmg>(arow, input[at(a_slot)]);
             compact_load_work<L>(arow, aw);
             a_lead = compact_get_index(arow, compact_work_bits(L), 0);
             have_a = true;
           }
-          const BeamCompactRow brow = input[at(b_slot)];
+          BeamCompactRow brow;
+          beam_copy_row<Bmg>(brow, input[at(b_slot)]);
           if constexpr (R == NUM_ROUNDS) {
             // The physical bucket, half and SLM rest bin already matched low 24 bits. Beam's
             // final round needs all 48 remaining bits equal.
@@ -1218,14 +1054,7 @@ static sycl::event submit_compact_round(sycl::queue& q, const BeamCompactRow* d_
             for (unsigned i = 0; i < IN_TREE; ++i) tree[i] = compact_get_index(leader, compact_work_bits(L), i);
             for (unsigned i = 0; i < IN_TREE; ++i)
               tree[IN_TREE + i] = compact_get_index(follower, compact_work_bits(L), i);
-            bool distinct = true;
-            for (unsigned i = 0; i < OUT_TREE && distinct; ++i)
-              for (unsigned j = i + 1; j < OUT_TREE; ++j)
-                if (tree[i] == tree[j]) {
-                  distinct = false;
-                  break;
-                }
-            if (!distinct) continue;
+            if (!mom_equihash::pow::leaves_distinct(tree, OUT_TREE)) continue;
             const uint32_t ci = dev_atomic_u32(d_cand_count[0]).fetch_add(1u);
             if (ci < cand_cap)
               for (unsigned i = 0; i < OUT_TREE; ++i) d_cand[ci].leaves[i] = tree[i];
@@ -1256,7 +1085,7 @@ static sycl::event submit_compact_round(sycl::queue& q, const BeamCompactRow* d_
               const uint32_t out_bucket = (uint32_t)merged[0] & (OUT_NBUCKETS - 1u);
               const uint32_t out_slot = dev_atomic_u32(d_out_ns[out_bucket * COMPACT_COUNT_STRIDE]).fetch_add(1u);
               if (out_slot < OUT_NSLOTS)
-                d_out[beam_pos<R, Bmg>(out_bucket, out_slot, OUT_NBUCKETS, OUT_NSLOTS)] = outrow;
+                beam_copy_row<Bmg>(d_out[beam_pos<R, Bmg>(out_bucket, out_slot, OUT_NBUCKETS, OUT_NSLOTS)], outrow);
             }
           }
         }
@@ -1465,6 +1294,8 @@ static sycl::event submit_compact_final_thin(sycl::queue& q, const BeamLevel4Row
 }
 
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+class BeamDirRound1Kernel;
+class BeamThinDirRound1Kernel;
 class BeamThinRound1Kernel;
 template <unsigned R> class BeamFineRoundKernel;
 // Rounds 1-4 on the fine-bucket layout (FINE_BUCKET_BITS in layout.inc). One work-group owns one bucket. Four lanes
@@ -1477,12 +1308,16 @@ template <unsigned R> class BeamFineRoundKernel;
 // 7.5 shared memory holds quarter q of slot r at quarter q ^ ((r >> 1) & 3), and the joins' row gathers spread over all
 // banks (beamhash3_permuted_quarters).
 // Thin: round 1 from submit_thin_seed's directory (`d_in`, `d_in_ns`) and the key.
-template <unsigned R, bool Thin = false>
+template <unsigned R, bool Thin = false, bool Directory = false>
 static sycl::event submit_fine_round(sycl::queue& q, const BeamCompactRow* d_in, const uint32_t* d_in_ns,
-                                     BeamCompactRow* d_out, uint32_t* d_out_ns, const uint64_t* d_prePow = nullptr) {
-  static_assert(R >= 1 && R <= 4 && (!Thin || R == 1));
-  using Kernel = std::conditional_t<Thin, BeamThinRound1Kernel, BeamFineRoundKernel<R>>;
-  constexpr unsigned L = R - 1, IN_TREE = compact_tree_len(L), OUT_TREE = compact_tree_len(R);
+                                     BeamCompactRow* d_out, uint32_t* d_out_ns, const uint64_t* d_prePow = nullptr,
+                                     uint32_t* d_out_dir = nullptr, uint32_t* d_aux = nullptr, uint32_t rows_cap = 0) {
+  static_assert(R >= 1 && R <= 4 && ((!Directory && !Thin) || R == 1));
+  using Fine = std::conditional_t<Thin, BeamThinRound1Kernel, BeamFineRoundKernel<R>>;
+  using Dir = std::conditional_t<Thin, BeamThinDirRound1Kernel, BeamDirRound1Kernel>;
+  using Kernel = std::conditional_t<Directory, Dir, Fine>;
+  constexpr unsigned WG = FINE_ROUND_WG, ROW_COUNT = Directory ? 2 : 1;
+  static_assert(FINE_NSLOTS <= WG);
   // Loads a lane has in flight before it stores the first: at 640 lanes, a whole bucket.
   constexpr unsigned STREAM_BATCH = 4;
   return q.submit([&](sycl::handler& h) {
@@ -1490,126 +1325,152 @@ static sycl::event submit_fine_round(sycl::queue& q, const BeamCompactRow* d_in,
     sycl::local_accessor<uint32_t, 1> bin_head(sycl::range<1>(FINE_BINS), h);
     sycl::local_accessor<uint16_t, 1> bin_next(sycl::range<1>(FINE_NSLOTS), h);
     sycl::local_accessor<uint32_t, 1> pair(sycl::range<1>(FINE_PAIR_CAP), h);
-    sycl::local_accessor<uint32_t, 1> pair_count(sycl::range<1>(Thin ? 2 : 1), h); // pairs, Thin: rows
-    h.parallel_for<Kernel>(
-        sycl::nd_range<1>(sycl::range<1>((size_t)FINE_NBUCKETS * FINE_ROUND_WG), sycl::range<1>(FINE_ROUND_WG)),
-        [=](sycl::nd_item<1> it) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    sycl::local_accessor<uint32_t, 1> counts(sycl::range<1>(ROW_COUNT + Thin), h); // pairs, [first output id], [rows]
+    h.parallel_for<Kernel>(sycl::nd_range<1>(sycl::range<1>((size_t)FINE_NBUCKETS * WG), sycl::range<1>(WG)),
+                           [=](sycl::nd_item<1> it) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const unsigned lid = (unsigned)it.get_local_id(0);
-      const unsigned lsz = (unsigned)it.get_local_range(0);
+      const unsigned lsz = Directory ? WG : (unsigned)it.get_local_range(0);
       const uint32_t bucket = (uint32_t)it.get_group(0);
-      if (lid == 0) pair_count[0] = 0;
-      if (Thin && lid == 1) pair_count[1] = 0;
+      if (lid < ROW_COUNT) counts[lid] = 0;
+      if (Thin && lid == ROW_COUNT) counts[ROW_COUNT] = 0;
       for (unsigned b = lid; b < FINE_BINS; b += lsz) bin_head[b] = 0;
       sycl::group_barrier(it.get_group());
 
       // The counter keeps counting past the slots it dropped.
       const uint32_t count = Thin ? 0u : std::min<uint32_t>(d_in_ns[bucket], FINE_NSLOTS);
-      // Lanes 4j .. 4j + 3 hold the 16-byte quarters of rows j, j + step, ... (whole warps, FINE_ROUND_WG): `half` is
-      // the first of this lane's two words of a row.
-      const unsigned half = 2u * (lid & 3u), step = lsz >> 2;
+      // Lanes 4j .. 4j + 3 hold the 16-byte quarters of rows j, j + step, ... (whole warps, FINE_ROUND_WG).
+      const unsigned quarter = lid & 3u, step = lsz >> 2;
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-      const unsigned permute = mom::nvidia::beamhash3_permuted_quarters(mom::nvidia::ptx_target_sm(0)) ? 3u : 0u;
+      const unsigned permute =
+          !Directory && mom::nvidia::beamhash3_permuted_quarters(mom::nvidia::ptx_target_sm(0)) ? 3u : 0u;
 #else
       constexpr unsigned permute = 0; // the fine rounds run on the AdaptiveCpp worker (beamhash3_shape)
 #endif
-      // The first of the two shared words that hold quarter `q` of slot `r` (see above).
-      const auto cached_word = [=](const uint32_t r, const unsigned q) { return 2u * (q ^ ((r >> 1) & permute)); };
+      // Shared quarter index that holds quarter `q` of slot `r` (see above).
+      const auto cached_quarter = [=](const uint32_t r, const unsigned q) { return q ^ ((r >> 1) & permute); };
       for (unsigned base = lid >> 2; base < count; base += STREAM_BATCH * step) {
-        uint64_t lo[STREAM_BATCH] = {}, hi[STREAM_BATCH] = {};
+        BeamRowQuarter part[STREAM_BATCH] = {};
 #pragma unroll
         for (unsigned k = 0; k < STREAM_BATCH; ++k) {
           const unsigned r = base + k * step;
-          if (r >= count) continue;
-          const BeamCompactRow& row = d_in[fine_pos(bucket, r)];
-          lo[k] = row.word[half];
-          hi[k] = row.word[half + 1u];
+          if (r < count) part[k] = reinterpret_cast<const BeamRowQuarter*>(&d_in[fine_pos(bucket, r)])[quarter];
         }
 #pragma unroll
         for (unsigned k = 0; k < STREAM_BATCH; ++k) {
           const unsigned r = base + k * step;
           if (r >= count) continue;
-          const unsigned at = cached_word(r, lid & 3u);
-          cache[r].word[at] = lo[k];
-          cache[r].word[at + 1u] = hi[k];
-          if (half != 0) continue;
-          const uint32_t bin = ((uint32_t)lo[k] >> FINE_BUCKET_BITS) & (FINE_BINS - 1u);
+          reinterpret_cast<BeamRowQuarter*>(&cache[r])[cached_quarter(r, quarter)] = part[k];
+          if (quarter != 0) continue;
+          const uint32_t bin = ((uint32_t)part[k][0] >> FINE_BUCKET_BITS) & (FINE_BINS - 1u);
           bin_next[r] = static_cast<uint16_t>(slm_atomic_u32(bin_head[bin]).exchange(r + 1u));
         }
       }
       if constexpr (Thin) {
-        beam_thin_rows(it, bucket, d_in, d_in_ns, d_prePow, pair, pair_count, 1u,
+        beam_thin_rows(it, bucket, d_in, d_in_ns, d_prePow, pair, counts, ROW_COUNT,
                        [&](const uint32_t r, const BeamCompactRow& row) {
+          if constexpr (Directory) cache[r] = row;
+          else {
 #pragma unroll
-          for (unsigned k = 0; k < 4; ++k) {
-            cache[r].word[cached_word(r, k)] = row.word[2u * k];
-            cache[r].word[cached_word(r, k) + 1u] = row.word[2u * k + 1u];
+            for (unsigned k = 0; k < 4; ++k)
+              reinterpret_cast<BeamRowQuarter*>(&cache[r])[cached_quarter(r, k)] =
+                  reinterpret_cast<const BeamRowQuarter*>(&row)[k];
           }
           const uint32_t bin = ((uint32_t)row.word[0] >> FINE_BUCKET_BITS) & (FINE_BINS - 1u);
           bin_next[r] = static_cast<uint16_t>(slm_atomic_u32(bin_head[bin]).exchange(r + 1u));
         });
       }
       sycl::group_barrier(it.get_group());
-      const uint32_t rows = Thin ? std::min<uint32_t>(pair_count[1], FINE_NSLOTS) : count;
+      const uint32_t rows = Thin ? std::min<uint32_t>(counts[ROW_COUNT], FINE_NSLOTS) : count;
 
-      const auto cached = [&](const uint32_t slot) {
-        BeamCompactRow row;
-#pragma unroll
-        for (unsigned q = 0; q < 4; ++q) {
-          row.word[2u * q] = cache[slot].word[cached_word(slot, q)];
-          row.word[2u * q + 1u] = cache[slot].word[cached_word(slot, q) + 1u];
-        }
-        return row;
-      };
-      const auto join = [&](const uint32_t a_slot, const uint32_t b_slot) {
-        const BeamCompactRow arow = cached(a_slot), brow = cached(b_slot);
-        uint64_t aw[WORK_WORDS], bw[WORK_WORDS], merged[WORK_WORDS];
-        compact_load_work<L>(arow, aw);
-        compact_load_work<L>(brow, bw);
-        const bool a_first =
-            compact_get_index(arow, compact_work_bits(L), 0) < compact_get_index(brow, compact_work_bits(L), 0);
-        const BeamCompactRow& leader = a_first ? arow : brow;
-        const BeamCompactRow& follower = a_first ? brow : arow;
-        merge_workbits(aw, bw, ROUND_MERGELEN[R], merged);
-        if constexpr (R == 4) {
-          uint64_t leader_tree[4], follower_tree[4];
-          compact_l3_tree_stream(leader, leader_tree);
-          compact_l3_tree_stream(follower, follower_tree);
-          compact_round4_mix(merged, leader_tree, follower_tree);
-          // Level 4 keeps the 8192-bucket layout: its 16-byte rows share DRAM lines, and only a few thousand append
-          // streams keep their open line cached until it is full. The final round is then the stock one.
-          constexpr uint32_t NB4 = compact_nbuckets(4), NS4 = compact_nslots(4);
-          const uint32_t out_bucket = (uint32_t)merged[0] & (NB4 - 1u);
-          const uint32_t out_slot = dev_atomic_u32(d_out_ns[out_bucket * COMPACT_COUNT_STRIDE]).fetch_add(1u);
-          if (out_slot >= NS4) return;
-          const uint32_t a_source = bucket * FINE_NSLOTS + a_slot, b_source = bucket * FINE_NSLOTS + b_slot;
-          reinterpret_cast<BeamLevel4Row*>(d_out)[beam_pos<4>(out_bucket, out_slot, NB4, NS4)] = {
-              merged[0] & 0x0000ffffffffffffull, {a_first ? a_source : b_source, a_first ? b_source : a_source}};
-        } else {
-          uint32_t tree[OUT_TREE];
-          for (unsigned i = 0; i < IN_TREE; ++i) tree[i] = compact_get_index(leader, compact_work_bits(L), i);
-          for (unsigned i = 0; i < IN_TREE; ++i)
-            tree[IN_TREE + i] = compact_get_index(follower, compact_work_bits(L), i);
-          apply_mix(merged, tree, OUT_TREE, ROUND_REMLEN[R + 1]);
-          const BeamCompactRow outrow = compact_make_row<R>(merged, tree);
-          const uint32_t out_bucket = (uint32_t)merged[0] & (FINE_NBUCKETS - 1u);
-          const uint32_t out_slot = dev_atomic_u32(d_out_ns[out_bucket]).fetch_add(1u);
-          if (out_slot < FINE_NSLOTS) d_out[fine_pos(out_bucket, out_slot)] = outrow;
-        }
-      };
-      // Entries pack both slots (under 2^16); `pair_count` may pass the list, whose excess pairs are dropped.
+      // Entries pack both slots (under 2^16); `counts` may pass the list, whose excess pairs are dropped.
       for (unsigned a = lid; a < rows; a += lsz) {
         uint32_t links = 0;
         for (uint32_t link = bin_next[a]; link != 0; link = bin_next[link - 1u]) ++links;
         if (links == 0) continue;
-        uint32_t p = slm_atomic_u32(pair_count[0]).fetch_add(links);
+        uint32_t p = slm_atomic_u32(counts[0]).fetch_add(links);
         for (uint32_t link = bin_next[a]; link != 0 && p < FINE_PAIR_CAP; link = bin_next[link - 1u])
           pair[p++] = a | (link - 1u) << 16;
       }
       sycl::group_barrier(it.get_group());
-      const uint32_t pairs = std::min<uint32_t>(pair_count[0], FINE_PAIR_CAP);
-      for (unsigned p = lid; p < pairs; p += lsz) join(pair[p] & 0xffffu, pair[p] >> 16);
+      const uint32_t pairs = std::min<uint32_t>(counts[0], FINE_PAIR_CAP);
+      if constexpr (Directory) {
+        constexpr unsigned QUARTER_LANES = WG / 4;
+        if (lid == 0 && pairs != 0) counts[1] = dev_atomic_u32(d_aux[DIR_AUX_BUMP]).fetch_add(pairs);
+        sycl::group_barrier(it.get_group());
+        const uint32_t first = counts[1];
+        if (pairs <= WG) { // uniform: one pair per lane at most, and a cache row for each
+          BeamCompactRow out{};
+          bool kept = false;
+          if (lid < pairs) {
+            bool a_first;
+            out = beam_join<1>(cache[pair[lid] & 0xffffu], cache[pair[lid] >> 16], a_first);
+            kept = beam_dir_emit_deferred<1>(out, first + lid, d_out_dir, d_out_ns, d_aux, rows_cap);
+          }
+          sycl::group_barrier(it.get_group()); // every join has read its rows and pair entry
+          if (lid < pairs) {
+            pair[lid] = kept;
+            if (kept) cache[lid] = out;
+          }
+          sycl::group_barrier(it.get_group());
+          const unsigned quad = lid >> 2, quarter = lid & 3u;
+          for (unsigned r = quad; r < pairs; r += QUARTER_LANES)
+            if (pair[r] != 0)
+              reinterpret_cast<BeamRowQuarter*>(d_out + first + r)[quarter] =
+                  reinterpret_cast<const BeamRowQuarter*>(&cache[r])[quarter];
+          return;
+        }
+        for (unsigned p = lid; p < pairs; p += WG) {
+          bool a_first;
+          const BeamCompactRow out = beam_join<1>(cache[pair[p] & 0xffffu], cache[pair[p] >> 16], a_first);
+          beam_dir_emit<1>(out, a_first, 0, 0, first + p, d_out, d_out_dir, d_out_ns, d_aux, rows_cap);
+        }
+      } else {
+        const auto cached = [&](const uint32_t slot) {
+          BeamCompactRow row;
+#pragma unroll
+          for (unsigned q = 0; q < 4; ++q)
+            reinterpret_cast<BeamRowQuarter*>(&row)[q] =
+                reinterpret_cast<const BeamRowQuarter*>(&cache[slot])[cached_quarter(slot, q)];
+          return row;
+        };
+        const auto join = [&](const uint32_t a_slot, const uint32_t b_slot) {
+          const BeamCompactRow arow = cached(a_slot), brow = cached(b_slot);
+          bool a_first;
+          const BeamCompactRow outrow = beam_join<R>(arow, brow, a_first);
+          if constexpr (R == 4) {
+            // Level 4 keeps the 8192-bucket layout: its 16-byte rows share DRAM lines, and only a few thousand append
+            // streams keep their open line cached until it is full. The final round is then the stock one.
+            constexpr uint32_t NB4 = compact_nbuckets(4), NS4 = compact_nslots(4);
+            const uint32_t out_bucket = (uint32_t)outrow.word[0] & (NB4 - 1u);
+            const uint32_t out_slot = dev_atomic_u32(d_out_ns[out_bucket * COMPACT_COUNT_STRIDE]).fetch_add(1u);
+            if (out_slot >= NS4) return;
+            const uint32_t a_source = bucket * FINE_NSLOTS + a_slot, b_source = bucket * FINE_NSLOTS + b_slot;
+            reinterpret_cast<BeamLevel4Row*>(d_out)[beam_pos<4>(out_bucket, out_slot, NB4, NS4)] = {
+                outrow.word[0] & 0x0000ffffffffffffull, {a_first ? a_source : b_source, a_first ? b_source : a_source}};
+          } else {
+            const uint32_t out_bucket = (uint32_t)outrow.word[0] & (FINE_NBUCKETS - 1u);
+            const uint32_t out_slot = dev_atomic_u32(d_out_ns[out_bucket]).fetch_add(1u);
+            if (out_slot < FINE_NSLOTS) d_out[fine_pos(out_bucket, out_slot)] = outrow;
+          }
+        };
+        for (unsigned p = lid; p < pairs; p += lsz) join(pair[p] & 0xffffu, pair[p] >> 16);
+      }
     });
   });
+}
+
+// Round 1, from the fine seed's level 0: one group per fine bucket streams its rows into shared memory and joins there,
+// as submit_fine_round does, and writes producer-order rows with their level-1 directory entries. A group takes ids for
+// all its pairs at once; with at most one pair per lane (nearly every bucket) its rows are parked in the dead row cache
+// and stored by four lanes each, 64 contiguous bytes per row. Against a round 1 that scanned the split level 0 and
+// reloaded both rows of every pair, Tesla V100 SXM2, 300 W: seed 9 -> 13 ms, round 1 15 -> 7 ms, 34.38 -> 36.98 Sol/s.
+// Thin: from the thin level 0 (submit_thin_seed) and the key. Tesla V100 SXM2, 300 W: seed 13 -> 5 ms, round 1 7 -> 11
+// ms, 36.99 -> 41.64 Sol/s.
+template <bool Thin = false>
+static sycl::event submit_dir_round1(sycl::queue& q, const BeamCompactRow* d_in, const uint32_t* d_in_ns,
+                                     BeamCompactRow* d_out, uint32_t* d_out_dir, uint32_t* d_out_ns, uint32_t* d_aux,
+                                     const uint32_t rows_cap, const uint64_t* d_prePow = nullptr) {
+  return submit_fine_round<1, Thin, true>(q, d_in, d_in_ns, d_out, d_out_ns, d_prePow, d_out_dir, d_aux, rows_cap);
 }
 #endif
 #endif

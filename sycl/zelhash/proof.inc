@@ -16,54 +16,33 @@ static std::array<sycl::event, 4> run_collision_rounds(State& state, unsigned wg
 #if defined(MOM_ZELHASH_CUDA_TILES)
   if constexpr (PACKED_L2 && !CUDA_DIRECT) two_passes = state.two_passes;
 #endif
-  const uint32_t half = two_passes ? NBUCKETS / 2u : NBUCKETS;
-  const auto round0 = [&](const uint32_t lo, const uint32_t hi) {
-    return tiled_r0 ? submit_round<0, GPU_COMPACT, false>(q, state.level[0], state.level[1],
-                                                          state.nslots + 0u * NBUCKETS, state.nslots + 1u * NBUCKETS,
-                                                          wg, state.slot_capacity)
-                    : submit_round<0, GPU_COMPACT, CUDA_DIRECT, PACKED_L2>(
-                          q, state.level[0], state.level[1], state.nslots + 0u * NBUCKETS, state.nslots + 1u * NBUCKETS,
-                          wg, state.slot_capacity, nullptr, nullptr, 0, ParentTags{}, lo, hi);
-  };
-  auto r0 = round0(0, half);
+  const auto run = [&]<unsigned R, bool Direct, bool Packed = PACKED_L2>() {
+    ParentTags tags;
 #if defined(MOM_ZELHASH_CUDA_TILES)
-  if (two_passes) {
-    if (wait_stages) sycl_wait_and_throw(r0, state.device);
-    state.pass_events[0] = r0;
-    r0 = round0(half, NBUCKETS);
-  }
+    if constexpr (R == 1) tags = {state.parent_tags, state.parent_snap};
 #endif
-  if (wait_stages) sycl_wait_and_throw(r0, state.device);
-  if (prof) t_round[0] = mom_now_ms();
-  ParentTags parent_tags; // only a round 1 that packs level 2 writes them
+    const auto pass = [&](uint32_t lo, uint32_t hi) {
+      return submit_round<R, GPU_COMPACT, Direct, Packed>(
+          q, state.level[R], state.level[R + 1], state.nslots + R * NBUCKETS, state.nslots + (R + 1) * NBUCKETS, wg,
+          state.slot_capacity, nullptr, nullptr, 0, tags, lo, hi);
+    };
+    // Round 1 writes the parent tags in a single launch.
+    const bool split = R != 1 && two_passes;
+    auto event = pass(0, split ? NBUCKETS / 2u : NBUCKETS);
 #if defined(MOM_ZELHASH_CUDA_TILES)
-  parent_tags = {state.parent_tags, state.parent_snap};
+    if (split) {
+      if (wait_stages) sycl_wait_and_throw(event, state.device);
+      state.pass_events[R / 2] = event;
+      event = pass(NBUCKETS / 2u, NBUCKETS);
+    }
 #endif
-  // Round 1 runs once: it gained nothing from passes, and its parent tags assume one launch.
-  const auto round1 = [&]<bool DIRECT>() {
-    return submit_round<1, GPU_COMPACT, DIRECT, PACKED_L2>(q, state.level[1], state.level[2],
-                                                           state.nslots + 1u * NBUCKETS, state.nslots + 2u * NBUCKETS,
-                                                           wg, state.slot_capacity, nullptr, nullptr, 0, parent_tags);
+    if (wait_stages) sycl_wait_and_throw(event, state.device);
+    if (prof) t_round[R] = mom_now_ms();
+    return event;
   };
-  auto r1 = tiled_r1 ? round1.template operator()<false>() : round1.template operator()<CUDA_DIRECT>();
-  if (wait_stages) sycl_wait_and_throw(r1, state.device);
-  if (prof) t_round[1] = mom_now_ms();
-  const auto round2 = [&](const uint32_t lo, const uint32_t hi) {
-    return submit_round<2, GPU_COMPACT, CUDA_DIRECT, PACKED_L2>(q, state.level[2], state.level[3],
-                                                                state.nslots + 2u * NBUCKETS,
-                                                                state.nslots + 3u * NBUCKETS, wg, state.slot_capacity,
-                                                                nullptr, nullptr, 0, ParentTags{}, lo, hi);
-  };
-  auto r2 = round2(0, half);
-#if defined(MOM_ZELHASH_CUDA_TILES)
-  if (two_passes) {
-    if (wait_stages) sycl_wait_and_throw(r2, state.device);
-    state.pass_events[1] = r2;
-    r2 = round2(half, NBUCKETS);
-  }
-#endif
-  if (wait_stages) sycl_wait_and_throw(r2, state.device);
-  if (prof) t_round[2] = mom_now_ms();
+  auto r0 = tiled_r0 ? run.template operator()<0, false, false>() : run.template operator()<0, CUDA_DIRECT>();
+  auto r1 = tiled_r1 ? run.template operator()<1, false>() : run.template operator()<1, CUDA_DIRECT>();
+  auto r2 = run.template operator()<2, CUDA_DIRECT>();
   auto r3 =
       submit_round<3, GPU_COMPACT, CUDA_DIRECT>(q, state.level[3], nullptr, state.nslots + 3u * NBUCKETS, nullptr, wg,
                                                 state.slot_capacity, state.ref, state.ref_count, State::CAND_CAP);

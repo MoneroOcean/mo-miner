@@ -1,19 +1,9 @@
 #pragma once
 
-#include <sycl/sycl.hpp>
-
-#include <algorithm>
-#include <array>
-#include <cstddef>
-#include <cstdint>
-#include <cstring>
-#include <limits>
-#include <stdexcept>
-#include <string>
-#include <vector>
-
-#include "../equihash-sycl.h"
 #include "../lib-internal.h"
+
+#include "../equihash-pow.h"
+#include "../equihash-sycl.h"
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
 #include "../nvidia-features.h"
 #endif
@@ -21,7 +11,6 @@
 #ifndef __HIP_PLATFORM_AMD__
 #define __HIP_PLATFORM_AMD__
 #endif
-#include "../amd-features.h"
 #include "../hiprtc-api.h"
 #endif
 #include "session-layout.h"
@@ -94,7 +83,12 @@ public:
                                                mom::amd::prefers_zhash_round1_quarters);
 #endif
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
-    cuda_partition_plan_ = cuda_partition_plan(mom::nvidia::compute_capability(queue_.get_device()));
+    cuda_partition_plan_ = select_cuda_partition_plan(queue_.get_device());
+#ifndef MOM_SYCL_HAS_HIP
+    cuda_root_tags_ = mom_is_cuda(queue_.get_device()) &&
+                      queue_.get_device().get_info<sycl::info::device::local_mem_size>() >=
+                          LaterLayout::local_memory_bytes + LaterLayout::bucket_slot_capacity;
+#endif
 #endif
     allocate();
   }
@@ -107,9 +101,9 @@ public:
   Session(const Session&) = delete;
   Session& operator=(const Session&) = delete;
 
-  // The flat CUDA schedule's round 1 writes heads only (Layout::head_only_round1); the partitioned rounds keep tails.
+  // AdaptiveCpp CUDA round 1 writes heads only (Layout::head_only_round1) on both flat and partitioned schedules.
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
-  bool head_only_round1() const { return Layout::head_only_round1 && !cuda_partition_; }
+  static constexpr bool head_only_round1() { return Layout::head_only_round1; }
 #else
   static constexpr bool head_only_round1() { return false; }
 #endif
@@ -225,31 +219,21 @@ private:
     if constexpr (Layout::parent_bin_records) report.parent_misses = readback.counts[6];
   }
 
-  struct QueuedSolve {
-    UsmPtr<FastReadback> readback;
-    UsmPtr<std::uint8_t> input;
-    std::uint8_t header[Spec::header_length]{};
-    sycl::event done; // the result packet copy, the slot's last command
-    bool busy = false;
-    bool ready() const noexcept { return static_cast<bool>(readback); }
-  };
+  using QueuedSolve = MomQueuedSolve<FastReadback, std::uint8_t, Spec::header_length>;
 
   // Queue the kernels of one solve after its input upload, through verification of the fast candidate window.
   sycl::event submit_solve(const std::uint8_t (&header)[Spec::header_length], std::array<sycl::event, 6>& stages) {
     stages[0] = mom_equihash::submit_generation_bucketed<Spec, InitialLayout>(
-        queue_, device_midstate_, mom_equihash::load64_le(header + 128), mom_equihash::load32_le(header + 136),
-        level0_heads_, level0_tails_, bucket_counts_[0], overflow_counts_);
-    if (head_only_round1()) {
+        queue_, device_midstate_,
+        mom_equihash::HeaderTail{mom_equihash::load64_le(header + 128), mom_equihash::load32_le(header + 136)},
+        mom_equihash::SplitRecordOutput{level0_heads_, level0_tails_}, bucket_counts_[0], overflow_counts_);
+    if constexpr (head_only_round1()) {
       // One store per round-one record; round 2 then cannot check its pairs for a shared parent, which repeats a
       // leaf, and the verification of recovered leaves rejects those (RTX 5060 Ti rounds 1 + 2 8.09 -> 6.71 ms).
-      stages[1] = mom_equihash::submit_split_collision_round_bucketed<Spec, InitialLayout, InitialLayout, Level0Record,
-                                                                      Round1Record>(
-          queue_, level0_heads_, level0_tails_, bucket_counts_[0], mom_equihash::SplitRecordHeadOutput{round1_heads_},
-          bucket_counts_[1], overflow_counts_ + 1);
-      stages[2] = mom_equihash::submit_split_collision_round_bucketed<Spec, InitialLayout, LaterLayout, Round1Record,
-                                                                      Round2Record, false>(
-          queue_, round1_heads_, round1_tails_, bucket_counts_[1], round2_.get(), bucket_counts_[2],
-          overflow_counts_ + 2);
+      stages[1] = submit_split_round<Level0Record, Round1Record, InitialLayout, 8>(
+          level0_heads_, level0_tails_, mom_equihash::SplitRecordHeadOutput{round1_heads_});
+      stages[2] = submit_split_round<Round1Record, Round2Record, LaterLayout, 4, false>(
+          round1_heads_, round1_tails_, round2_.get());
     } else {
       // Parent-bin round-one records are whole heads (no tails).
       const auto round1_output = [&] {
@@ -382,6 +366,7 @@ private:
   UsmPtr<std::uint8_t> host_input_;
 #ifdef MOM_SYCL_ADAPTIVECPP_CUDA
   bool cuda_partition_ = false;
+  bool cuda_root_tags_ = false;
   // The partitioned schedule's variant per SM; both measured variants also split the zero-root round into 4 bin
   // ranges. non_coherent: read-only partner loads with per-record reservations (GTX 1080 Ti ZHash Sol/s: plain 44.33,
   // with sub-group reservations as well 51.19, non_coherent 52.78). cached: bin ranges in every round keep their
@@ -389,9 +374,21 @@ private:
   // cached_partitions). plain: master's rounds.
   enum class CudaPartitionPlan { plain, non_coherent, cached };
   static constexpr CudaPartitionPlan cuda_partition_plan(const int sm) {
-    if (sm == 61) return CudaPartitionPlan::non_coherent;
-    if (sm == 70) return CudaPartitionPlan::cached;
+    if (sm >= 61) return CudaPartitionPlan::cached;
     return CudaPartitionPlan::plain;
+  }
+  static CudaPartitionPlan select_cuda_partition_plan(const sycl::device& device) {
+    CudaPartitionPlan plan = cuda_partition_plan(mom::nvidia::compute_capability(device));
+    if (const char* const value = std::getenv("MOM_ZHASH_CUDA_PLAN"); value && *value) {
+      if (std::strcmp(value, "plain") == 0) plan = CudaPartitionPlan::plain;
+      else if (std::strcmp(value, "non_coherent") == 0) plan = CudaPartitionPlan::non_coherent;
+      else if (std::strcmp(value, "cached") == 0) plan = CudaPartitionPlan::cached;
+      else throw std::runtime_error("MOM_ZHASH_CUDA_PLAN must be plain, non_coherent, or cached");
+    }
+    if (plan == CudaPartitionPlan::cached &&
+        device.get_info<sycl::info::device::local_mem_size>() < cached_local_bytes<cached_partitions()>())
+      return CudaPartitionPlan::non_coherent;
+    return plan;
   }
   CudaPartitionPlan cuda_partition_plan_ = CudaPartitionPlan::plain;
   // Local memory of a cached round 1-4 work-group in `Partitions` bin ranges.
@@ -468,17 +465,15 @@ private:
 #endif
     const std::uint64_t global_bytes = device.get_info<sycl::info::device::global_mem_size>();
     const std::uint64_t max_alloc = device.get_info<sycl::info::device::max_mem_alloc_size>();
-    const std::uint64_t limit =
-        options_.max_device_bytes != 0
-            ? options_.max_device_bytes
-            : global_bytes -
-                  (global_bytes > options_.safety_reserve_bytes ? options_.safety_reserve_bytes : global_bytes);
+    const std::uint64_t limit = options_.max_device_bytes
+                                    ? options_.max_device_bytes
+                                    : global_bytes - std::min(global_bytes, options_.safety_reserve_bytes);
     if (Layout::device_bytes > limit) throw std::runtime_error("ZHash arena plan exceeds the device memory budget");
     if (!Layout::holds_logical_rows())
       throw std::runtime_error("ZHash session layout does not hold the complete logical row space");
-    if (Layout::level0_bytes > max_alloc || Layout::round1_bytes > max_alloc || Layout::round2_bytes > max_alloc ||
-        Layout::round3_bytes > max_alloc || Layout::round4_bytes > max_alloc ||
-        Layout::candidate_root_bytes > max_alloc || counts_storage_words * sizeof(std::uint32_t) > max_alloc)
+    if (std::max({Layout::level0_bytes, Layout::round1_bytes, Layout::round2_bytes, Layout::round3_bytes,
+                  Layout::round4_bytes, Layout::candidate_root_bytes,
+                  counts_storage_words * sizeof(std::uint32_t)}) > max_alloc)
       throw std::runtime_error("ZHash arena plan exceeds the device allocation limit");
     if (Layout::collision_work_group > device.get_info<sycl::info::device::max_work_group_size>() ||
         Layout::local_memory_bytes > device.get_info<sycl::info::device::local_mem_size>())
@@ -491,8 +486,8 @@ private:
     // Keep transfers session-owned when supported; each null host allocation independently
     // falls back to guarded stack storage. Backend errors still propagate.
     if (device.has(sycl::aspect::usm_host_allocations)) {
-      fast_readback_ = UsmPtr<FastReadback>(sycl::malloc_host<FastReadback>(1, queue_), queue_);
-      host_input_ = UsmPtr<std::uint8_t>(sycl::malloc_host<std::uint8_t>(input_storage_bytes, queue_), queue_);
+      fast_readback_ = mom_usm_host<FastReadback>(queue_, 1);
+      host_input_ = mom_usm_host<std::uint8_t>(queue_, input_storage_bytes);
     }
     input_storage_ = allocate_objects<std::uint8_t>(input_storage_bytes);
     device_header_ = input_storage_;
@@ -537,7 +532,8 @@ private:
     queue_.fill(counts_storage_, 0u, bucket_count_size + Layout::result_counts);
   }
 
-  template <typename InputRecord, typename OutputRecord, typename OutputLayout, unsigned Partitions, typename Output>
+  template <typename InputRecord, typename OutputRecord, typename OutputLayout, unsigned Partitions,
+            bool CheckTies = true, typename Output>
   sycl::event submit_split_round(const mom_equihash::SplitRecordHead* heads, const std::uint32_t* tails,
                                  Output output) {
     constexpr unsigned round = Spec::rounds - OutputRecord::field_count;
@@ -545,40 +541,32 @@ private:
     auto* output_counts = bucket_counts_[round];
     auto* overflow = overflow_counts_ + round;
 #if defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-#ifdef MOM_SYCL_HAS_HIP
-    if constexpr (Layout::parent_bin_records)
+    const auto partitioned = [&]<unsigned Parts, bool Cache, bool Warp = false,
+                                 bool NonCoherent = false, bool Ties = true> {
       return mom_equihash::submit_split_collision_round_bucketed_partitioned<
-          Spec, InitialLayout, OutputLayout, InputRecord, OutputRecord, Partitions, true>(
+          Spec, InitialLayout, OutputLayout, InputRecord, OutputRecord, Parts, Cache, Warp, NonCoherent, Ties>(
           queue_, heads, tails, input_counts, output, output_counts, overflow);
+    };
+#ifdef MOM_SYCL_HAS_HIP
+    if constexpr (Layout::parent_bin_records) return partitioned.template operator()<Partitions, true>();
     else {
-      if (cache_partition_inputs_)
-        return mom_equihash::submit_split_collision_round_bucketed_partitioned<
-            Spec, InitialLayout, OutputLayout, InputRecord, OutputRecord, Partitions, true>(
-            queue_, heads, tails, input_counts, output, output_counts, overflow);
-      return mom_equihash::submit_split_collision_round_bucketed_partitioned<Spec, InitialLayout, OutputLayout,
-                                                                             InputRecord, OutputRecord, Partitions>(
-          queue_, heads, tails, input_counts, output, output_counts, overflow);
+      if (cache_partition_inputs_) return partitioned.template operator()<Partitions, true>();
+      return partitioned.template operator()<Partitions, false>();
     }
 #else
-    // CUDA measures both schedules. HIP's cached variant can exceed CUDA's 48 KiB budget (cached_partitions).
-    if (cuda_partition_ && cuda_partition_plan_ == CudaPartitionPlan::cached)
-      return mom_equihash::submit_split_collision_round_bucketed_partitioned<
-          Spec, InitialLayout, OutputLayout, InputRecord, OutputRecord, cached_partitions(), true, true>(
-          queue_, heads, tails, input_counts, output, output_counts, overflow);
-    if (cuda_partition_ && cuda_partition_plan_ == CudaPartitionPlan::non_coherent)
-      return mom_equihash::submit_split_collision_round_bucketed_partitioned<
-          Spec, InitialLayout, OutputLayout, InputRecord, OutputRecord, Partitions, false, false, true>(
-          queue_, heads, tails, input_counts, output, output_counts, overflow);
-    if (cuda_partition_)
-      return mom_equihash::submit_split_collision_round_bucketed_partitioned<Spec, InitialLayout, OutputLayout,
-                                                                             InputRecord, OutputRecord, Partitions>(
-          queue_, heads, tails, input_counts, output, output_counts, overflow);
+    if (cuda_partition_) {
+      if (cuda_partition_plan_ == CudaPartitionPlan::cached)
+        return partitioned.template operator()<cached_partitions(), true, true, false, CheckTies>();
+      if (cuda_partition_plan_ == CudaPartitionPlan::non_coherent)
+        return partitioned.template operator()<Partitions, false, false, true, CheckTies>();
+      return partitioned.template operator()<Partitions, false, false, false, CheckTies>();
+    }
 #endif
 #endif
 #ifndef MOM_SYCL_HAS_HIP
     return mom_equihash::submit_split_collision_round_bucketed<Spec, InitialLayout, OutputLayout, InputRecord,
-                                                               OutputRecord>(queue_, heads, tails, input_counts, output,
-                                                                             output_counts, overflow);
+                                                               OutputRecord, CheckTies>(
+        queue_, heads, tails, input_counts, output, output_counts, overflow);
 #endif
   }
 
@@ -590,36 +578,25 @@ private:
     auto* output_counts = bucket_counts_[round];
     auto* overflow = overflow_counts_ + round;
 #if defined(MOM_SYCL_HAS_HIP) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+    const auto partitioned = [&]<unsigned Parts, bool Cache, bool Warp = false, bool NonCoherent = false> {
+      return mom_equihash::submit_collision_round_bucketed_partitioned<
+          Spec, fields, LaterLayout, LaterLayout, InputRecord, OutputRecord, Parts, Cache, Warp, NonCoherent>(
+          queue_, input, input_counts, output, output_counts, overflow);
+    };
 #ifdef MOM_SYCL_HAS_HIP
-    if constexpr (Layout::parent_bin_records)
-      return mom_equihash::submit_collision_round_bucketed_partitioned<Spec, fields, LaterLayout, LaterLayout,
-                                                                       InputRecord, OutputRecord, later_partitions,
-                                                                       true>(
-          queue_, input, input_counts, output, output_counts, overflow);
+    if constexpr (Layout::parent_bin_records) return partitioned.template operator()<later_partitions, true>();
     else {
-      if (cache_partition_inputs_)
-        return mom_equihash::submit_collision_round_bucketed_partitioned<Spec, fields, LaterLayout, LaterLayout,
-                                                                         InputRecord, OutputRecord, later_partitions,
-                                                                         true>(
-            queue_, input, input_counts, output, output_counts, overflow);
-      return mom_equihash::submit_collision_round_bucketed_partitioned<Spec, fields, LaterLayout, LaterLayout,
-                                                                       InputRecord, OutputRecord, 4>(
-          queue_, input, input_counts, output, output_counts, overflow);
+      if (cache_partition_inputs_) return partitioned.template operator()<later_partitions, true>();
+      return partitioned.template operator()<4, false>();
     }
 #else
-    if (cuda_partition_ && cuda_partition_plan_ == CudaPartitionPlan::cached)
-      return mom_equihash::submit_collision_round_bucketed_partitioned<Spec, fields, LaterLayout, LaterLayout,
-                                                                       InputRecord, OutputRecord, cached_partitions(),
-                                                                       true, true>(
-          queue_, input, input_counts, output, output_counts, overflow);
-    if (cuda_partition_ && cuda_partition_plan_ == CudaPartitionPlan::non_coherent)
-      return mom_equihash::submit_collision_round_bucketed_partitioned<
-          Spec, fields, LaterLayout, LaterLayout, InputRecord, OutputRecord, 4, false, false, true>(
-          queue_, input, input_counts, output, output_counts, overflow);
-    if (cuda_partition_)
-      return mom_equihash::submit_collision_round_bucketed_partitioned<Spec, fields, LaterLayout, LaterLayout,
-                                                                       InputRecord, OutputRecord, 4>(
-          queue_, input, input_counts, output, output_counts, overflow);
+    if (cuda_partition_) {
+      if (cuda_partition_plan_ == CudaPartitionPlan::cached)
+        return partitioned.template operator()<cached_partitions(), true, true, false>();
+      if (cuda_partition_plan_ == CudaPartitionPlan::non_coherent)
+        return partitioned.template operator()<4, false, false, true>();
+      return partitioned.template operator()<4, false>();
+    }
 #endif
 #endif
 #ifndef MOM_SYCL_HAS_HIP
@@ -630,7 +607,7 @@ private:
   }
 
   sycl::event submit_zero_root_round() {
-#ifdef MOM_SYCL_ADAPTIVECPP_CUDA
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_SYCL_HAS_HIP)
     // A skewed bin range counts as a round-4 overflow, so the caller retries the header with the safe layout.
     if (cuda_partition_ && cuda_partition_plan_ == CudaPartitionPlan::cached)
       return mom_equihash::submit_zero_root_round_bucketed_partitioned<Spec, LaterLayout, Round4Record, 4, true>(
@@ -640,6 +617,10 @@ private:
       return mom_equihash::submit_zero_root_round_bucketed_partitioned<Spec, LaterLayout, Round4Record, 4, false, true>(
           queue_, round4_.get(), bucket_counts_[4], candidate_roots_, zero_root_count_, Layout::max_candidate_roots,
           overflow_counts_ + 4);
+    // Flat CUDA root screens candidate pairs by one shared tag byte before loading full partner records (+0.86% on 5060 Ti).
+    if (cuda_root_tags_)
+      return mom_equihash::submit_zero_root_round_bucketed<Spec, LaterLayout, Round4Record, true>(
+          queue_, round4_.get(), bucket_counts_[4], candidate_roots_, zero_root_count_, Layout::max_candidate_roots);
 #endif
     return mom_equihash::submit_zero_root_round_bucketed<Spec, LaterLayout>(
         queue_, round4_.get(), bucket_counts_[4], candidate_roots_, zero_root_count_, Layout::max_candidate_roots);
@@ -666,10 +647,9 @@ private:
       if (!valid[candidate]) continue;
       Solution solution{};
       mom_equihash::encode_indices<Spec>(leaves + candidate * Spec::proof_indices, solution.encoded.data());
-      if (std::none_of(report.solutions.begin(), report.solutions.end(),
-                       [&](const Solution& previous) { return previous.encoded == solution.encoded; }))
-        report.solutions.push_back(solution);
+      report.solutions.push_back(solution);
     }
+    mom_equihash::pow::deduplicate_solutions(report.solutions);
   }
 
 public:
@@ -681,11 +661,7 @@ public:
     if (options_.collect_round_counts || options_.collect_stage_times) return false;
     if (slots_.slots[1].ready()) return true;
     if (!queue_.get_device().has(sycl::aspect::usm_host_allocations)) return false;
-    return slots_.ensure([&](QueuedSolve& slot) {
-      slot.readback = UsmPtr<FastReadback>(sycl::malloc_host<FastReadback>(1, queue_), queue_);
-      slot.input = UsmPtr<std::uint8_t>(sycl::malloc_host<std::uint8_t>(input_storage_bytes, queue_), queue_);
-      return slot.readback && slot.input;
-    });
+    return slots_.ensure([&](QueuedSolve& slot) { return slot.allocate(queue_, input_storage_bytes); });
   }
 
   // Slot holding `header`'s queued solve, or -1.
@@ -701,7 +677,7 @@ public:
     queue_.memcpy(input_storage_, queued.input.get(), input_storage_bytes);
     std::array<sycl::event, 6> stages;
     submit_solve(header, stages);
-    queued.done = queue_.memcpy(queued.readback.get(), result_counts_storage_, sizeof(FastReadback));
+    queued.done = queue_.memcpy(queued.packet.get(), result_counts_storage_, sizeof(FastReadback));
     queued.busy = true;
   }
 
@@ -715,7 +691,7 @@ public:
     if (!begin_report(report)) return report;
     try {
       sycl_wait_and_throw(queued.done, queue_.get_device());
-      const FastReadback& readback = *queued.readback;
+      const FastReadback& readback = *queued.packet;
       unpack_counts(report, readback);
       if (report.zero_root_count > fast_candidate_roots || report.parent_misses != 0 ||
           std::any_of(report.overflow_counts.begin(), report.overflow_counts.end(), [](auto n) { return n != 0; })) {

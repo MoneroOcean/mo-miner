@@ -334,8 +334,13 @@ if constexpr (GPU_COMPACT) {
             store_aligned_u32x4(o, field_rest(new_active) | (bucket << RESTBITS), x1[j], scratch32[a] ^ scratch32[b],
                                 last);
           } else {
+#ifdef MOM_SYCL_ADAPTIVECPP_CUDA
+            using NativeU32x2 = uint32_t __attribute__((ext_vector_type(2)));
+            *reinterpret_cast<NativeU32x2*>(o) = NativeU32x2{field_rest(new_active) | (bucket << RESTBITS), x1[j]};
+#else
             o[0] = field_rest(new_active) | (bucket << RESTBITS);
             o[1] = x1[j];
+#endif
           }
         }
       }
