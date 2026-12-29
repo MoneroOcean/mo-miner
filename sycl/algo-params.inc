@@ -117,8 +117,8 @@ static void add_gpu_cn_algo_dev(std::string& result_dev, std::string& backend_hi
 static void add_gpu_c29_algo_dev(std::string& result_dev) {
   for_each_default_gpu([&](const std::string& dev_str, const sycl::device& dev) {
     // The fixed C29 arenas, 1024-work-item stages, and largest trim counter all have to fit.
-    if (!pow_has_dataset_memory(dev, 4 * GiB, 8 * GiB) || !sycl_workgroup_fits(dev, 1024) ||
-        !sycl_local_memory_fits(dev, 32 * KiB))
+    if (!pow_has_dataset_memory(dev, 4 * GiB, 8 * GiB) || !mom_has_usm_device(dev) ||
+        !sycl_workgroup_fits(dev, 1024) || !sycl_local_memory_fits(dev, 32 * KiB))
       return;
     add_result_dev(result_dev, dev_str + "*[seed_workgroup=" + std::to_string(c29_seed_local_size()) +
                                    ";seed_blocks=" + std::to_string(c29_seed_blocks_per_item()) + "]");
@@ -198,23 +198,6 @@ static const char* alchemist_large_grf_options(const sycl::device& device) {
                                                                                         : nullptr;
 }
 
-// RTX 50 (SM 12.0): the ProgPoW source-JIT search kernel takes 56 registers, so an SM holds four 256-thread groups
-// (32 of 48 warps) although its shared memory fits five 16 KiB DAG caches. A 48-register cap admits the fifth group
-// (40 warps) without spills, so more DAG pages are in flight: RTX 5060 Ti KawPoW 26.01 -> 26.04 MH/s, MeowPoW 26.05
-// -> 26.08. Tighter caps (40 registers with 512-thread groups for 48 warps) spill and lose, and an explicit
-// --maxrregcount=255 is no neutral setting (KawPoW 21.6 MH/s). MOM_KAWPOW_COMPILE_OPTIONS replaces the default (empty:
-// no option at all) and an explicit SYCL_PROGRAM_COMPILE_OPTIONS wins.
-static const char* progpow_compile_options(const sycl::device& device) {
-  if (const char* const options = std::getenv("MOM_KAWPOW_COMPILE_OPTIONS")) return options;
-#if defined(MOM_SYCL_HAS_CUDA)
-  if (mom::nvidia::compute_capability(device) == 120 && !std::getenv("SYCL_PROGRAM_COMPILE_OPTIONS"))
-    return "--maxrregcount=48";
-#else
-  (void)device;
-#endif
-  return nullptr;
-}
-
 // HooHash's register cap by architecture (nvidia-features.h). An explicit SYCL_PROGRAM_COMPILE_OPTIONS wins, and
 // the AdaptiveCpp worker passes the driver no options.
 static const char* hoohash_compile_options(const sycl::device& device) {
@@ -237,7 +220,7 @@ void sycl_set_compile_options(const std::string& algo, const std::string& dev_st
     // Keep default JIT flags unset for these overrides. Process-wide -O3 can break ESIMD images.
     switch (sycl_compile_options_for(algo)) {
     case SyclCompileOptions::etchash: options = std::getenv("MOM_ETCHASH_COMPILE_OPTIONS"); break;
-    case SyclCompileOptions::progpow: options = progpow_compile_options(get_dev(dev_str)); break;
+    case SyclCompileOptions::progpow: options = std::getenv("MOM_KAWPOW_COMPILE_OPTIONS"); break;
     case SyclCompileOptions::autolykos2: options = std::getenv("MOM_AUTOLYKOS2_COMPILE_OPTIONS"); break;
     case SyclCompileOptions::cnGpu: options = cn_gpu_compile_options(get_dev(dev_str)); break;
     case SyclCompileOptions::alchemistLargeGrf: options = alchemist_large_grf_options(get_dev(dev_str)); break;
@@ -264,17 +247,15 @@ void algo_params(const std::map<std::string, DEV>& gpu_algos, std::map<std::stri
         add_gpu_dataset_algo_dev(result_dev, 6240 * MiB, 11 * GiB, [](const sycl::device&) { return 1u; }, "intensity",
                                  GpuUsm::both, 512, c30_minimum_local_memory);
       else add_gpu_c29_algo_dev(result_dev);
-    } else if (dev == DEV::PROGPOW_GPU)
-      // KawPoW's DAG is 5.6 GiB at epoch 590 (December 2026) and grows 8 MiB per five-day epoch, so it needs more than
-      // a 6 GB card reports. The 5 GiB allowance for the other variants is a discovery estimate. FiroPoW's
-      // benchmark DAG already exceeds it, and live MeowPoW can require over 10 GiB.
-      add_gpu_dataset_algo_dev(result_dev, algo == "kawpow" ? 5888 * MiB : 5 * GiB, 6 * GiB,
+    } else if (dev == DEV::PROGPOW_GPU) {
+      const mom_kawpow::ProgpowAdmission admission = mom_kawpow::progpow_admission(algo);
+      add_gpu_dataset_algo_dev(result_dev, admission.dataset_bytes, admission.memory_floor,
                                algo == "firopow" ? firopow_intensity : kawpow_intensity, "intensity", GpuUsm::shared,
                                64, 20 * KiB, true);
-    else if (dev == DEV::ETHASH_FAMILY_GPU) {
-      // Octopus's DAG is 4 GiB + 16 MiB per 2^19-block epoch: 8.5 GiB at epoch 290 (the bench height 152521905,
-      // December 2026). A card that cannot hold it runs the light-cache route, of which an RTX 2060 6 GB could not
-      // finish one ten-second sample; offer the algorithm only where the DAG fits, with a few months of growth.
+    } else if (dev == DEV::ETHASH_FAMILY_GPU) {
+      // Octopus's DAG is 4 GiB + 16 MiB per 2^19-block epoch: 8.86 GiB at epoch 311 (the bench height 163140572,
+      // December 2026), about 0.75 GiB more a year. A card that cannot hold it runs the light-cache route, of which an
+      // RTX 2060 6 GB could not finish one ten-second sample; offer the algorithm only where the DAG fits.
       if (algo == "octopus")
         add_gpu_dataset_algo_dev(result_dev, 8960 * MiB, 6 * GiB, octopus_intensity, "intensity", GpuUsm::both, 128);
       else
@@ -287,7 +268,7 @@ void algo_params(const std::map<std::string, DEV>& gpu_algos, std::map<std::stri
     else if (dev == DEV::FISHHASH_GPU || dev == DEV::KARLSENHASHV2_GPU) {
       // Both share the DAG and can use the 128-lane scalar kernel when cooperative search is unavailable.
       add_gpu_dataset_algo_dev(result_dev, 4608 * MiB, 6 * GiB,
-                               dev == DEV::FISHHASH_GPU ? fishhash_intensity<true> : karlsenhashv2_intensity,
+                               dev == DEV::FISHHASH_GPU ? fishhash_intensity : karlsenhashv2_intensity,
                                "intensity", GpuUsm::both, 128);
     } else if (dev == DEV::MISC_GPU) {
       // These algorithms return a zero intensity when their device requirements are unmet.
@@ -296,6 +277,7 @@ void algo_params(const std::map<std::string, DEV>& gpu_algos, std::map<std::stri
       else if (algo == "walahash") intensity = walahash_intensity;
       else if (algo == "xelishashv3") intensity = xelishashv3_intensity;
       else if (algo == "nexapow") intensity = nexapow_intensity;
+      else if (algo == "qpow") intensity = qpow_intensity;
       if (intensity)
         for_each_default_gpu([&](const std::string& dev_str, const sycl::device& dev) {
           if (const unsigned value = intensity(dev))

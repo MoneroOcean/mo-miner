@@ -1,3 +1,20 @@
+// A word at a time across the warp gives consecutive banks, even for the initial seed stores.
+// Keep the original layout and page selection on SPIR-V, where the change raises SIMD16 spills.
+inline uint32_t etchash_seed_index(uint32_t lane, uint32_t word, [[maybe_unused]] unsigned group_size) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_HAS_HIP)
+  return word * group_size + lane;
+#else
+  return lane * 16 + word;
+#endif
+}
+
+// Distribute fast_mod_dev's multiply so the increment term is loop invariant. make_fast_mod_data
+// sets increment to 0 or 1, so that term fits in 32 bits even when hash is UINT32_MAX.
+inline uint32_t etchash_page(const uint32_t hash, const FastModData mod) {
+  const uint64_t product = static_cast<uint64_t>(hash) * mod.reciprocal + mod.increment * mod.reciprocal;
+  return hash - static_cast<uint32_t>(product >> mod.shift) * mod.divisor;
+}
+
 template <bool INLINE_PAIR, unsigned WIDTH> class EtchashSearchKernel; // distinct kernel name per instantiation
 
 // Run body(j) for each of N interleaved hashes. One hash takes no loop at all: an unroll hint on a loop the compiler
@@ -69,12 +86,12 @@ static sycl::event etchash_search_kernel(sycl::queue& q, const uint8_t* const d_
           keccak_512_header_nonce_pair_dev<INLINE_PAIR>(d_input, start_nonce + own_hash, seed);
         }
 #pragma unroll
-        for (unsigned w = 0; w < 16; ++w) seeds[lid * 16 + w] = seed[w];
+        for (unsigned w = 0; w < 16; ++w) seeds[etchash_seed_index(lid, w, GROUP4_WORKGROUP)] = seed[w];
       } else if (own_hash < intensity) {
         uint32_t seed[16];
         keccak_512_header_nonce_pair_dev<INLINE_PAIR>(d_input, start_nonce + own_hash, seed);
 #pragma unroll
-        for (unsigned w = 0; w < 16; ++w) seeds[lid * 16 + w] = seed[w];
+        for (unsigned w = 0; w < 16; ++w) seeds[etchash_seed_index(lid, w, GROUP4_WORKGROUP)] = seed[w];
       }
       item.barrier(sycl::access::fence_space::local_space);
 
@@ -94,11 +111,11 @@ static sycl::event etchash_search_kernel(sycl::queue& q, const uint8_t* const d_
         uint32_t seed0[parallel_hashes], mixes[parallel_hashes][8];
         for_each_hash<parallel_hashes>([&](unsigned j) {
           const uint32_t owner_lid = group4_base + first + j;
-          const uint32_t seed_base = owner_lid * 16;
           const bool active = group_hash_base + owner_lid < intensity;
-          seed0[j] = active ? seeds[seed_base] : 0;
+          seed0[j] = active ? seeds[etchash_seed_index(owner_lid, 0, GROUP4_WORKGROUP)] : 0;
 #pragma unroll
-          for (unsigned w = 0; w < 8; ++w) mixes[j][w] = active ? seeds[seed_base + ((lane4 * 8 + w) & 15U)] : 0;
+          for (unsigned w = 0; w < 8; ++w)
+            mixes[j][w] = active ? seeds[etchash_seed_index(owner_lid, (lane4 * 8 + w) & 15U, GROUP4_WORKGROUP)] : 0;
         });
 
         // Each run of eight accesses takes its page seeds from one lane's mix words in order.
@@ -111,8 +128,14 @@ static sycl::event etchash_search_kernel(sycl::queue& q, const uint8_t* const d_
             const unsigned i = run + selected_word;
             sycl::vec<uint64_t, 4> pages[parallel_hashes];
             for_each_hash<parallel_hashes>([&](unsigned j) {
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_HAS_HIP)
+              // Only the selected lane's page is consumed. The others may compute it too,
+              // keeping the warp converged through the reciprocal and the shuffle.
+              const uint32_t page_candidate = etchash_page(fnv_dev(seed0[j] ^ i, mixes[j][selected_word]), dag_mod);
+#else
               const uint32_t page_candidate =
                   lane4 == selected_lane ? fast_mod_dev(fnv_dev(seed0[j] ^ i, mixes[j][selected_word]), dag_mod) : 0;
+#endif
               uint32_t page;
 #if defined(MOM_SYCL_PORTABLE_OPENCL)
               exchange[lid] = page_candidate;
@@ -141,7 +164,6 @@ static sycl::event etchash_search_kernel(sycl::queue& q, const uint8_t* const d_
           const unsigned owner = first + j;
           const uint32_t owner_lid = group4_base + owner;
           const uint32_t hash_index = group_hash_base + owner_lid;
-          const uint32_t seed_base = owner_lid * 16;
           const auto& mix = mixes[j];
           const uint32_t compressed0 = fnv_fold4_dev(mix);
           const uint32_t compressed1 = fnv_fold4_dev(mix + 4);
@@ -168,7 +190,7 @@ static sycl::event etchash_search_kernel(sycl::queue& q, const uint8_t* const d_
           if (hash_index < intensity && lane4 == owner) {
             uint32_t seed[16];
 #pragma unroll
-            for (unsigned w = 0; w < 16; ++w) seed[w] = seeds[seed_base + w];
+            for (unsigned w = 0; w < 16; ++w) seed[w] = seeds[etchash_seed_index(owner_lid, w, GROUP4_WORKGROUP)];
 
             uint8_t final_hash[32];
             keccak_256_seed_mix_pair_dev<INLINE_PAIR>(seed, compressed_mix, final_hash);

@@ -1,7 +1,6 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
 
-#include "../../xmrig/3rdparty/libethash/ethash.h"
-#include "../../xmrig/3rdparty/libethash/endian.h"
+#include "ethash.h"
 #include "base/crypto/sha3.h"
 
 #include <cstring>
@@ -60,7 +59,5 @@ extern "C" bool ethash_compute_cache_nodes(void* nodes_ptr, uint64_t cache_size,
     }
   }
 
-  // Normalize to little-endian word order (no-op on LE hosts) for reproducibility.
-  fix_endian_arr32(nodes[0].words, num_nodes * ETHASH_NODE_WORDS);
   return true;
 }

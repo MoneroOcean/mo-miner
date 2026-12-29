@@ -10,23 +10,12 @@
 // the shared rotate wrapper. Explicit NVPTX DP4A and gfx12 WMMA match their compiler/hardware matrix instructions.
 // Devices without a retained native path use the exact portable SYCL implementation.
 
-#include <sycl/sycl.hpp>
+#include "../lib-internal.h"
 
 #if defined(MOM_SYCL_HAS_HIP)
-#include <hip/hip_runtime_api.h>
 #include "../hiprtc-api.h"
 #endif
 
-#include <algorithm>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <memory>
-#include <mutex>
-#include <vector>
-
-#include "../lib-internal.h"
 #include "../pow-hits.h"
 #include "../pow-target.h"
 #include "../nvidia-features.h"
@@ -35,7 +24,6 @@
 #endif
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
 #include <hipSYCL/sycl/jit.hpp>
-#include "../amd-features.h"
 #endif
 #include "../../native/job-boundary.h"
 #if defined(WALAHASH_ESIMD)
@@ -114,7 +102,7 @@ int walahash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint
     // Keep this branch-local source alive if a runtime accepts the copy and then throws before
     // returning its event; the outer guard is destroyed after this array during unwinding.
     MomSyclHostTransferGuard matrix_transfers(state.queue, "walahash matrix upload");
-    make_matrix(input, matrix);
+    if (!make_matrix(input, matrix)) throw std::string(JOB_REFUSED) + "WalaHash all-zero pre-pow hash";
 #ifdef MOM_SYCL_HAS_HIP
     if (amd_packed) {
       uint32_t packed[512];

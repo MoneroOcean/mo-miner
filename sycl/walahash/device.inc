@@ -96,10 +96,12 @@ static unsigned matrix_rank(const uint8_t matrix[4096]) {
   return rank;
 }
 
-// Advance the header-seeded generator until it produces a full-rank 64x64 nibble matrix.
-static void make_matrix(const uint8_t hash[32], uint8_t matrix[4096]) {
+// Advance the header-seeded generator until it produces a full-rank 64x64 nibble matrix. xoshiro256++ never leaves
+// the all-zero state, so that seed is refused; any other seed reaches full rank.
+static bool make_matrix(const uint8_t hash[32], uint8_t matrix[4096]) {
   uint64_t s0 = load64_le_dev(hash), s1 = load64_le_dev(hash + 8), s2 = load64_le_dev(hash + 16),
            s3 = load64_le_dev(hash + 24);
+  if (!(s0 | s1 | s2 | s3)) return false;
   do
     for (unsigned i = 0; i < 4096; i += 16) {
       const uint64_t v = s0 + rotl64(s0 + s3, 23), t = s1 << 17;
@@ -112,6 +114,7 @@ static void make_matrix(const uint8_t hash[32], uint8_t matrix[4096]) {
       for (unsigned j = 0; j < 16; ++j) matrix[i + j] = static_cast<uint8_t>((v >> (4 * j)) & 15);
     }
   while (matrix_rank(matrix) != 64);
+  return true;
 }
 
 // The 64x64 nibble matrix as 64 rows of eight words for v_dot8_u32_u4 on hash words (search.inc, AmdPacked): the

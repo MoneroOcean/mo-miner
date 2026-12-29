@@ -1,7 +1,8 @@
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
-// The gfx12 recurrence as a runtime-compiled HIP kernel (hip-recurrence-kernel.inc), built without LLVM's post-RA
-// scheduler and cached on disk per source, options and HIP version. Other HIP targets keep the SYCL recurrence, and so
-// does gfx12 when HIPRTC is missing or MOM_CN_GPU_HIP_RECURRENCE=0 (diagnostic).
+// The recurrence as a runtime-compiled HIP kernel (hip-recurrence-kernel.inc), built without LLVM's post-RA scheduler
+// and cached on disk per source, options and HIP version, on the targets of mom::amd::prefers_cn_gpu_hip_recurrence.
+// Other HIP targets keep the SYCL recurrence, and so do those when HIPRTC is missing or MOM_CN_GPU_HIP_RECURRENCE=0
+// (diagnostic).
 struct CnGpuHipRecurrence {
   mom::HipModule module;
   bool checked = false;
@@ -11,7 +12,8 @@ struct CnGpuHipRecurrence {
     checked = true;
     if (!mom_is_hip(queue.get_device()) || !mom_env_flag("MOM_CN_GPU_HIP_RECURRENCE").value_or(true)) return false;
     std::string architecture;
-    if (!mom::hip_queue_architecture(queue, architecture, nullptr) || !mom::amd::has_gfx12_int8_wmma(architecture))
+    if (!mom::hip_queue_architecture(queue, architecture, nullptr) ||
+        !mom::amd::prefers_cn_gpu_hip_recurrence(architecture))
       return false;
     hipDevice_t device = -1;
     mom::hip_queue_device(queue, device);

@@ -97,8 +97,10 @@ static sycl::event submit_fishhash_search_coop(sycl::queue& q, const FishSeedJob
 
       constexpr uint32_t M = static_cast<uint32_t>(FULL_DATASET_NUM_ITEMS);
       for (unsigned round = 0; round < NUM_DATASET_ACCESSES; ++round) {
+        // All three pages use a low half of mix[0]. Reduce it once on the source lane.
+        const uint32_t own_page = static_cast<uint32_t>(mix[0]) % M;
         const auto fetch = [&](unsigned word) -> Chunk {
-          const uint32_t page = mom_select_from_group(sg, static_cast<uint32_t>(mix[0]), team_base + word / words) % M;
+          const uint32_t page = mom_select_from_group(sg, own_page, team_base + word / words);
           const uint64_t* addr = d_dag + static_cast<size_t>(page) * 16 + team_lane * words;
           if constexpr (words == 1) return Chunk(fish_dag_ld(addr));
           else return Chunk(addr[0], addr[1]);
@@ -194,22 +196,16 @@ static sycl::event submit_karlsenhashv2_search_coop(sycl::queue& q, const FishSe
 
       constexpr uint32_t M = static_cast<uint32_t>(FULL_DATASET_NUM_ITEMS);
       for (uint32_t round = 0; round < static_cast<uint32_t>(NUM_DATASET_ACCESSES); ++round) {
-        // Fold the two u64 lanes that form each four-u32 mix group with one shuffle, then select the
-        // even lane representing each required group. This is exactly mg[0]^mg[3]^mg[6],
-        // mg[1]^mg[4]^mg[7], and mg[2]^mg[5], but uses 9 rather than 12 u32 subgroup exchanges.
+        // Each adjacent pair holds one of the eight four-word XORs. Lanes 0, 2 and 4
+        // combine groups (0,3,6), (1,4,7) and (2,5,round), then broadcast one page each.
         const uint32_t lane_mix = static_cast<uint32_t>(mix) ^ static_cast<uint32_t>(mix >> 32);
         const uint32_t pair_mix = lane_mix ^ mom_select_from_group(sg, lane_mix, team_base + (team_lane ^ 1u));
-        const uint32_t p0 =
-            (mom_select_from_group(sg, pair_mix, team_base + 0u) ^ mom_select_from_group(sg, pair_mix, team_base + 6u) ^
-             mom_select_from_group(sg, pair_mix, team_base + 12u)) %
-            M;
-        const uint32_t p1 =
-            (mom_select_from_group(sg, pair_mix, team_base + 2u) ^ mom_select_from_group(sg, pair_mix, team_base + 8u) ^
-             mom_select_from_group(sg, pair_mix, team_base + 14u)) %
-            M;
-        const uint32_t p2 = (mom_select_from_group(sg, pair_mix, team_base + 4u) ^
-                             mom_select_from_group(sg, pair_mix, team_base + 10u) ^ round) %
-                            M;
+        const uint32_t second = mom_select_from_group(sg, pair_mix, team_base + ((team_lane + 6u) & 15u));
+        const uint32_t third = mom_select_from_group(sg, pair_mix, team_base + ((team_lane + 12u) & 15u));
+        const uint32_t page = (pair_mix ^ second ^ (team_lane < 4u ? third : round)) % M;
+        const uint32_t p0 = mom_select_from_group(sg, page, team_base);
+        const uint32_t p1 = mom_select_from_group(sg, page, team_base + 2u);
+        const uint32_t p2 = mom_select_from_group(sg, page, team_base + 4u);
         const uint64_t f0 = fish_dag_ld(d_dag + static_cast<size_t>(p0) * FISH_TEAM + team_lane);
         const uint64_t f1 = fish_dag_ld(d_dag + static_cast<size_t>(p1) * FISH_TEAM + team_lane);
         const uint64_t f2 = fish_dag_ld(d_dag + static_cast<size_t>(p2) * FISH_TEAM + team_lane);

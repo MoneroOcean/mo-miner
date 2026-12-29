@@ -50,7 +50,7 @@ static sycl::event etchash_team_search_kernel(sycl::queue& q, const uint8_t* con
         uint32_t seed[16];
         keccak_512_header_nonce_pair_dev<INLINE_PAIR>(d_input, start_nonce + own_hash, seed);
 #pragma unroll
-        for (unsigned w = 0; w < 16; ++w) seeds[lid * 16 + w] = seed[w];
+        for (unsigned w = 0; w < 16; ++w) seeds[etchash_seed_index(lid, w, WORKGROUP)] = seed[w];
       }
       item.barrier(sycl::access::fence_space::local_space);
 
@@ -65,12 +65,11 @@ static sycl::event etchash_team_search_kernel(sycl::queue& q, const uint8_t* con
         uint32_t seed0[PAR], mixes[PAR][WORDS];
         for_each_hash<PAR>([&](unsigned j) {
           const uint32_t owner_lid = team_base + first + j;
-          const uint32_t seed_base = owner_lid * 16;
           const bool active = group_hash_base + owner_lid < intensity;
-          seed0[j] = active ? seeds[seed_base] : 0;
+          seed0[j] = active ? seeds[etchash_seed_index(owner_lid, 0, WORKGROUP)] : 0;
 #pragma unroll
           for (unsigned w = 0; w < WORDS; ++w)
-            mixes[j][w] = active ? seeds[seed_base + ((team_lane * WORDS + w) & 15U)] : 0;
+            mixes[j][w] = active ? seeds[etchash_seed_index(owner_lid, (team_lane * WORDS + w) & 15U, WORKGROUP)] : 0;
         });
 
         // Each run of WORDS accesses takes its page seeds from one lane's mix words in order; the unrolled run keeps
@@ -82,8 +81,14 @@ static sycl::event etchash_team_search_kernel(sycl::queue& q, const uint8_t* con
             const unsigned i = run + selected_word;
             uint32_t slices[PAR][WORDS];
             for_each_hash<PAR>([&](unsigned j) {
+              // On eight-word teams (SM 7.0), keeping page selection on the owner lane bounds ptxas's
+              // basic block so each step's two 128-bit DAG loads issue together at 76 registers instead
+              // of splitting across steps at 80 registers (79.82 -> 92.70 MH/s on Tesla V100).
               const uint32_t page_candidate =
-                  team_lane == selected_lane ? fast_mod_dev(fnv_dev(seed0[j] ^ i, mixes[j][selected_word]), dag_mod) : 0;
+                  WORDS == 8 ? (team_lane == selected_lane
+                                    ? fast_mod_dev(fnv_dev(seed0[j] ^ i, mixes[j][selected_word]), dag_mod)
+                                    : 0)
+                             : etchash_page(fnv_dev(seed0[j] ^ i, mixes[j][selected_word]), dag_mod);
               const uint32_t page = mom_select_from_group(sg, page_candidate, sg_team_base + selected_lane);
               const uint32_t base = page * ETHASH_MIX_WORDS + team_lane * WORDS;
               if constexpr (WORDS == 4) {
@@ -127,19 +132,19 @@ static sycl::event etchash_team_search_kernel(sycl::queue& q, const uint8_t* con
       if (own_hash < intensity) {
         uint32_t seed[16];
 #pragma unroll
-        for (unsigned w = 0; w < 16; ++w) seed[w] = seeds[lid * 16 + w];
+        for (unsigned w = 0; w < 16; ++w) seed[w] = seeds[etchash_seed_index(lid, w, WORKGROUP)];
         // No lane reads another lane's seed after its team's last exchange, so the slot is free: park the compressed
         // mix there (volatile, or the compiler forwards the registers) to keep it out of the permutation's registers.
-        volatile uint32_t* const parked = &seeds[lid * 16];
+        volatile uint32_t* const parked = &seeds[lid];
 #pragma unroll
-        for (unsigned w = 0; w < 8; ++w) parked[w] = own_mix[w];
+        for (unsigned w = 0; w < 8; ++w) parked[w * WORKGROUP] = own_mix[w];
 
         uint8_t final_hash[32];
         keccak_256_seed_mix_pair_dev<INLINE_PAIR>(seed, own_mix, final_hash);
         if ((is_test && own_hash == 0) || mom_meets_target_be(final_hash, d_target)) {
           uint32_t compressed_mix[8];
 #pragma unroll
-          for (unsigned w = 0; w < 8; ++w) compressed_mix[w] = parked[w];
+          for (unsigned w = 0; w < 8; ++w) compressed_mix[w] = parked[w * WORKGROUP];
           store_etchash_result(d_result, start_nonce + own_hash, final_hash, compressed_mix);
         }
       }

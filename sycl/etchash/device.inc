@@ -77,8 +77,11 @@ inline uint32_t etchash_epoch(const uint32_t height) {
   return height < ETCHASH_FORK_BLOCK ? height / ETHASH_EPOCH : height / ETCHASH_EPOCH;
 }
 
-// Keep the seed chain on 30,000-block epochs after DAG epochs double.
-inline uint32_t etchash_seed_epoch(const uint32_t height) { return height / ETHASH_EPOCH; }
+// The seed chain keeps 30,000-block steps, but ECIP-1099 seeds a doubled epoch from its first block
+// (epoch * 60000 + 1), so post-fork seed indices are always even.
+inline uint32_t etchash_seed_epoch(const uint32_t height) {
+  return height < ETCHASH_FORK_BLOCK ? height / ETHASH_EPOCH : height / ETCHASH_EPOCH * 2;
+}
 
 // Treat an all-zero pool seed as absent for height-based selection.
 bool is_zero_hash(const uint8_t* const hash) {
@@ -87,12 +90,14 @@ bool is_zero_hash(const uint8_t* const hash) {
   return true;
 }
 
-// Resolve a pool seed through the bounded consensus seed chain.
+// Resolve a pool seed through the bounded consensus seed chain, walked once: each seed is the Keccak-256 of the one
+// before (ethash_get_seedhash per epoch would cost 8.4 million hashes for an unknown seed).
 uint32_t seed_epoch_from_hash(const uint8_t* const seed_hash) {
   constexpr uint32_t max_seed_epoch = 4096;
+  ethash_h256_t current = ethash_get_seedhash(0);
   for (uint32_t seed_epoch = 0; seed_epoch != max_seed_epoch; ++seed_epoch) {
-    const ethash_h256_t current = ethash_get_seedhash(seed_epoch);
     if (std::memcmp(current.b, seed_hash, HASH_LEN) == 0) return seed_epoch;
+    if (seed_epoch + 1 != max_seed_epoch) sha3_HashBuffer(256, SHA3_FLAGS_KECCAK, current.b, HASH_LEN, current.b, HASH_LEN);
   }
-  throw std::string("Unknown etchash seed hash");
+  throw std::string(JOB_REFUSED) + "unknown etchash seed hash";
 }

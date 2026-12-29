@@ -4,13 +4,11 @@
 #include "cn-gpu/launch.h"
 #include "nvidia-features.h"
 #include "../native/cpu-scheduling.h"
-#include <algorithm>
+#include "kawpow/admission.h"
 #include <cctype>
-#include <cstring>
+#include <charconv>
 #include <iostream>
-#include <limits>
 #include <sstream>
-#include <vector>
 
 // Shared runtime/discovery, launch heuristics, then algorithm admission. Algorithm entrypoints
 // themselves live in their named .cpp files; these fragments share this registry's lifetime.

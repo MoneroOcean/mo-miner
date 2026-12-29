@@ -182,16 +182,7 @@ public:
   // Load a compiled code object into `device_` and resolve `kernel_name`; unload on lookup failure.
   bool load(const void* const image, const char* const kernel_name) noexcept {
     reset();
-    if (!image || !activate()) return false;
-    if (hipModuleLoadData(&module_, image) != hipSuccess) {
-      module_ = nullptr;
-      return false;
-    }
-    if (hipModuleGetFunction(&kernel_, module_, kernel_name) != hipSuccess) {
-      reset();
-      return false;
-    }
-    return true;
+    return hip_load_module(device_, module_, kernel_, image, kernel_name);
   }
 
   bool launch(const unsigned blocks, const unsigned threads, hipStream_t stream, void** args) const noexcept {

@@ -1,7 +1,5 @@
 // Per-device queue and persistent allocations; avoids buffer churn in the hot path.
-struct CnGpuState {
-  sycl::device device;
-  sycl::queue queue;
+struct CnGpuState : MomInOrderState {
   bool shared_scratch; // CPU or backends without device allocation need shared scratch/IO.
   bool shared_io;
   UsmPtr<uint8_t> inputs, outputs;
@@ -13,12 +11,10 @@ struct CnGpuState {
 #endif
   size_t input_cap = 0;
   unsigned batch_cap = 0;
-  std::mutex mutex;
+
   // Bind batch buffers and deterministic FP policy to one in-order queue.
   CnGpuState(const std::string& dev_str)
-      : device(get_dev(dev_str)),
-        queue(device, mom_sycl_async_rethrow("cn/gpu"), sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_scratch(mom_io_usm_shared(device)),
+      : MomInOrderState(dev_str, mom_sycl_async_rethrow("cn/gpu")), shared_scratch(mom_io_usm_shared(device)),
         shared_io(device.is_cpu() || sycl_is_level_zero_gpu(device) || !mom_has_usm_device(device)) {
     if constexpr (!mom_sycl_portable_opencl) {
       mom_require_io_usm(device, "cn/gpu SYCL device does not support required allocations");
@@ -26,9 +22,7 @@ struct CnGpuState {
   }
 
   // Drain SYCL kernels before the members release batch allocations.
-  ~CnGpuState() {
-    sycl_cleanup_noexcept("cn/gpu wait", [&] { queue.wait_and_throw(); });
-  }
+  ~CnGpuState() { drainForCleanup("cn/gpu wait"); }
 
   // Release buffer or USM storage and invalidate capacity keys.
   void release() {

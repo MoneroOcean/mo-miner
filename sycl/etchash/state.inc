@@ -1,20 +1,9 @@
-class State {
-public:
-  sycl::device device;
-  sycl::queue queue;
-  bool shared_io, shared_dag;
-  UsmPtr<uint8_t> input;
-  UsmPtr<uint8_t> target;
-  UsmPtr<uint32_t> light_cache;
-  UsmPtr<uint32_t> dag;
-  UsmPtr<EtchashResult> result;
-  uint32_t input_cap = 0;
-  uint64_t light_cache_words = 0, dag_words = 0;
-  uint32_t epoch = UINT32_MAX, seed_epoch = UINT32_MAX;
+struct State : EthashState<EtchashResult> {
+  UsmPtr<uint8_t> target, input;
+  uint32_t seed_epoch = UINT32_MAX;
   // Avoid the seed-hash linear lookup on every batch.
   uint8_t cached_seed_hash[HASH_LEN]{};
   uint32_t cached_seed_epoch = UINT32_MAX;
-  std::mutex mutex;
   int inline_pair_ok =
       -1; // -1 untested, 1 = inlined pair Keccak is bit-exact here (fast path), 0 = miscompiled (noinline)
 
@@ -116,18 +105,11 @@ public:
     return ok;
   }
 
-  // Bind allocation policy and compile options to one in-order queue.
-  explicit State(const std::string& dev_str)
-      : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(mom_io_usm_shared(device)), shared_dag(shared_io) {
+  explicit State(const std::string& dev_str) : EthashState(dev_str) {
     mom_require_io_usm(device, "etchash SYCL device does not support required allocations");
   }
 
-  // Drain accepted work before releasing persistent storage.
-  ~State() {
-    sycl_cleanup_noexcept("etchash wait", [&] { queue.wait_and_throw(); });
-    sycl_cleanup_noexcept("etchash release", [&] { release(); });
-  }
+  ~State() { drainForCleanup("etchash wait"); }
 
   // Cache pool-seed resolution separately from the fork-adjusted DAG epoch. Pool heights are
   // unbounded, so reject epochs past the libethash size tables before the caller indexes them.
@@ -145,27 +127,8 @@ public:
       seed_epoch = cached_seed_epoch;
       epoch = seed_epoch < ETCHASH_FORK_BLOCK / ETHASH_EPOCH ? seed_epoch : seed_epoch / 2;
     }
-    if (epoch >= sizeof(dag_sizes) / sizeof(dag_sizes[0])) throw std::string("Bad etchash epoch");
-  }
-
-  // Free allocations and invalidate epoch/capacity keys.
-  void release() {
-    input.reset();
-    target.reset();
-    light_cache.reset();
-    dag.reset();
-    result.reset();
-    input_cap = 0;
-    light_cache_words = 0;
-    dag_words = 0;
-    epoch = UINT32_MAX;
-    seed_epoch = UINT32_MAX;
-  }
-
-  // Grow job buffers after queue completion; failed allocation leaves capacity invalid.
-  void ensure_input(const unsigned input_size) {
-    mom_ensure_pow_io(queue, shared_io, input, input_cap, input_size, &target, result,
-                      "Can't allocate etchash SYCL input buffers");
+    if (epoch >= ETHASH_MAX_EPOCH)
+      throw std::string(JOB_REFUSED) + "etchash epoch past the size tables";
   }
 
   // Validate dimensions and publish the rebuilt key only after all DAG chunks finish.
@@ -173,33 +136,24 @@ public:
                     const uint64_t new_dag_bytes, const bool should_log) {
     // The entrypoint supplies consensus-table sizes for ordinary calls and only supplies the
     // bounded fixture sizes for the explicitly gated portable CPU test.
-    if (new_epoch >= 2048 || !new_cache_bytes || !new_dag_bytes ||
-        new_cache_bytes % (ETHASH_NODE_WORDS * sizeof(uint32_t)) != 0 || new_dag_bytes % ETHASH_MIX_BYTES != 0) {
-      throw std::string("Bad etchash epoch");
-    }
-
-    const uint64_t new_light_cache_words = new_cache_bytes / sizeof(uint32_t);
-    const uint64_t new_dag_words = new_dag_bytes / sizeof(uint32_t);
-    if (!ethash_dag_words_addressable(new_dag_words)) throw std::string("Etchash DAG exceeds 32-bit word addressing");
-    if (epoch == new_epoch && seed_epoch == new_seed_epoch && light_cache_words == new_light_cache_words &&
-        dag_words == new_dag_words && light_cache && dag)
+    if (ethash_epoch_ready(*this, new_epoch, seed_epoch == new_seed_epoch, new_cache_bytes, new_dag_bytes,
+                           ETHASH_MIX_BYTES, "Bad etchash epoch", "Etchash DAG exceeds 32-bit word addressing"))
       return;
 
     // Invalidate the old key before an in-place rebuild can fail; it must not remain reusable.
     epoch = UINT32_MAX;
     seed_epoch = UINT32_MAX;
     constexpr const char* failure = "Can't allocate etchash DAG buffers";
-    const uint64_t elapsed_ms = mom_rebuild_ethash_epoch_dag(
-        queue, device, light_cache, light_cache_words, dag, dag_words, new_cache_bytes, new_dag_bytes, new_seed_epoch,
-        shared_dag, ethash_dag_workgroup(device, "MOM_ETCHASH_DAG_WORKGROUP"),
+    const uint64_t elapsed_ms = rebuild_ethash_epoch(
+        *this, new_cache_bytes, new_dag_bytes, new_seed_epoch,
+        ethash_dag_workgroup(device, "MOM_ETCHASH_DAG_WORKGROUP"),
         ethash_dag_chunk_nodes(device, "MOM_ETCHASH_DAG_CHUNK_NODES", 0), "Can't calculate etchash light cache",
-        failure, "etchash cache upload", compute_light_cache, upload_ethash_light_cache,
-        generate_ethash_dag<ETHASH_DATASET_PARENTS2>,
+        failure, "etchash cache upload", generate_ethash_dag<ETHASH_DATASET_PARENTS2>,
         [&]([[maybe_unused]] const bool fresh_dag, [[maybe_unused]] const uint64_t rebuilt_dag_words) {
 #if defined(__linux__) && defined(PEARLHASH_ESIMD)
       // Linux Alchemist: two allocations of one size read at different random rates; hold the
       // first, try two more while held, and keep the fastest within free-memory limits.
-      mom_place_allocation(queue, dag, static_cast<size_t>(rebuilt_dag_words), shared_dag, failure,
+      mom_place_allocation(queue, dag, static_cast<size_t>(rebuilt_dag_words), shared_io, failure,
                            fresh_dag && mom_is_linux_alchemist(device) &&
                                device.get_info<sycl::info::device::global_mem_size>() >=
                                    rebuilt_dag_words * 8 + (uint64_t{2} << 30),

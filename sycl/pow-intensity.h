@@ -21,11 +21,24 @@ struct PowDeviceProfile {
   uint64_t global_mem, max_alloc;
 };
 
+// CUDA reports 7785.25 MiB on an 8 GB RTX 2060 SUPER and 7808.3 MiB on a 4060 Ti. Allow for the
+// driver reservation in nominal card classes. Dataset allocations must still fit with full runtime headroom.
+inline constexpr uint64_t card_class_reserved = 448 * pow_intensity_detail::kMiB;
+inline bool pow_card_class_admits(const uint64_t global_mem, const uint64_t min_global_mem) {
+  return global_mem >= min_global_mem || min_global_mem - global_mem <= card_class_reserved;
+}
+inline bool pow_memory_admits(const PowDeviceProfile& profile, const bool trust_physical, const uint64_t dataset_bytes,
+                              const uint64_t min_global_mem) {
+  const uint64_t reserve = 512 * pow_intensity_detail::kMiB; // headroom for runtime/scratch allocations
+  return (trust_physical || profile.max_alloc >= dataset_bytes) && profile.global_mem >= dataset_bytes + reserve &&
+         pow_card_class_admits(profile.global_mem, min_global_mem);
+}
+
 struct pearlhash_profile_t {
   unsigned m, n, k, rank;
 };
 
-inline constexpr uint64_t pearlhash_result_allocation_bytes = 192;
+inline constexpr uint64_t pearlhash_result_allocation_bytes = 2576; // sizeof(Result) with 64 winner slots
 inline constexpr uint64_t pearlhash_runtime_reserve_bytes = 512 * pow_intensity_detail::kMiB;
 
 struct PearlHashAllocationCounts {
@@ -68,6 +81,17 @@ inline bool pearlhash_required_memory_fits(const PowDeviceProfile& device, const
   return device.max_alloc && device.global_mem >= pearlhash_runtime_reserve_bytes &&
          pearlhash_allocation_counts(shape, counts) && counts.max_alloc <= device.max_alloc &&
          counts.total_bytes <= device.global_mem - pearlhash_runtime_reserve_bytes;
+}
+
+// The paired SYCL search and discovery must agree on the full measured shape.
+inline pearlhash_profile_t pearlhash_sycl_pair_profile(int sm, const PowDeviceProfile& device) {
+  const bool ampere = sm == 86 && device.compute_units == 28;
+  if (!ampere && !(sm == 89 && device.compute_units == 34)) return {};
+  const uint64_t memory = (ampere ? 12 : 8) * pow_intensity_detail::kGiB;
+  if (device.global_mem > memory || !pow_card_class_admits(device.global_mem, memory)) return {};
+  const unsigned m = ampere ? 65536 : 16384;
+  const pearlhash_profile_t shape{m, 4 * m, 16384, 128};
+  return pearlhash_required_memory_fits(device, shape) ? shape : pearlhash_profile_t{};
 }
 
 // Shared DP4A on Pascal retains throughput at 8192² on small GPUs. At 24,000 SM-MHz a
@@ -173,24 +197,27 @@ struct PowIntensityHeuristic {
   unsigned max_work_items_per_gib = 0;
 };
 
-// KarlsenHashV2 pools send a new block template about once a second, and hits are read only when a batch ends, so a
-// template drops the hits of the batch in flight: live mining keeps about exp(-templates/s x batch s) of the bench
-// rate. A batch's fixed turnaround c costs c / batch s instead, so the best batch lasts about sqrt(c / templates/s).
-// Measured c on Linux: 0.15 ms on RX 9060 XT, 0.32 ms on RTX 5060 Ti, 0.35 ms on Arc B580 and 0.9 ms on Arc A770.
-// At the 13-35 MH/s of these memory-bound kernels 2^19 items last 15-40 ms. Windows turnarounds are longer: CUDA
-// about 0.6 ms (RTX 5060 Ti bench -3.8 % at 2^19 and -1.9 % at 2^20, whose 30 ms batch keeps about 7 % more live rate
-// than the old 4M one), and HIP's cooperative launch about 11 ms (FishHash: 6.3 % at 1.86M items), which moves its
-// balance to about 0.2 s.
-enum class KarlsenHashV2Host { other, windows_cuda, windows_hip };
-inline constexpr unsigned karlsenhashv2_batch_limit(const KarlsenHashV2Host host) {
-  if (host == KarlsenHashV2Host::windows_hip) return 1u << 21;
-  return host == KarlsenHashV2Host::windows_cuda ? 1u << 20 : 1u << 19;
-}
-
-// WalaHash pools send a new block template about once a second too, so the same exp(-templates/s x batch s) applies.
-// Its Level Zero batch of 2^25 nonces lasted 44-53 ms on Arc A770 and B580 and lost about 5 % live; 2^24 costs them
+// WalaHash pools send a new block template about once a second. Measured while a template still dropped the hits of
+// the batch in flight (live rate about exp(-templates/s x batch s) of bench; pool.js now keeps earlier templates): its
+// Level Zero batch of 2^25 nonces lasted 44-53 ms on Arc A770 and B580 and lost about 5 % live; 2^24 costs them
 // 0.3-0.7 % bench and wins about 2 % live. HIP keeps 2^25 (RX 9060 XT: 1.0-1.6 % bench for the same live gain).
 inline constexpr unsigned walahash_level_zero_batch = 1u << 24;
+
+// An Etchash job is not retained (it has no height), so a new job drops the hits of the batch in flight: live mining
+// keeps about exp(-batch s / job interval). MoneroOcean sent a new ETC job every 19.3 s on average over a recorded
+// 10 minutes. The device heuristic (intensity.inc) gives Arc B580 33,554,432 nonces (1.2 s) and Arc A770 63-67 M
+// (2.1-2.3 s), and its wide tier (score >= 5, intensity.inc) 64 x 131,072 x units / 40 to NVIDIA cards too: 16.8 M on
+// the 80-SM Tesla V100, about 17-27 M on RTX 3090/4090-class cards. 2^22 lasts 0.05-0.15 s on the local and rented
+// cards; the RTX 5060 Ti already ran 2^22 and the other local and rented NVIDIA and AMD cards less. Arc B580 on the
+// recorded stream: 27.56 -> 27.43 MH/s bench, 26.41 -> 27.06 MH/s of valid shares.
+inline constexpr unsigned etchash_batch_limit = 1u << 22;
+
+// Octopus on Intel matrix engines (sycl/octopus/matrix-search.inc) searches in passes of 2^21 nonces, and the Linux
+// B580 walk spends its first pass on products only. A new Conflux height (0.94 a second on a recorded pool stream)
+// drops the batch in flight, so a batch of k passes keeps about k / (k + first pass) x exp(-heights/s x batch s) of
+// the walk rate. Arc B580 on that stream, MH/s of valid shares (bench 47.4): 33,554,432 nonces 16.0, 8 Mi 36.5,
+// 4 Mi 38.8, 2 Mi 33.9; with the walk-only last pass 4 Mi 43.9 and 2 Mi 41.2. The A770 already ran 4 Mi.
+inline constexpr unsigned octopus_intel_walk_pass = 1u << 21, octopus_intel_walk_passes = 2;
 
 inline constexpr PowIntensityHeuristic progpow_intensity_heuristic = {
     {256, 16384, 48}, {256, 32768, 48}, {256, 32768, 36}, 4};

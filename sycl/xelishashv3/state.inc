@@ -1,14 +1,10 @@
 // Per-device scratch/LUT ownership; callers serialize resizing and search through State::mutex.
-class State {
-public:
-  sycl::device device;
-  sycl::queue queue;
+struct State : MomInOrderState {
   UsmPtr<uint8_t> input, target;
   UsmPtr<uint64_t> scratch;
   UsmPtr<double> lut;
   UsmPtr<PowHits<>> result;
   unsigned capacity = 0;
-  std::mutex mutex;
   const bool profile;
   unsigned profile_reports = 0;
   bool stage3_runs = false;
@@ -16,10 +12,7 @@ public:
   unsigned stage3_wave = 0; // Chains per stage-3 ESIMD launch with the delayed walk; 0: one straight-walk launch.
   // Allocate fixed work/LUT state on an in-order queue.
   explicit State(const std::string& dev)
-      : device(get_dev(dev)), queue(device, sycl::async_handler([](sycl::exception_list errors) {
-                                      for (const std::exception_ptr& error : errors) std::rethrow_exception(error);
-                                    }),
-                                    sycl::property_list{sycl::property::queue::in_order{}}),
+      : MomInOrderState(dev, mom_sycl_async_rethrow()),
         // Diagnostic: report per-stage search timings.
         profile(mom_env_flag("MOM_XELISHASHV3_PROFILE").value_or(false)) {
     if (!xelishashv3_supported(device)) throw std::string("xelishashv3 requires SYCL device USM");

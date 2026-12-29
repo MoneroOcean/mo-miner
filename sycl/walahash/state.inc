@@ -1,8 +1,5 @@
 // Per-device USM and backend scratch ownership; callers hold State::mutex.
-class State {
-public:
-  sycl::device device;
-  sycl::queue queue;
+struct State : MomInOrderState {
   UsmPtr<uint8_t> matrix, input, target;
   uint8_t matrix_seed[32]{};
   UsmPtr<PowHits<>> result;
@@ -10,7 +7,6 @@ public:
 #if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
   const int cuda_sm = mom::nvidia::compute_capability(device);
 #endif
-  std::mutex mutex;
 #ifdef MOM_SYCL_HAS_HIP
   WalaHashAmdHash amd_hash;
   WalaHashAmdWmma amd_wmma;
@@ -47,8 +43,9 @@ public:
   UsmPtr<uint8_t> vectors;
 #endif
 #endif
-  // Create per-device in-order ownership and fixed work buffers.
-  explicit State(const std::string& dev) : device(get_dev(dev)), queue(device, sycl::property::queue::in_order{}) {
+
+  // Allocate the fixed work buffers on the selected device.
+  explicit State(const std::string& dev) : MomInOrderState(dev) {
     if (!mom_has_usm_device(device)) throw std::string("walahash requires SYCL device USM");
     const char* const failure = "Can't allocate walahash buffers";
     matrix = mom_usm_alloc<uint8_t>(queue, 4096, false, failure);
@@ -57,10 +54,8 @@ public:
     result = mom_usm_alloc<PowHits<>>(queue, 1, false, failure);
   }
 
-  // Drain outstanding kernels before the members release their USM.
-  ~State() {
-    sycl_cleanup_noexcept("walahash wait", [&] { queue.wait_and_throw(); });
-  }
+  ~State() { drainForCleanup("walahash wait"); }
+
 #if defined(WALAHASH_ESIMD) || defined(MOM_SYCL_HAS_HIP)
   // Grow nonce scratch to the padded backend capacity; a failed allocation leaves capacity zero.
   void ensure(unsigned count) {

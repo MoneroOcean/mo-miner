@@ -83,19 +83,34 @@ MOM_SYCL_API int meowpow(unsigned job_id, uint32_t height, const uint8_t* input,
                          uint8_t* mix_hash, uint64_t* pnonce, uint64_t target, unsigned intensity, bool is_test,
                          bool is_benchmark, const std::string& dev_str);
 
+// ProgPoW 0.9.2 (Zano ProgPowZ, Epic Cash ProgPow): 32/12/20 loop, period 50, epoch 30000, 256 dataset
+// parents and a seal without magic that absorbs the header again; Zano numbers its math cases differently.
+MOM_SYCL_API int progpowz(unsigned job_id, uint32_t height, const uint8_t* input, unsigned input_size,
+                          uint8_t* output, uint8_t* mix_hash, uint64_t* pnonce, uint64_t target, unsigned intensity,
+                          bool is_test, bool is_benchmark, const std::string& dev_str);
+
+MOM_SYCL_API int progpow(unsigned job_id, uint32_t height, const uint8_t* input, unsigned input_size, uint8_t* output,
+                         uint8_t* mix_hash, uint64_t* pnonce, uint64_t target, unsigned intensity, bool is_test,
+                         bool is_benchmark, const std::string& dev_str);
+
 MOM_SYCL_API int etchash(unsigned job_id, uint32_t height, const uint8_t* input, unsigned input_size, uint8_t* output,
                          uint8_t* mix_hash, uint64_t* pnonce, const uint8_t* target, const uint8_t* seed_hash,
                          unsigned intensity, bool is_test, bool is_benchmark, const std::string& dev_str);
 
 // Conflux Octopus: 32-byte problem hash plus an 8-byte nonce at offset 32.
 // SYCL-native acceleration retains the portable SYCL fallback on unsupported devices.
+// In place of an epoch seed, Core may supply the next legal batch start (8 bytes LE) for this job generation.
 MOM_SYCL_API int octopus(unsigned job_id, uint32_t height, const uint8_t* input, unsigned input_size, uint8_t* output,
-                         uint8_t* mix_hash, uint64_t* pnonce, const uint8_t* target, const uint8_t* seed_hash,
+                         uint8_t* mix_hash, uint64_t* pnonce, const uint8_t* target, const uint8_t* next_nonce_le,
                          unsigned intensity, bool is_test, bool is_benchmark, const std::string& dev_str);
 
+// Retire a carried sub-millisecond head slice before the worker leaves this job or device.
+MOM_SYCL_API void octopus_drain(unsigned job_id, const std::string& dev_str);
+
+// `hashes` receives the nonces evaluated: the batch, or fewer when a truncated table skips nonces it lacks rows for.
 MOM_SYCL_API int autolykos2(unsigned job_id, uint32_t height, const uint8_t* input, unsigned input_size,
                             uint8_t* output, uint64_t* pnonce, const uint8_t* target, unsigned intensity, bool is_test,
-                            bool is_benchmark, const std::string& dev_str);
+                            bool is_benchmark, const std::string& dev_str, uint64_t* hashes);
 
 // FishHash is an Ethash-derived, BLAKE3-wrapped PoW with a fixed 4.6 GB DAG. Offline vectors use a
 // 40-byte header with a little-endian nonce at offset 32; live Iron Fish uses a 180-byte header with
@@ -139,6 +154,12 @@ MOM_SYCL_API int xelishashv3(unsigned job_id, uint32_t height, const uint8_t* in
 MOM_SYCL_API int nexapow(unsigned job_id, uint32_t height, const uint8_t* input, unsigned input_size, uint8_t* output,
                          uint8_t* mix_hash, uint64_t* pnonce, const uint8_t* target, const uint8_t* seed_hash,
                          unsigned intensity, bool is_test, bool is_benchmark, const std::string& dev_str);
+
+// QPoW (Quantus): 72-byte blob = mining hash, the nonce's high half, little-endian search counter at offset 64
+// (sycl/qpow/qpow.cpp). Each hit's 64-byte hash is split between output and mix_hash; seed_hash is unused.
+MOM_SYCL_API int qpow(unsigned job_id, uint32_t height, const uint8_t* input, unsigned input_size, uint8_t* output,
+                      uint8_t* mix_hash, uint64_t* pnonce, const uint8_t* target, const uint8_t* seed_hash,
+                      unsigned intensity, bool is_test, bool is_benchmark, const std::string& dev_str);
 
 // Verthash: fixed external 1.20-GiB dataset, 80-byte Bitcoin header, 4-byte nonce at offset 76.
 // Shares the etchash ABI; mix_hash and seed_hash are unused and pnonce's low 32 bits carry the nonce.
@@ -194,7 +215,8 @@ enum class SyclCompileOptions { none, etchash, progpow, autolykos2, cnGpu, alche
 // Keep the route available to Core before the call can delay-load the optional Windows SYCL DLL.
 inline constexpr SyclCompileOptions sycl_compile_options_for(std::string_view algo) {
   if (algo == "etchash") return SyclCompileOptions::etchash;
-  if (algo == "kawpow" || algo == "firopow" || algo == "evrprogpow" || algo == "meowpow")
+  if (algo == "kawpow" || algo == "firopow" || algo == "evrprogpow" || algo == "meowpow" || algo == "progpowz" ||
+      algo == "progpow")
     return SyclCompileOptions::progpow;
   if (algo == "autolykos2") return SyclCompileOptions::autolykos2;
   if (algo == "cn/gpu") return SyclCompileOptions::cnGpu;

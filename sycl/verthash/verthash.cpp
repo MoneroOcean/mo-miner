@@ -9,21 +9,10 @@
 // - A one-work-item split layout was materially slower, so the four-lane portable mapping is retained.
 //   These measurements localize the current code-generation gap but do not prove a hardware ceiling.
 
-#include <sycl/sycl.hpp>
-
-#include <algorithm>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <fstream>
-#include <memory>
-#include <mutex>
-#include <type_traits>
-#include <utility>
-#include <vector>
-
 #include "../lib-internal.h"
+
+#include <fstream>
+
 #include "../nvidia-features.h"
 #include "../pow-hits.h"
 #include "data-file.h"
@@ -133,10 +122,8 @@ inline bool line_layout_measured(const sycl::device& device) {
   return mom_is_hip(device) || mom_is_bmg_g21(device) || mom_is_linux_alchemist(device);
 }
 
-class State {
+class State : public MomInOrderState {
 public:
-  sycl::device device;
-  sycl::queue queue;
   bool compact_test_data = false;
   bool lines = false; // the dataset is stored in the line layout
   UsmPtr<Uint2> data;
@@ -150,11 +137,10 @@ public:
   UsmPtr<uint32_t> target;
   UsmPtr<PowHits<uint32_t>> result;
   unsigned hash_capacity = 0;
-  std::mutex mutex;
 
   // Bind official or explicitly gated compact-fixture data to one persistent device state.
   explicit State(const std::string& dev_str, const bool use_compact_test_data)
-      : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
+      : MomInOrderState(dev_str),
         compact_test_data(use_compact_test_data && (device.is_cpu() || is_integrated_gpu(device))) {
     if (!mom_has_usm_device(device) || !mom_has_usm_shared(device))
       throw std::string("verthash requires SYCL device and shared USM");
@@ -176,9 +162,7 @@ public:
   }
 
   // Drain accepted kernels before the members release their allocations.
-  ~State() {
-    sycl_cleanup_noexcept("verthash wait", [&] { queue.wait_and_throw(); });
-  }
+  ~State() { drainForCleanup("verthash wait"); }
 
   // Grow per-nonce scratch storage only after queued consumers finish.
   void ensure_hashes(unsigned count) {

@@ -5,7 +5,7 @@
 #include <cstdint>
 #include "nvidia-features.h"
 
-#if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#if defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_TEST_NVIDIA_MATRIX_MOCK)
 #include <hipSYCL/sycl/jit.hpp>
 #endif
 

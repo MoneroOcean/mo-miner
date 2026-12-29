@@ -8,8 +8,10 @@
 // uniformly on the matching predicate; an unknown target fails closed to their portable path.
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 #include <cstdint>
+#ifndef MOM_TEST_NVIDIA_MATRIX_MOCK
 #include <sycl/sycl.hpp>
 #include <hipSYCL/sycl/jit.hpp>
+#endif
 #include "nvidia-features.h"
 
 // The SSCP reflection pass resolves this existing runtime field by its query suffix.

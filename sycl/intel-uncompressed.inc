@@ -18,13 +18,13 @@
 // Alchemist (Arc A770) does not compress device USM by default and gains nothing from it.
 #if !defined(MOM_SYCL_ADAPTIVECPP)
 #include <sycl/ext/oneapi/backend/level_zero.hpp>
-#if !defined(_WIN32) && !defined(MOM_EMBEDDED_SYCL_JIT)
+#if !defined(_WIN32) && !defined(MOM_EMBEDDED_SYCL)
 #include <dlfcn.h>
 #endif
 #include <mutex>
 #include <unordered_map>
 
-#if defined(MOM_EMBEDDED_SYCL_JIT)
+#if defined(MOM_EMBEDDED_SYCL)
 // Native builds link the Level Zero loader statically together with the SYCL runtime.
 extern "C" int32_t zeMemAllocDevice(void*, const void*, size_t, size_t, void*, void**);
 extern "C" int32_t zeMemFree(void*, void*);
@@ -61,7 +61,7 @@ struct ZeMemoryApi {
 const ZeMemoryApi& ze_memory_api() {
   static const ZeMemoryApi resolved = [] {
     ZeMemoryApi api;
-#if defined(MOM_EMBEDDED_SYCL_JIT)
+#if defined(MOM_EMBEDDED_SYCL)
     api.alloc = zeMemAllocDevice;
     api.free = zeMemFree;
 #elif defined(_WIN32)

@@ -44,6 +44,7 @@ namespace mom_hoohash { void hoohash_cleanup_states() noexcept; }
 namespace mom_walahash { void walahash_cleanup_states() noexcept; }
 namespace mom_xelishashv3 { void xelishashv3_cleanup_states() noexcept; }
 namespace mom_nexapow { void nexapow_cleanup_states() noexcept; }
+namespace mom_qpow { void qpow_cleanup_states() noexcept; }
 namespace mom_octopus { void octopus_cleanup_states() noexcept; }
 namespace mom_verthash { void verthash_cleanup_states() noexcept; }
 namespace mom_zhash {
@@ -93,6 +94,7 @@ void sycl_cleanup() noexcept {
   mom_walahash::walahash_cleanup_states();
   mom_xelishashv3::xelishashv3_cleanup_states();
   mom_nexapow::nexapow_cleanup_states();
+  mom_qpow::qpow_cleanup_states();
   mom_octopus::octopus_cleanup_states();
   mom_verthash::verthash_cleanup_states();
   mom_zhash::zhash_cleanup_states();
@@ -110,15 +112,10 @@ static std::string gpu_identity_key(const sycl::device& device, const unsigned p
 // Parse positive gpuN names, rejecting suffixes and integer overflow.
 static unsigned gpu_number(const std::string& name) {
   if (!name.starts_with("gpu") || name.size() < 4) return 0;
-  size_t pos = 3;
   unsigned number = 0;
-  while (pos < name.size() && name[pos] >= '0' && name[pos] <= '9') {
-    const unsigned digit = static_cast<unsigned>(name[pos++] - '0');
-    if (number > (std::numeric_limits<unsigned>::max() - digit) / 10u) return 0;
-    number = number * 10u + digit;
-  }
-  if (number == 0 || pos != name.size()) return 0;
-  return number;
+  const char* const end = name.data() + name.size();
+  const auto parsed = std::from_chars(name.data() + 3, end, number);
+  return parsed.ec == std::errc{} && parsed.ptr == end ? number : 0;
 }
 
 // Normalize the launcher's ASCII backend selector without locale-dependent vendor matching.

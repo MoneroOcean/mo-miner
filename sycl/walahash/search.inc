@@ -26,14 +26,14 @@ constexpr unsigned WalaMmaRow = 20;
 // shared memory, and the DP4A product reads it there as 16-byte rows of four words.
 // Keccak folds theta into three-input XORs (sha3f, keccak_round) on the AdaptiveCpp CUDA worker's 64-bit Keccak
 // (WalaFoldTheta: 198 -> 186 instructions per round at SM 6.1, 7.0 and 7.5) and on the split Keccak beside the tensor
-// cores (Mma, SM 12.0 on Linux: 192 -> 183); ptxas does not fold it by itself. SharedMatrix and the SM 12.0 split route
+// cores (Mma, SM 12.0 on Linux: 192 -> 183); ptxas does not fold it by itself. SharedMatrix and both MMA paths
 // also build the vector from the hash words, and SharedMatrix keeps the mixed hash in registers (the DP4A product
 // below). Production A/B, rates to three digits above 1 GH/s: GTX 1080 Ti at its stock 250 W, both levers, 708.5 ->
 // 750.6 and 706.1 -> 751.3 MH/s (+5.9%, +6.4%; the fold alone +3.8% and +4.1%); Tesla V100 at its stock 300 W, both
 // levers, 1.0725 -> 1.170 and 1.070 -> 1.160 GH/s (+9.1%, +8.4%); RTX 2060 SUPER at its stock 175 W, the fold alone on
 // the global-matrix route, 558.1 -> 576.8 and 558.4 -> 576.6 MH/s (+3.3%, +3.3%); RTX 5060 Ti (Linux), fold and vector,
-// 1.03 -> 1.06 GH/s in all eight legs (+2.9%). The DPC++ 64-bit Keccak (SM 8.x, and SM 12.0 on Windows) and HIP's split
-// Keccak were not measured and keep the plain form.
+// 1.03 -> 1.06 GH/s in all eight legs (+2.9%). The 64-bit MMA path also folds theta and peels the first round.
+// Its SM 8.6/8.9 loop falls from 199 to 187 instructions and SM 12.0 from 224 to 217 (offline ptxas 12.9).
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 constexpr bool WalaFoldTheta = true;
 #else
@@ -92,7 +92,7 @@ static sycl::event search(State& s, uint64_t first, unsigned count, bool is_test
           // HIP: theta folded into v_xor3_b32 on the JIT targets that measured it (walahash_xor3, amd_fold).
           if (amd_fold) sha3_words<true>(pow_words);
           else sha3_words<Mma>(pow_words);
-        } else sha3_words64<WalaFoldTheta>(pow_words);
+        } else sha3_words64<WalaFoldTheta || Mma>(pow_words);
       } else
 #endif
       {
@@ -105,7 +105,7 @@ static sycl::event search(State& s, uint64_t first, unsigned count, bool is_test
       [[maybe_unused]] uint32_t vec[16];
       if constexpr (AmdPacked) {
         // The packed product reads the hash words themselves.
-      } else if constexpr (FixedHashes && (SharedMatrix || (SplitKeccak && Mma))) walahash_vector(pow_words, vec);
+      } else if constexpr (FixedHashes && (SharedMatrix || Mma)) walahash_vector(pow_words, vec);
       else
 #pragma unroll
       for (unsigned k = 0; k < 16; ++k) {

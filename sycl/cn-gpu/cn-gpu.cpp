@@ -3,15 +3,8 @@
 // SYCL cn/gpu implementation based on the public CryptoNight-GPU specification. OpenCL mining code by wolf9466,
 // fireice_uk and psychocrypt Windows HIP keeps input/output in device USM. Shared USM stalled before the first reported
 // rate on the RX 9060 XT; cold device-I/O runs need additional warm-up windows but then reach full speed.
-#include <sycl/sycl.hpp>
-#include <algorithm>
-#include <cstdio>
-#include <cstring>
-#include <memory>
-#include <mutex>
-#include <vector>
-
 #include "../lib-internal.h"
+
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
 #include "../hiprtc-api.h"
 #endif
@@ -211,13 +204,14 @@ void cn_gpu(const uint8_t* const inputs, const unsigned input_size, uint8_t* con
   const unsigned recurrence_workgroup = cn_gpu_recurrence_group_size(use_native_width8);
   const unsigned hashes_per_group = recurrence_workgroup / WORKGROUP_SIZE;
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
-  // gfx12 runs the same recurrence as a HIP kernel on the queue's in-order stream (hip-recurrence.inc).
+  // RDNA4 and the large-VGPR RDNA3 parts run the same recurrence as a HIP kernel on the queue's in-order stream
+  // (hip-recurrence.inc).
   if (state.hip_recurrence.ensure(q)) {
     uint32_t* const spads4 = reinterpret_cast<uint32_t*>(state.spads.get());
     int32_t* const lpads4 = reinterpret_cast<int32_t*>(state.lpads.get());
     q.AdaptiveCpp_enqueue_custom_operation([=, &state](sycl::interop_handle& handle) {
       if (!state.hip_recurrence.launch(spads4, lpads4, batch_eff, handle.get_native_queue<sycl::backend::hip>()))
-        throw std::string("cn/gpu gfx12 recurrence launch failed");
+        throw std::string("cn/gpu HIP recurrence launch failed");
     });
   } else
 #endif

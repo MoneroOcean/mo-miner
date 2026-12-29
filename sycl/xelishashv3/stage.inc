@@ -183,10 +183,11 @@ template <bool Native, bool Esimd> inline void walk_store(uint64_t* p, uint64_t 
 }
 
 // The next iteration's A-row word. AdaptiveCpp's generic IR leaves this load at the loop head, behind the use of t (SM
-// 7.0 SASS); on the merged walk's architectures a volatile load issues it here, beside t's load.
+// 7.0 and 7.5 SASS). Issue it beside t on both, independently of the arithmetic selection.
 template <bool Native, bool Esimd> inline uint64_t walk_load_next_a(const uint64_t* p) {
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  if (merged_walk_target()) return *static_cast<const volatile uint64_t*>(p);
+  const int sm = mom::nvidia::ptx_target_sm(60);
+  if (sm == 75 || mom::nvidia::xelishashv3_merged_walk(sm)) return *static_cast<const volatile uint64_t*>(p);
 #endif
   return walk_load<Native, Esimd>(p);
 }
@@ -229,6 +230,13 @@ inline void stage3(uint64_t* scratch, const double* lut) {
 #else
       constexpr bool runs = false;
 #endif
+      // DPC++ scalarizes the fixed-index window. AdaptiveCpp on SM 6.1 keeps it
+      // addressable even with unrolling, so retain the indexed buffer there.
+#if defined(__NVPTX__) && !defined(MOM_SYCL_ADAPTIVECPP)
+      constexpr bool shift_run = runs;
+#else
+      constexpr bool shift_run = false;
+#endif
       uint64_t run[16];
       uint32_t run_base = 0;
       for (uint32_t j = 0; j < HALF; ++j) {
@@ -239,7 +247,7 @@ inline void stage3(uint64_t* scratch, const double* lut) {
           for (unsigned q = 0; q < 16; q += 2) scratch_load2<Native>(scratch + r + q, run[q], run[q + 1]);
         }
         uint64_t b = walk_load<Native, Esimd>(b_mem + baddr), old_a = 0, old_b = 0, pending_b = 0,
-                 c = runs ? run[r & 15] : walk_load<Native, Esimd>(scratch + r);
+                 c = runs ? run[shift_run ? 0 : r & 15] : walk_load<Native, Esimd>(scratch + r);
         if (pending) {
           old_a = walk_load<Native, Esimd>(a_mem + write_a);
           old_b = walk_load<Native, Esimd>(b_mem + write_b);
@@ -254,8 +262,23 @@ inline void stage3(uint64_t* scratch, const double* lut) {
           walk_store<Native, Esimd>(b_mem + write_b, pending_b);
           walk_store<Native, Esimd>(a_mem + write_a, pending_t);
           stage3_order_writes<Esimd>();
-          if (runs && write_b + HALF - run_base < 16) run[write_b + HALF - run_base] = pending_b;
-          if (runs && write_a - run_base < 16) run[write_a - run_base] = pending_t;
+          if constexpr (runs && !shift_run) {
+            if (write_b + HALF - run_base < 16) run[write_b + HALF - run_base] = pending_b;
+            if (write_a - run_base < 16) run[write_a - run_base] = pending_t;
+          }
+        }
+        if constexpr (shift_run) {
+          // Each pass consumes one half in complete runs. Only its own pending write
+          // can affect a future word. The current word has already been forwarded.
+          static_assert(HALF % 16 == 0);
+          const uint64_t offset = (i ? write_b : write_a) - j;
+          if (pending && offset < 16) {
+#pragma unroll
+            for (unsigned q = 1; q < 16; ++q)
+              if (offset == q) run[q] = i ? pending_b : pending_t;
+          }
+#pragma unroll
+          for (unsigned q = 0; q < 15; ++q) run[q] = run[q + 1];
         }
         const uint64_t v = operation<Esimd, Fp64>(op, a, b, c, r, result, i, j, lut);
         const uint64_t seed = v ^ result;
@@ -263,9 +286,16 @@ inline void stage3(uint64_t* scratch, const double* lut) {
         const uint64_t idx = map_index<Esimd>(seed);
         read_a = map_index<Esimd>(result);
         next_a = walk_load_next_a<Native, Esimd>(a_mem + read_a);
+#if defined(__NVPTX__) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+        // Select the half before loading. Both halves fit in one 32-bit word index,
+        // and NVPTX can issue one warp load instead of two complementary predicates.
+        const uint32_t row = (murmur(v) >> 58) & 1;
+        pending_t = walk_load<Native, Esimd>(scratch + (row * uint32_t{HALF} + static_cast<uint32_t>(idx))) ^ result;
+#else
         pending_t =
             (murmur(v) & (1ULL << 58) ? walk_load<Native, Esimd>(b_mem + idx) : walk_load<Native, Esimd>(a_mem + idx)) ^
             result;
+#endif
         write_a = map_index<Esimd>(pending_t ^ result ^ 0x9e3779b97f4a7c15ULL);
         write_b = map_index<Esimd>(write_a ^ ~result ^ 0xd2b74407b1ce6e93ULL);
         pending_ij = i + j;

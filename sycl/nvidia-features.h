@@ -95,7 +95,7 @@ constexpr bool xelishashv3_merged_walk(const int sm) { return sm == 70; }
 // SUPER (SM 7.5, 175 W, small table) 44.40 -> 44.69 (+0.6%, +0.7%). Splitting the public-key kernel's additions as
 // well read below the nonce kernel alone on SM 7.5. The nonce kernel drops from 111 to 96 registers at SM 6.1, 7.0 and
 // 7.5 (ptxas, no spills). SM 7.0 was not measured; SM 8.0 and newer run the DPC++ worker.
-constexpr bool nexapow_split_nonce_addition(const int sm) { return sm == 61 || sm == 75; }
+constexpr bool nexapow_split_nonce_addition(const int sm) { return sm == 61 || sm == 70 || sm == 75; }
 
 // NexaPoW's public-key curve kernel in its deferred-y form (add_affine_deferred() in sycl/nexapow/sycl-pipeline.inc;
 // mom::amd::prefers_nexapow_deferred_y on HIP). Measured at stock power, ADDA then DAAD, MH/s: GTX 1080 Ti (SM 6.1,
@@ -105,19 +105,23 @@ constexpr bool nexapow_split_nonce_addition(const int sm) { return sm == 61 || s
 // (SM 8.9, DPC++, 160 W, 2^21 nonces) 71.17 -> 72.44 (+1.78%) and 71.06 -> 72.43 (+1.93%), control drift 0.27% and
 // 0.02%, both arms near 159 W. Below the 1% bar elsewhere: RTX 2060 SUPER (SM 7.5, 175 W) +0.9%/+0.9%; RTX 5060 Ti
 // (SM 12.0, DPC++) -0.5%/-0.7%. SM 7.0 was not measured.
-constexpr bool prefers_nexapow_deferred_y(const int sm) { return sm == 61 || sm == 86 || sm == 89; }
+constexpr bool prefers_nexapow_deferred_y(const int sm) { return sm == 61 || sm == 70 || sm == 86 || sm == 89; }
 
 // NexaPoW's signed-digit GLV table (kGlvTable in sycl/nexapow/sycl-pipeline.inc, 8.28 GiB: ten gathers and additions
 // per multiplication instead of the large table's eleven, on cards with at least 11 GiB of memory). Measured at 165 W
 // enforced (170 W default), ABBA then BAAB, MH/s: RTX 3060 12 GB (SM 8.6, DPC++) 49.46 -> 50.35 (+1.78%, drift
-// -0.72%) and 49.36 -> 50.37 (+2.05%, drift +0.13%).
-constexpr bool prefers_nexapow_glv(const int sm) { return sm == 86; }
+// -0.72%) and 49.36 -> 50.37 (+2.05%, drift +0.13%). Tesla V100-SXM2-16GB (SM 7.0, AdaptiveCpp): 88.46 -> 91.13
+// (+3.0%). GTX 1080 Ti 11 GB (SM 6.1, AdaptiveCpp): 15.88 -> 12.40 (-21.9%, excluded). RTX 5060 Ti 16 GB (SM 12.0,
+// DPC++, 150 W, against the large table, two ABCCBA sessions): 86.24 -> 85.07 (-1.36%) and 86.45 -> 85.04 (-1.62%);
+// with deferred y 82.84 (-4.17%).
+constexpr bool prefers_nexapow_glv(const int sm) { return sm == 70 || sm == 86; }
 
 // NexaPoW's deferred-y nonce curve kernel with a peeled last addition (add_affine_deferred_x() in
 // sycl/nexapow/sycl-pipeline.inc, DPC++ CUDA worker, non-GLV layouts): four multiplications and two squarings for the
 // x-only last row, leaving the loop body always computing y. Measured at the stock 160 W (64-65 C), ABBA then BAAB,
 // MH/s: RTX 4060 Ti 8 GB (SM 8.9, DPC++, mixed table) 72.43 -> 74.11 (+2.33%, drift -0.23%) and 72.38 -> 74.08
-// (+2.36%, drift +0.04%).
+// (+2.36%, drift +0.04%). RTX 5060 Ti 16 GB (SM 12.0, 150 W, large table, ABCCBA): 86.27 -> 85.89 (-0.44%), and with
+// the deferred-y public key 85.42 (-0.99%).
 constexpr bool prefers_nexapow_peeled_nonce(const int sm) { return sm == 89; }
 
 // WalaHash's DP4A product from a shared-memory copy of the 4 KiB job matrix, four words per warp-uniform load
@@ -130,14 +134,14 @@ constexpr bool prefers_nexapow_peeled_nonce(const int sm) { return sm == 89; }
 // about 10% (RTX 2060 SUPER, 558 -> 501 MH/s), so it stays a property of this route.
 constexpr bool walahash_shared_matrix(const int sm) { return sm == 61 || sm == 70; }
 
-// KawPoW's overlapped search (kawpow_overlap_search, AdaptiveCpp CUDA worker) loads each round's DAG entry evict-first
-// on SM 7.0. Tesla V100 at 300 W, both arms power-bound at about 297 W: KawPoW 45.32 -> 48.73 MH/s (+7.5%), FiroPoW
-// +10.2%, EvrProgPoW +10.2%; KawPoW +1.3% at a 150 W limit. On RTX 2060 SUPER (SM 7.5, 175 W) it gained only +0.53%
-// in the clean BAAB half (17.89 -> 17.99 MH/s, drift -0.31%) while raising power +11.8 W (135.2 -> 147.0 W, -7.5%
-// MH/s/W), so SM 7.5 keeps ordinary loads. SM 6.1 was not measured.
-constexpr bool kawpow_stream_dag(const int sm) { return sm == 70; }
+// KawPoW's overlapped search (state.inc kawpow_form, AdaptiveCpp CUDA worker) loads each round's DAG entry evict-first
+// on SM 7.0 and on SM 8.0 and newer. Tesla V100 at 300 W, both arms power-bound at about 297 W: KawPoW 45.32 -> 48.73
+// MH/s (+7.5%), FiroPoW +10.2%, EvrProgPoW +10.2%, KawPoW +1.3% at a 150 W limit. On RTX 2060 SUPER
+// (SM 7.5, 175 W) it gained only +0.53% in the clean BAAB half (17.89 -> 17.99 MH/s, drift -0.31%) while raising
+// power +11.8 W (135.2 -> 147.0 W, -7.5% MH/s/W), so SM 7.5 keeps ordinary loads. SM 6.1 was not measured.
+constexpr bool kawpow_stream_dag(const int sm) { return sm == 70 || sm >= 80; }
 
-// The architectures that take KawPoW's overlapped search (state.inc kawpow_overlap_search), and those of them that keep
+// The architectures that take KawPoW's overlapped search (state.inc kawpow_form), and those of them that keep
 // its seed and digest words cold in thread-local memory. On SM 7.x the cold words bring the unrolled form to 72
 // registers. On SM 6.1 that frame cost more than the residency it buys: GTX 1080 Ti at its stock 250 W, KawPoW
 // 21.67 -> 20.29 MH/s (-6.4%) with them; without them (94-95 registers, 20 warps/SM against the stock form's 16) it
@@ -146,11 +150,17 @@ constexpr bool kawpow_stream_dag(const int sm) { return sm == 70; }
 constexpr bool kawpow_overlap_form(const int sm) { return sm == 61 || sm >= 70; }
 constexpr bool kawpow_overlap_cold_words(const int sm) { return sm >= 70; }
 
-// MeowPoW's 16/6/9 program searches in 256-wide work-groups (AdaptiveCpp CUDA worker; other programs keep 128).
+// The overlapped search guards each round's DAG load ahead of its cache reads below SM 8.0, where too few warps are
+// resident to hide the load's latency. With streaming loads and 256-wide groups on RTX 5060 Ti, leaving placement
+// to ptxas improved KawPoW from 25.869 to 25.930 MH/s. Guards were neutral on RTX 3060 and RTX 4060 Ti.
+constexpr bool kawpow_guarded_dag(const int sm) { return sm < 80; }
+
+// MeowPoW's 16/6/9 program uses 256-wide work-groups even on GPUs that otherwise default to 128.
 // Tesla V100 at its stock 300 W, both arms at about 297 W, two halves of ABBA then BAAB: 52.22 -> 52.74 MH/s (+1.00%,
 // +1.01%, drift 0.01%). KawPoW at 256 on the same card and session: -0.08%. ProgPoW intensity is sized for 256 at every
 // work-group, so the batch and its stale work are unchanged. SM 6.1 and 7.5 were not measured.
-constexpr bool meowpow_workgroup_256(const int sm) { return sm == 70; }
+// Linux RTX 3060 (SM 8.6, 170 W) at 256 and the default batch ran 20.602 MH/s on stock and 19.797 on form 13.
+constexpr bool meowpow_workgroup_256(const int sm) { return sm == 70 || sm == 86; }
 
 // Etchash's team search (Linux AdaptiveCpp CUDA worker): lanes per team and hashes per walk, or {0, 0} for the stock
 // search. SM 6.1: eight lanes, two hashes, +22.6% (GTX 1080 Ti, 250 W), which then reads its DAG at the card's memory
@@ -176,6 +186,7 @@ constexpr bool pearlhash_shared_panels(const int sm) {
 
 struct HoohashTuning {
   unsigned runs;           // runs of sixteen linear steps per nonlinear evaluation
+  unsigned run_form;       // PhasedRunForm in sycl/hoohash/phased.inc
   const char* jit_options; // DPC++ program options for the search kernel, null for none
 };
 
@@ -186,12 +197,14 @@ struct HoohashTuning {
 // a build with other cold code.
 constexpr HoohashTuning hoohash_tuning(const int sm) {
   // RTX 5060 Ti: two runs +6.6% (four: -18%). 40 registers admit 12 groups, the SM's thread limit, and the loops still
-  // take no spill: 26.93 -> 28.26 MH/s (48: 27.76; 36: 27.46). A kernel that outgrows 40 falls to the rate of 48.
-  if (sm == 120) return {2, "--maxrregcount=40"};
+  // take no spill: 26.93 -> 28.26 MH/s (48: 27.76; 36: 27.46). A kernel that outgrows 40 falls to the rate of 48. With
+  // the Q22 sums two preloaded runs (form 2) beat two looped ones, 31.99 -> 35.51 MH/s (+11.0%; one 27.14, three
+  // 31.86).
+  if (sm == 120) return {2, 2, "--maxrregcount=40"};
   // One run is faster on the Tesla V100 (11%), the GTX 1080 Ti (6%), the RTX 4060 Ti (2-5%) and the RTX 3060 (2%), as
   // on the Arc B580 (5%). An option would not reach SM 8.x: such a card loads the kernel the build precompiled for
   // SM 8.0 (78 registers, 6 groups), which the driver's JIT never sees.
-  return {1, nullptr};
+  return {1, 0, nullptr};
 }
 
 // BeamHash III on older cards (beam_nvidia_shape, sycl/beamhash3/compact-solver.inc): the fine-bucket rounds, and on
@@ -247,7 +260,7 @@ constexpr bool cn_gpu_cached_aes_keys(const int sm) { return sm == 70 || sm == 7
 
 } // namespace mom::nvidia
 
-#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+#if (defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)) && !defined(MOM_TEST_NVIDIA_MATRIX_MOCK)
 #include <sycl/sycl.hpp>
 #if !defined(__SYCL_DEVICE_ONLY__) && (!defined(MOM_SYCL_ADAPTIVECPP) || defined(MOM_SYCL_ADAPTIVECPP_CUDA))
 #include "cuda-api.h"

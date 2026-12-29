@@ -1,5 +1,5 @@
 R"HIP(
-// cn/gpu recurrence for gfx12 as a runtime-compiled HIP kernel: the same lanes, local-memory layout, barriers and
+// cn/gpu recurrence as a runtime-compiled HIP kernel: the same lanes, local-memory layout, barriers and
 // operation order as the SYCL recurrence in cn-gpu.cpp (two 16-lane hashes per 32-lane workgroup). It exists so the
 // recurrence can be compiled without LLVM's post-RA scheduler, whose instruction order costs about 3 % of its cycles
 // on the RX 9060 XT; AdaptiveCpp's JIT takes no LLVM options. The host prepends CN_MEMORY4, CN_GPU_ITER, CN_GPU_MASK.

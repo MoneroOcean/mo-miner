@@ -37,17 +37,6 @@ constexpr int pearlhash_gfx11_prefetch(std::string_view architecture) {
   return architecture == "gfx1101" ? 3 : architecture == "gfx1100" ? 1 : 0;
 }
 
-// Autolykos2's fused search (index hash and row gather in one kernel) pays on RDNA3 and RDNA4, where the separate index
-// kernel left the table idle for 4 % (RX 9060 XT) and 8 % (RX 7900 XT) of the batch. RDNA2 and GCN are unmeasured and
-// keep the split search.
-constexpr bool prefers_autolykos2_fused_search(std::string_view architecture) {
-  architecture = base_architecture(architecture);
-  for (const std::string_view name : {"gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152",
-                                      "gfx1153", "gfx1200", "gfx1201"})
-    if (architecture == name) return true;
-  return false;
-}
-
 // RDNA3 and RDNA3.5 int8 WMMA (v_wmma_i32_16x16x16_iu8 with the gfx11 operand layout).
 constexpr bool has_gfx11_int8_wmma(std::string_view architecture) {
   architecture = base_architecture(architecture);
@@ -55,6 +44,13 @@ constexpr bool has_gfx11_int8_wmma(std::string_view architecture) {
        {"gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153"})
     if (architecture == name) return true;
   return false;
+}
+
+// Autolykos2's fused search (index hash and row gather in one kernel) pays on RDNA3 and RDNA4, where the separate index
+// kernel left the table idle for 4 % (RX 9060 XT) and 8 % (RX 7900 XT) of the batch. RDNA2 and GCN are unmeasured and
+// keep the split search.
+constexpr bool prefers_autolykos2_fused_search(std::string_view architecture) {
+  return has_gfx11_int8_wmma(architecture) || has_gfx12_int8_wmma(architecture);
 }
 
 // v_dot8_u32_u4, eight unsigned 4-bit products per instruction (LLVM's dot7-insts), for an architecture as
@@ -97,6 +93,16 @@ constexpr bool has_gfx11_large_vgpr_file(std::string_view architecture) {
   return architecture == "gfx1100" || architecture == "gfx1101" || architecture == "gfx1151";
 }
 
+// cn/gpu's HIP recurrence (sycl/cn-gpu/hip-recurrence.inc), compiled without LLVM's post-RA scheduler: RX 9060 XT 3.40
+// against 3.26 KH/s for the SYCL recurrence. Offline ISA of its round loop (ROCm 7.1.1, post-RA on -> off): on gfx12 and
+// the gfx11 parts with the large VGPR file the switch keeps the same 407 / 403 issued instructions and 221 VOPD pairs
+// and only trims the s_delay_alu stalls (66 -> 58, no VALU_DEP_1 left), so the 9060 XT's gain should carry over. The
+// other gfx11 targets trade 74 more VOPD pairs for 59 more stalls, and RDNA2 only reorders the same 621 instructions:
+// they keep SYCL until measured.
+constexpr bool prefers_cn_gpu_hip_recurrence(std::string_view architecture) {
+  return has_gfx12_int8_wmma(architecture) || has_gfx11_large_vgpr_file(architecture);
+}
+
 // Packed int8 dot products without matrix cores, per target as LLVM's AMDGPU feature tables define them: dot1-insts
 // v_dot4_i32_i8 on Vega 20, RDNA1 Navi 12/14 and RDNA2 (1), dot8-insts v_dot4_i32_iu8 on RDNA3 and RDNA4 (2), none on
 // earlier GCN and Navi 10 (0). Any other target is unlisted (-1): its callers probe by compiling. An entry naming a
@@ -106,9 +112,7 @@ constexpr int int8_dot4_kind(std::string_view architecture) {
   for (const std::string_view name :
        {"gfx906", "gfx1011", "gfx1012", "gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035", "gfx1036"})
     if (architecture == name) return 1;
-  for (const std::string_view name :
-       {"gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1200", "gfx1201"})
-    if (architecture == name) return 2;
+  if (has_gfx11_int8_wmma(architecture) || has_gfx12_int8_wmma(architecture)) return 2;
   for (const std::string_view name :
        {"gfx700", "gfx701", "gfx702", "gfx703", "gfx704", "gfx705", "gfx801", "gfx802", "gfx803", "gfx805", "gfx810",
         "gfx900", "gfx902", "gfx904", "gfx909", "gfx90c", "gfx1010"})
@@ -147,12 +151,20 @@ constexpr bool prefers_zhash_parent_bin_records(std::string_view architecture) {
                                       architecture.substr(0, 5) == "gfx12");
 }
 
-// HooHash's linear runs (PhasedRunForm in sycl/hoohash/phased.inc): Navi 21 loads a run's sixteen coefficients before
-// its first step instead of waiting out one load per step. W6800 release, ABBA then BAAB: 19.52 -> 21.90 MH/s
-// (+12.2 %, 62 -> 84 VGPRs, occupancy 16 -> 10); the unrolled run with its loads in the steps (form 1) 21.24 MH/s.
-// Other targets keep the loop.
-constexpr unsigned hoohash_run_form(std::string_view architecture) {
-  return base_architecture(architecture) == "gfx1030" ? 2u : 0u;
+// HooHash's phased filter (sycl/hoohash/phased.inc): runs of sixteen linear steps per nonlinear evaluation, and the run
+// form (PhasedRunForm; 2 loads a run's sixteen coefficients before its first step instead of waiting out one load per
+// step). Navi 21 with the Q54 sums, W6800 release, ABBA then BAAB: preloaded 19.52 -> 21.90 MH/s (+12.2 %, 62 -> 84
+// VGPRs, occupancy 16 -> 10); the unrolled run with its loads in the steps (form 1) 21.24 MH/s. RDNA4 with the Q22
+// sums, RX 9060 XT (145 W), ABBA: one looped run 13.60 MH/s; preloaded 15.43 at one run, 16.82 at two (+23.6 %),
+// 15.65 at three. Other targets keep one looped run.
+struct HoohashShape {
+  unsigned runs, form;
+};
+constexpr HoohashShape hoohash_shape(std::string_view architecture) {
+  architecture = base_architecture(architecture);
+  if (architecture == "gfx1030") return {1, 2};
+  if (architecture.size() == 7 && architecture.substr(0, 5) == "gfx12") return {2, 2};
+  return {1, 0};
 }
 
 // NexaPoW interleaves the next slice's hash work-groups with the curve work-groups of the current one, in eight

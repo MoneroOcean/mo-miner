@@ -22,19 +22,6 @@ static PowDeviceProfile pow_device_profile(const sycl::device& dev) {
           dev.get_info<sycl::info::device::global_mem_size>(), dev.get_info<sycl::info::device::max_mem_alloc_size>()};
 }
 
-// CUDA reports 7785.25 MiB on an 8 GB RTX 2060 SUPER and 7808.3 MiB on a 4060 Ti. Allow for the
-// driver reservation in nominal card classes. Dataset allocations must still fit with full runtime headroom.
-static constexpr uint64_t card_class_reserved = 448ULL * MiB;
-static bool pow_card_class_admits(const uint64_t global_mem, const uint64_t min_global_mem) {
-  return global_mem >= min_global_mem || min_global_mem - global_mem <= card_class_reserved;
-}
-static bool pow_memory_admits(const PowDeviceProfile& profile, const bool trust_physical, const uint64_t dataset_bytes,
-                              const uint64_t min_global_mem) {
-  const uint64_t reserve = 512ULL * MiB; // headroom for runtime/scratch allocations
-  return (trust_physical || profile.max_alloc >= dataset_bytes) && profile.global_mem >= dataset_bytes + reserve &&
-         pow_card_class_admits(profile.global_mem, min_global_mem);
-}
-
 // Admit dataset memory plus runtime headroom, accounting for backends with conservative max_alloc.
 static bool pow_has_dataset_memory(const sycl::device& dev, const uint64_t dataset_bytes,
                                    const uint64_t min_global_mem) {
@@ -48,19 +35,21 @@ static bool pow_has_dataset_memory(const sycl::device& dev, const uint64_t datas
 // Resolve launch size and explicit batch overrides before applying the shared capacity heuristic. `allowed` must be the
 // set the search kernel accepts for `workgroup_env`, or an override only one side admits would scale the batch by a
 // workgroup the kernel never launches. The kernels' extra local-memory budgets need not be repeated here: at the
-// largest override, 512, KawPow reserves 18,560 bytes and FishHash at most 6,144, both below the 32 KiB local_mem_size
+// largest override, 512, KawPow reserves 18,688 bytes and FishHash at most 6,144, both below the 32 KiB local_mem_size
 // SYCL 2020 guarantees for non-custom devices, so only the device work-group limits, which both sides check, can reject
-// a listed size. FishHash's scalar fallback has a fixed launch size, like Etchash.
+// a listed size. FishHash's scalar fallback has a fixed launch size, like Etchash. `limit` bounds only the heuristic
+// batch, never an accepted override, and must be a multiple of every allowed workgroup to keep the batch aligned.
 static unsigned pow_intensity(const sycl::device& dev, const char* const workgroup_env,
                               const std::initializer_list<unsigned> allowed, const char* const intensity_env,
-                              const PowIntensityHeuristic& heuristic, const unsigned max_work_items_per_gib = 0) {
+                              const PowIntensityHeuristic& heuristic, const unsigned max_work_items_per_gib = 0,
+                              const unsigned limit = std::numeric_limits<unsigned>::max()) {
   const PowDeviceProfile profile = pow_device_profile(dev);
   const PowIntensityScale scale = select_pow_intensity_scale(profile, heuristic);
   // The batch scales with this alignment unit, which need not be the search kernel's launch size.
   const unsigned local = sycl_env_workgroup(dev, workgroup_env, allowed, scale.fallback_workgroup);
   const unsigned override = parse_pow_intensity_override(local, intensity_env);
   if (override) return override;
-  return pow_intensity(profile, heuristic, local, max_work_items_per_gib);
+  return std::min(pow_intensity(profile, heuristic, local, max_work_items_per_gib), limit);
 }
 
 // Bound the shared ProgPoW path: KawPoW, FiroPoW, EvrProgPoW and MeowPoW all use this depth, scaled by `depth`.
@@ -69,7 +58,9 @@ static unsigned progpow_intensity(const sycl::device& dev, const unsigned depth)
   heuristic.compact.base_work_items *= depth;
   heuristic.balanced.base_work_items *= depth;
   heuristic.wide.base_work_items *= depth;
-  return pow_intensity(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512}, "MOM_KAWPOW_INTENSITY", heuristic);
+  const unsigned limit =
+      sycl_is_level_zero_gpu(dev) && !is_integrated_gpu(dev) ? (1u << 24) : std::numeric_limits<unsigned>::max();
+  return pow_intensity(dev, "MOM_KAWPOW_WORKGROUP", {64, 128, 256, 512}, "MOM_KAWPOW_INTENSITY", heuristic, 0, limit);
 }
 static unsigned kawpow_intensity(const sycl::device& dev) { return progpow_intensity(dev, 1); }
 
@@ -85,12 +76,12 @@ static unsigned firopow_intensity(const sycl::device& dev) {
 #endif
 }
 
-// Four Mi work-items/GiB places high-EU devices on the measured broad Etchash plateau; current Xe2, NVIDIA, and AMD
-// heuristics are already shallower and therefore remain unchanged. The Etchash and Octopus search kernels use fixed
-// launch sizes, so MOM_ETCHASH_WORKGROUP only changes this batch's alignment unit and scale.
+// The device heuristic (four Mi work-items/GiB at most) finds the bench plateau, and the live job rate then bounds it.
+// The Etchash and Octopus search kernels use fixed launch sizes, so MOM_ETCHASH_WORKGROUP only changes this batch's
+// alignment unit and scale.
 static unsigned etchash_intensity(const sycl::device& dev) {
   return pow_intensity(dev, "MOM_ETCHASH_WORKGROUP", {32, 64, 128, 256, 512}, "MOM_ETCHASH_INTENSITY",
-                       {{64, 32768, 36}, {64, 65536, 36}, {64, 131072, 40}}, 4);
+                       {{64, 32768, 36}, {64, 65536, 36}, {64, 131072, 40}}, 4, etchash_batch_limit);
 }
 
 // Octopus batch per reported compute unit on CUDA and HIP; RDNA reports a WGP (two CUs) as one. Windows adds a longer
@@ -117,8 +108,12 @@ static unsigned octopus_intensity(const sycl::device& dev) {
     const unsigned compute_units = std::clamp(dev.get_info<sycl::info::device::max_compute_units>(), 4u, 256u);
     return round_down_to_multiple(compute_units * octopus_batch_per_unit(mom_is_hip(dev)), local);
   }
-  // At 19.92 MH/s the A770 returns control after about 0.21 s for these 4 Mi nonces.
-  if (mom_is_linux_alchemist(dev)) return 4u * 1024 * 1024;
+  // Intel matrix engines: whole search passes, bounded in time like CUDA and HIP (pow-intensity.h); A770 0.21 s,
+  // B580 0.09 s.
+#if defined(OCTOPUS_ESIMD)
+  if (sycl_is_level_zero_gpu(dev) && dev.has(sycl::aspect::ext_intel_matrix))
+    return round_down_to_multiple(octopus_intel_walk_passes * octopus_intel_walk_pass, local);
+#endif
   return etchash_intensity(dev);
 }
 
@@ -257,6 +252,12 @@ static pearlhash_profile_t pearlhash_profile(const sycl::device& dev) {
       // The generic heuristic substitutes one CU for unknown reports; complete
       // SM-wave admission needs the actual nonzero count instead.
       capacity.compute_units = dev.get_info<sycl::info::device::max_compute_units>();
+#if defined(__linux__) && defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_ADAPTIVECPP)
+      if (mom_is_cuda(dev)) {
+        const auto pair = pearlhash_sycl_pair_profile(mom::nvidia::compute_capability(dev), capacity);
+        if (pair.m) return pair;
+      }
+#endif
       const auto candidate = pearlhash_nvidia_compact_profile_for(capacity, mom_pearlhash::compact_available(dev));
       if (candidate.m) return candidate;
     } catch (...) {
@@ -268,14 +269,15 @@ static pearlhash_profile_t pearlhash_profile(const sycl::device& dev) {
 }
 
 // FishHash: memory-gather over the 4.6 GiB DAG (bandwidth-bound like etchash). etchash-class intensities.
-template <bool FishHash> static unsigned fishhash_intensity(const sycl::device& dev) {
+// `limit` bounds the heuristic batch only (pow_intensity).
+template <bool FishHash> static unsigned fishhash_family_intensity(const sycl::device& dev, const unsigned limit) {
 #if defined(_WIN32)
   if (mom_is_hip(dev)) {
     // The Windows HIP cooperative path reaches its throughput knee at 7.46M (11.43/11.41 MH/s)
     // versus 10.71/10.67 at the old 1.86M default. 14.9M gains under 1%, so retain the lower-latency
     // 4x point. Local 128 matches the FishHash state's AMD workgroup and keeps all profile tiers.
     return pow_intensity(dev, "MOM_FISHHASH_WORKGROUP", {64, 128, 256, 512}, "MOM_FISHHASH_INTENSITY",
-                         {{128, 65536, 36}, {128, 131072, 36}, {128, 262144, 40}});
+                         {{128, 65536, 36}, {128, 131072, 36}, {128, 262144, 40}}, 0, limit);
   }
 #endif
   unsigned fallback_workgroup = 64;
@@ -289,23 +291,23 @@ template <bool FishHash> static unsigned fishhash_intensity(const sycl::device& 
 #endif
   return pow_intensity(
       dev, "MOM_FISHHASH_WORKGROUP", {64, 128, 256, 512}, "MOM_FISHHASH_INTENSITY",
-      {{fallback_workgroup, 32768, 36}, {fallback_workgroup, 65536, 36}, {fallback_workgroup, 131072, 40}});
+      {{fallback_workgroup, 32768, 36}, {fallback_workgroup, 65536, 36}, {fallback_workgroup, 131072, 40}}, 0, limit);
+}
+static unsigned fishhash_intensity(const sycl::device& dev) {
+  const unsigned limit =
+      sycl_is_level_zero_gpu(dev) && !is_integrated_gpu(dev) ? (1u << 23) : std::numeric_limits<unsigned>::max();
+  return fishhash_family_intensity<true>(dev, limit);
 }
 
-// KarlsenHashV2 shares FishHash's kernels but not its job rate: bound the batch time (pow-intensity.h). The limits are
-// multiples of every listed workgroup, so the bounded batch stays aligned; an explicit batch is kept as given.
+// KarlsenHashV2 takes FishHash's batch up to 2^22 items. Its pools send a template about once a second but keep a
+// connection's earlier templates, and pool.js submits a late hit of the last three, so a template change no longer
+// drops the batch in flight: RTX 5060 Ti Linux 2^19 -> 2^22 items, 34.45 -> 34.75 MH/s. The cap keeps a batch at
+// 0.1-0.3 s at 13-35 MH/s, well inside three templates even in a burst; the wide tier alone would give a B580 2^25
+// (about 1.9 s). The A770's queued cooperative kernel keeps half batches. 2^18 and 2^22 are multiples of every listed
+// workgroup, so the capped batch stays aligned; pow_intensity caps the heuristic batch only, so an accepted explicit
+// batch is kept as given and a rejected one still gets the cap.
 static unsigned karlsenhashv2_intensity(const sycl::device& dev) {
-  const unsigned batch = fishhash_intensity<false>(dev);
-  if (parse_pow_intensity_override(1, "MOM_FISHHASH_INTENSITY")) return batch;
-  if (mom_karlsen_queue_halves(dev)) return std::min(batch, 1u << 18);
-#if defined(_WIN32)
-  const auto host = mom_is_hip(dev)    ? KarlsenHashV2Host::windows_hip
-                    : mom_is_cuda(dev) ? KarlsenHashV2Host::windows_cuda
-                                       : KarlsenHashV2Host::other;
-#else
-  const auto host = KarlsenHashV2Host::other;
-#endif
-  return std::min(batch, karlsenhashv2_batch_limit(host));
+  return fishhash_family_intensity<false>(dev, mom_karlsen_queue_halves(dev) ? 1u << 18 : 1u << 22);
 }
 
 // Bound HooHash dispatch latency while amortizing Windows submission overhead. Linux Alchemist lacks FP64 here, in the
@@ -314,9 +316,10 @@ static unsigned hoohash_intensity(const sycl::device& dev) {
   if (!(dev.has(sycl::aspect::fp64) || mom_is_linux_alchemist(dev)) || !mom_has_usm_device(dev)) return 0;
   const unsigned override = parse_pow_intensity_override(1, "MOM_HOOHASH_INTENSITY");
   if (override) return override;
-  // A job change loses the batch in flight. A launch's fixed cost measured below 1 ms on Linux, so two and four times
-  // the batch gain 2-3% on the bench and lose it to stale work unless jobs are more than about 1 s apart.
-  return 262144;
+  // Hoosat pools send about five templates a second but keep earlier ones, and pool.js submits their hits, so the batch
+  // only amortizes the launch's fixed cost: 2^20 -> 2^22 lifts 5060 Ti (+0.69%), 9060 XT (+0.84%), and B580 (+0.67%);
+  // Alchemist keeps 2^21 (~280 ms) to stay well inside the retained template window.
+  return mom_is_linux_alchemist(dev) ? (1u << 21) : (1u << 22);
 }
 
 // Fit independent 531-KiB scratchpads within max_alloc and at most forty percent of device memory.
@@ -366,9 +369,22 @@ static unsigned xelishashv3_intensity(const sycl::device& dev) {
   return static_cast<unsigned>(automatic_limit & ~255ULL);
 }
 
+// QPoW is pure integer work with a few hundred bytes of state, so only launch time matters: Intel counts Xe cores at
+// 2^18 (B580 slows down past 5.24M), CUDA uses 2^19 (+0.46% on 5060 Ti at ~50 ms), and HIP uses 2^20 (+3.04% on
+// 9060 XT at ~108 ms), both capped at 2^25 (~100-150 ms on wide cards) to keep stale work well under 1% on 12s blocks.
+static unsigned qpow_intensity(const sycl::device& dev) {
+  if (!mom_has_usm_device(dev)) return 0;
+  if (const unsigned override = parse_pow_intensity_override(64, "MOM_QPOW_INTENSITY")) return override;
+  const unsigned eus_per_core = mom_intel_eus_per_core(dev);
+  const uint64_t units = std::max(1u, dev.get_info<sycl::info::device::max_compute_units>() / eus_per_core);
+  const unsigned shift = mom_is_hip(dev) ? 20u : (mom_is_cuda(dev) ? 19u : 18u);
+  const uint64_t limit = shift > 18u ? (1u << 25) : (1u << 30);
+  return static_cast<unsigned>(std::min<uint64_t>(units << shift, limit));
+}
+
 // Keep the measured Level Zero occupancy knee; size other defaults by available device memory.
 static unsigned nexapow_intensity(const sycl::device& dev) {
-  const uint64_t memory = dev.get_info<sycl::info::device::global_mem_size>();
+  const uint64_t memory = mom_planned_memory(dev, "MOM_NEXAPOW_MEMORY_MIB");
   // Below the 5-GiB class the staged route's gate (sycl/nexapow/sycl-pipeline.inc) leaves only the monolithic
   // fallback, about 200 KH/s on an RTX 3050 Ti Laptop 4 GB: not offered automatically; an explicit device runs it.
   if (!mom_has_usm_device(dev) || !pow_card_class_admits(memory, 5 * GiB)) return 0;
@@ -382,26 +398,28 @@ static unsigned nexapow_intensity(const sycl::device& dev) {
   if (sycl_is_level_zero_gpu(dev) && memory >= 10 * GiB) return 1u << 21;
   // A batch in flight is not cut short by a new job, so a deeper batch pays only where its gain exceeds the extra stale
   // work, (new - old batch time) / 2 / block time. Windows CUDA, RTX 5060 Ti 16 GB at 150 W: 8,388,608 -> 16,777,216
-  // items (98 -> 196 ms) read 85.37 -> 85.68 MH/s warm (+0.37 %) against 0.04 % at NEXA's 120-s blocks.
+  // items (98 -> 196 ms) read 85.37 -> 85.68 MH/s warm (+0.37 %) against 0.04 % at NEXA's 120-s blocks. On Linux the
+  // same card reads 86.27 MH/s at 2^23, 86.32 at 2^24 (+0.06 %, about the stale-work cost) and 85.95 at 2^22.
 #if defined(_WIN32)
   if (memory >= 15 * GiB) return mom_is_cuda(dev) ? 1u << 24 : 1u << 23;
 #else
   if (memory >= 15 * GiB) return 1u << 23;
 #endif
   if (memory >= 10 * GiB) return 1u << 22;
-  // Any CUDA worker, so a DPC++ worker's 8 GiB card does not fall to 64 nonces per SM, a few thousand per batch
-  // (GTX 1060 6 GiB: 0.277 MH/s at 640, 3.45 at 2^18). 2^20 over 2^18: GTX 1060 3.51 vs 3.45 MH/s,
-  // RTX 2060 SUPER +2.2-2.3% twice, RTX 4060 Ti 8 GB 43.08 -> 44.66 MH/s (+3.7%). At 45 MH/s that is 23 ms instead of
-  // 6 ms per batch, about 0.007% more stale work at NEXA's 120-s blocks. The small table plus 2^20 nonces of staging
-  // (about 0.3 GiB) fit the 5-GiB class.
+  // Every GPU on the staged route (sycl/nexapow/sycl-pipeline.inc admits the same 5-GiB class), so an 8 GiB
+  // card of any backend does not fall to 64 nonces per compute unit, a few thousand per batch and less than one
+  // 16,384-nonce inversion block (GTX 1060 6 GiB: 0.277 MH/s at 640, 3.45 at 2^18). 2^20 over 2^18: GTX 1060 3.51 vs
+  // 3.45 MH/s, RTX 2060 SUPER +2.2-2.3% twice, RTX 4060 Ti 8 GB 43.08 -> 44.66 MH/s (+3.7%). At 45 MH/s that is 23 ms
+  // instead of 6 ms per batch, about 0.007% more stale work at NEXA's 120-s blocks. The small table plus 2^20 nonces of
+  // staging (about 0.3 GiB) fit the 5-GiB class.
   // Ada (SM 8.9) 8 GB, mixed table: 2^21 over 2^20 on two Linux RTX 4060 Ti 8 GB, 69.88 -> 70.50 MH/s at 160 W (+0.89%)
   // and 58.64 -> 59.35 clock-locked at 2205 MHz (+1.21%), against about 0.006% more stale work (30 instead of 15 ms per
   // batch at NEXA's 120-s blocks).
 #if defined(MOM_SYCL_ADAPTIVECPP_CUDA) || defined(MOM_SYCL_HAS_CUDA)
   if (mom_is_cuda(dev) && memory >= 5 * GiB && mom::nvidia::compute_capability(dev) == 89) return 1u << 21;
 #endif
-  if (mom_is_cuda(dev) && memory >= 5 * GiB) return 1u << 20;
-  return std::max(256u, dev.get_info<sycl::info::device::max_compute_units>() * 64u);
+  // The admission check above is the staged route's own gate, so every card offered here takes that route.
+  return 1u << 20;
 }
 
 // Choose backend matrix-batch plateaus, guarding larger HIP/Level Zero defaults by memory.
@@ -430,11 +448,7 @@ static unsigned verthash_intensity(const sycl::device& dev) {
   const unsigned override = parse_pow_intensity_override(16, "MOM_VERTHASH_INTENSITY");
   if (override) return override;
   if (sycl_is_level_zero_gpu(dev) && !is_integrated_gpu(dev)) {
-#ifdef _WIN32
-    return 1u << 18; // 0.8% below the 524K peak with about twice the WDDM dispatch headroom.
-#else
-    return 1u << 19; // Measured B580 throughput knee.
-#endif
+    return 1u << 18; // 0.07% below 524K on Linux B580 while halving 150s-block stale work and WDDM dispatch depth.
   }
   return 1u << 16;
 }

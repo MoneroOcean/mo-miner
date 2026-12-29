@@ -2,10 +2,15 @@
 
 #pragma once
 
+// Common implementation header for the workers and their .inc files. Keep the
+// standard dependencies shared by those fragments here. Include backend SDKs,
+// algorithm-specific dependencies and test-only headers at their use sites.
 #include <sycl/sycl.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -14,13 +19,20 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 #if defined(_MSC_VER)
 #include <intrin.h>
+#endif
+#if defined(__linux__)
+#include <sys/prctl.h>
 #endif
 
 #include "device-state.h"
@@ -132,9 +144,7 @@ public:
 #endif
 #define MOM_REQD_SG_16 MOM_REQD_SG(16)
 
-#if defined(MOM_SYCL_ADAPTIVECPP) || defined(MOM_SYCL_PORTABLE_OPENCL)
-struct MomExecutableKernelBundle {};
-#else
+#if !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL)
 using MomExecutableKernelBundle = sycl::kernel_bundle<sycl::bundle_state::executable>;
 #endif
 
@@ -212,6 +222,14 @@ inline bool mom_parse_env_u32(const char* name, uint32_t& out) {
   return true;
 }
 
+// The device memory an algorithm plans its tables and batches for: global_mem_size, or less when the diagnostic `env`
+// gives MiB, so that a large card takes a smaller card's choices.
+inline uint64_t mom_planned_memory(const sycl::device& dev, const char* const env) {
+  const uint64_t memory = dev.get_info<sycl::info::device::global_mem_size>();
+  uint32_t mib = 0;
+  return mom_parse_env_u32(env, mib) && mib ? std::min(memory, uint64_t{mib} << 20) : memory;
+}
+
 // The single parser for on/off MOM_* switches; the controller writes "1" or "0". Unset or empty yields nullopt so the
 // caller keeps its own default; "0", "false" and "off" turn the switch off and any other value turns it on.
 inline std::optional<bool> mom_env_flag(const char* const name) {
@@ -235,6 +253,24 @@ inline unsigned mom_intel_eu_simd_width(const sycl::device& device) {
   (void)device;
 #endif
   return 0;
+}
+
+// Intel GPUs count EUs as compute units, several to an Xe core (sub-slice); 1 when unknown or not Intel.
+// Unlike the SIMD width, Intel's OpenCL runtime answers this too (cl_intel_device_attribute_query), and the portable
+// worker is the only one integrated GPUs get.
+inline unsigned mom_intel_eus_per_core(const sycl::device& device) {
+#if !defined(MOM_SYCL_ADAPTIVECPP)
+  try {
+    if (device.is_gpu() && device.get_info<sycl::info::device::vendor>().find("Intel") != std::string::npos &&
+        device.has(sycl::aspect::ext_intel_gpu_eu_count_per_subslice))
+      return std::max(1u, device.get_info<sycl::ext::intel::info::device::gpu_eu_count_per_subslice>());
+  } catch (const sycl::exception&) {
+    // Optional performance information must not make an otherwise usable device fail.
+  }
+#else
+  (void)device;
+#endif
+  return 1;
 }
 
 inline bool sycl_is_level_zero_gpu(const sycl::device& device) {
@@ -279,13 +315,14 @@ inline bool mom_is_bmg([[maybe_unused]] const sycl::device& device) {
 }
 
 // Linux Alchemist uses SIMD8 EUs and lacks native FP64.
-inline bool mom_is_linux_alchemist(const sycl::device& device) {
+inline bool mom_is_linux_alchemist(const sycl::device& device, bool allow_emulated_fp64 = false) {
 #if defined(__linux__) && defined(PEARLHASH_ESIMD) && !defined(MOM_SYCL_ADAPTIVECPP)
   return sycl_is_level_zero_gpu(device) && device.has(sycl::aspect::ext_intel_matrix) &&
-         !device.has(sycl::aspect::fp64) && mom_intel_eu_simd_width(device) == 8 &&
+         (allow_emulated_fp64 || !device.has(sycl::aspect::fp64)) && mom_intel_eu_simd_width(device) == 8 &&
          sycl_supports_subgroup_size(device, 8);
 #else
   (void)device;
+  (void)allow_emulated_fp64;
   return false;
 #endif
 }
@@ -509,7 +546,7 @@ inline unsigned sycl_env_workgroup(const sycl::device& device, const char* const
 }
 
 // Branch-free modulo by a runtime divisor via multiply-shift (Granlund-Montgomery). Shared by the
-// kawpow/etchash/autolykos2 kernels. Layout must stay byte-compatible with the FastModData mirror in kawpow/jit.inc.
+// kawpow/etchash/autolykos2 kernels.
 struct FastModData {
   uint32_t reciprocal, increment, shift, divisor;
 };
@@ -570,6 +607,21 @@ inline uint32_t fast_mod_dev(const uint32_t a, const FastModData d) {
 void mom_sycl_poll_pause();
 #endif
 
+// Sleep briefly between native completion polls without busy-spinning a host core.
+inline void mom_poll_pause([[maybe_unused]] const unsigned linux_us = 100) {
+#if defined(_WIN32)
+  mom_sycl_poll_pause();
+#else
+#if defined(__linux__)
+  // Linux stretches each sleep by the thread's timer slack, 50 us by default: a 20-us poll would take 70. Set it to
+  // 1 us once per polling thread (only this thread's timers change).
+  static thread_local const bool slack_set = prctl(PR_SET_TIMERSLACK, 1000UL, 0UL, 0UL, 0UL) == 0;
+  (void)slack_set;
+#endif
+  std::this_thread::sleep_for(std::chrono::microseconds(linux_us));
+#endif
+}
+
 // Retire one event and propagate asynchronous faults, using low-CPU polling only where safe.
 inline void sycl_wait_and_throw(sycl::event event, const sycl::device& device) {
 #if defined(MOM_SYCL_ADAPTIVECPP)
@@ -594,22 +646,21 @@ inline void sycl_wait_and_throw(sycl::event event, const sycl::device& device) {
       const std::size_t errors_before = errors.num_errors();
       const auto stalled_after = std::chrono::steady_clock::now() + std::chrono::seconds(1);
 #endif
-      while (event.get_info<sycl::info::event::command_execution_status>() !=
-             sycl::info::event_command_status::complete) {
+      // A short command, such as the result copy behind a finished kernel, completes within tens of microseconds:
+      // poll every 20 us for the first 200 us, then every 100 us.
+      for (unsigned polls = 0; event.get_info<sycl::info::event::command_execution_status>() !=
+                               sycl::info::event_command_status::complete;
+           polls += polls < 10) {
 #if defined(MOM_SYCL_ADAPTIVECPP)
         if (std::chrono::steady_clock::now() >= stalled_after && errors.num_errors() > errors_before) {
           device_failed = true;
           break;
         }
 #endif
-#if defined(_WIN32)
-        // std::this_thread::sleep_for(100us) can round up to Windows' default 15.6-ms timer quantum. That fixed delay
-        // dominated short GPU dispatches even though the device event had completed. A high-resolution waitable timer
-        // retains the low-CPU polling design without a busy-spin or process-wide timeBeginPeriod() side effect.
-        mom_sycl_poll_pause();
-#else
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
-#endif
+        // Windows: std::this_thread::sleep_for(100us) can round up to the default 15.6-ms timer quantum, which
+        // dominated short GPU dispatches; mom_poll_pause waits on a high-resolution timer there instead, without a
+        // busy-spin or a process-wide timeBeginPeriod() side effect.
+        mom_poll_pause(polls < 10 ? 20 : 100);
       }
     }
   } catch (...) {
@@ -668,15 +719,15 @@ public:
 
 sycl::device get_dev(const std::string& dev_str);
 
-// Queue error handler for solvers that wait with wait_and_throw(): report each asynchronous SYCL
-// error with the algorithm's name and rethrow the first failure of any type to the waiting call.
-inline sycl::async_handler mom_sycl_async_rethrow(const char* const algorithm) {
+// Rethrow the first asynchronous failure of any type to the waiting call. Omit the algorithm
+// when the entrypoint already reports SYCL failures.
+inline sycl::async_handler mom_sycl_async_rethrow(const char* const algorithm = nullptr) {
   return [algorithm](sycl::exception_list errors) {
     for (const std::exception_ptr& error : errors) {
       try {
         std::rethrow_exception(error);
       } catch (const sycl::exception& exception) {
-        std::fprintf(stderr, "%s asynchronous SYCL error: %s\n", algorithm, exception.what());
+        if (algorithm) std::fprintf(stderr, "%s asynchronous SYCL error: %s\n", algorithm, exception.what());
         throw;
       }
     }
@@ -688,6 +739,26 @@ inline sycl::property_list mom_in_order_properties(const bool profile) {
   if (profile) return sycl::property_list{sycl::property::queue::in_order{}, sycl::property::queue::enable_profiling{}};
   return sycl::property_list{sycl::property::queue::in_order{}};
 }
+
+// Each persistent state serializes jobs on its own queue. The queue must outlive every derived USM owner.
+struct MomInOrderState {
+  sycl::device device;
+  sycl::queue queue;
+  std::mutex mutex;
+
+protected:
+  explicit MomInOrderState(const std::string& dev)
+      : device(get_dev(dev)), queue(device, mom_in_order_properties(false)) {}
+  template <typename Handler>
+  MomInOrderState(const std::string& dev, Handler&& handler)
+      : device(get_dev(dev)), queue(device, std::forward<Handler>(handler), mom_in_order_properties(false)) {}
+  ~MomInOrderState() = default;
+
+  // Call from the derived destructor. Waiting in the base destructor would be too late for member storage.
+  void drainForCleanup(const char* scope) noexcept {
+    sycl_cleanup_noexcept(scope, [&] { queue.wait_and_throw(); });
+  }
+};
 
 // Device execution time of a completed event on a profiling queue, in milliseconds.
 inline double mom_event_ms(const sycl::event& event) {
@@ -748,6 +819,12 @@ public:
   T* operator->() const noexcept { return pointer_; }
   operator T*() const noexcept { return pointer_; }
 };
+
+// Pinned staging may be optional. Preserve a null allocation for the caller's
+// fallback and always attach a successful one to the queue that allocated it.
+template <typename T> UsmPtr<T> mom_usm_host(sycl::queue& queue, const size_t count) {
+  return {sycl::malloc_host<T>(count, queue), queue};
+}
 
 // Allocate `count` elements of shared or device USM on `queue`; a null result throws `failure`.
 template <typename T>
@@ -872,15 +949,6 @@ template <typename T> UsmPtr<T> mom_usm_try_alloc(sycl::queue& queue, const size
   return {};
 }
 
-// Sleep briefly between native completion polls without busy-spinning a host core.
-inline void mom_poll_pause([[maybe_unused]] const unsigned linux_us = 100) {
-#if defined(_WIN32)
-  mom_sycl_poll_pause();
-#else
-  std::this_thread::sleep_for(std::chrono::microseconds(linux_us));
-#endif
-}
-
 // Grow a buffer when capacity shrinks below `requested`, draining queued consumers first.
 template <typename T>
 void mom_grow_usm(sycl::queue& queue, UsmPtr<T>& buffer, unsigned& capacity, const unsigned requested,
@@ -932,22 +1000,40 @@ template <typename Slot, size_t HeaderBytes> struct MomQueuedSlotPair {
   }
 };
 
+// Each speculative solve owns pinned staging until its final packet copy retires.
+// MomQueuedSlotPair rolls back both slots if either allocation fails.
+template <typename Packet, typename Input, size_t HeaderBytes> struct MomQueuedSolve {
+  UsmPtr<Packet> packet;
+  UsmPtr<Input> input;
+  uint8_t header[HeaderBytes]{};
+  sycl::event done;
+  bool busy = false;
+
+  bool ready() const noexcept { return static_cast<bool>(packet); }
+
+  bool allocate(sycl::queue& queue, const size_t count) {
+    packet = mom_usm_host<Packet>(queue, 1);
+    input = mom_usm_host<Input>(queue, count);
+    return packet && input;
+  }
+};
+
 // Grow per-batch input/target/result USM storage after draining queued consumers; failed growth
 // resets capacity to zero. Returns true when buffers were reallocated.
-template <typename ResultT>
-bool mom_ensure_pow_io(sycl::queue& queue, const bool shared_io, UsmPtr<uint8_t>& input, uint32_t& input_cap,
-                       const uint32_t requested_cap, UsmPtr<uint8_t>* const target, UsmPtr<ResultT>& result,
+template <typename State>
+bool mom_ensure_pow_io(State& state, const uint32_t requested_cap, UsmPtr<uint8_t>* const target,
                        const char* const failure) {
-  if (input && requested_cap <= input_cap && (!target || *target) && result) return false;
-  queue.wait_and_throw();
-  input.reset();
+  if (state.input && requested_cap <= state.input_cap && (!target || *target) && state.result) return false;
+  state.queue.wait_and_throw();
+  state.input.reset();
   if (target) target->reset();
-  result.reset();
-  input_cap = 0;
-  input = mom_usm_alloc<uint8_t>(queue, requested_cap, shared_io, failure);
-  if (target) *target = mom_usm_alloc<uint8_t>(queue, 32, shared_io, failure);
-  result = mom_usm_alloc<ResultT>(queue, 1, true, failure);
-  input_cap = requested_cap;
+  state.result.reset();
+  state.input_cap = 0;
+  using Result = std::remove_pointer_t<decltype(state.result.get())>;
+  state.input = mom_usm_alloc<uint8_t>(state.queue, requested_cap, state.shared_io, failure);
+  if (target) *target = mom_usm_alloc<uint8_t>(state.queue, 32, state.shared_io, failure);
+  state.result = mom_usm_alloc<Result>(state.queue, 1, true, failure);
+  state.input_cap = requested_cap;
   return true;
 }
 
@@ -976,46 +1062,4 @@ inline int mom_cuckaroo_edge_test(const std::string& dev_str, uint8_t* const out
 // Whether an epoch's DAG and light cache fit in `memory` bytes of device memory together.
 inline bool mom_ethash_epoch_fits(const uint64_t dag_bytes, const uint64_t cache_bytes, const uint64_t memory) {
   return dag_bytes <= memory && cache_bytes <= memory - dag_bytes;
-}
-
-// Rebuild light cache and DAG storage for one validated epoch/size change using the caller's
-// Ethash primitives, returning elapsed build time in milliseconds.
-template <typename ComputeCacheFn, typename UploadCacheFn, typename GenerateDagFn, typename OnDagAllocated>
-uint64_t mom_rebuild_ethash_epoch_dag(sycl::queue& queue, const sycl::device& device, UsmPtr<uint32_t>& light_cache,
-                                      uint64_t& light_cache_words, UsmPtr<uint32_t>& dag, uint64_t& dag_words,
-                                      const uint64_t new_cache_bytes, const uint64_t new_dag_bytes,
-                                      const uint32_t seed_epoch, const bool shared_dag, const unsigned dag_workgroup,
-                                      const uint32_t chunk_nodes, const char* const cache_failure,
-                                      const char* const dag_failure, const char* const upload_scope,
-                                      ComputeCacheFn&& compute_cache, UploadCacheFn&& upload_cache,
-                                      GenerateDagFn&& generate_dag, OnDagAllocated&& on_dag_allocated) {
-  constexpr uint32_t kEthashNodeWords = 16;
-  const uint64_t start_ms = mom_now_ms();
-  const uint64_t new_light_cache_words = new_cache_bytes / sizeof(uint32_t);
-  const uint64_t new_dag_words = new_dag_bytes / sizeof(uint32_t);
-  const uint64_t new_dag_nodes = new_dag_bytes / (kEthashNodeWords * sizeof(uint32_t));
-  // An epoch larger than the device's memory can never be allocated, and AdaptiveCpp aborts the worker on the failed
-  // allocation's recorded CUDA error; refuse it first with both sizes (MeowPow epoch 291: a 10.09 GiB DAG on 8 GB).
-  if (!shared_dag) {
-    const uint64_t memory = device.get_info<sycl::info::device::global_mem_size>();
-    if (!mom_ethash_epoch_fits(new_dag_bytes, new_cache_bytes, memory)) {
-      char text[192];
-      std::snprintf(text, sizeof(text), "%s: DAG %.2f GiB and light cache %.1f MiB exceed the device's %.2f GiB",
-                    dag_failure, static_cast<double>(new_dag_bytes) / GiB, static_cast<double>(new_cache_bytes) / MiB,
-                    static_cast<double>(memory) / GiB);
-      throw std::string(text);
-    }
-  }
-  std::vector<uint32_t> host_cache;
-  compute_cache(host_cache, new_cache_bytes, seed_epoch, cache_failure);
-  queue.wait_and_throw();
-  mom_resize_usm(queue, light_cache, light_cache_words, new_light_cache_words, shared_dag, dag_failure);
-  const bool fresh_dag = !dag || dag_words != new_dag_words;
-  mom_resize_usm(queue, dag, dag_words, new_dag_words, shared_dag, dag_failure);
-  on_dag_allocated(fresh_dag, new_dag_words);
-  upload_cache(queue, device, light_cache, host_cache, shared_dag, upload_scope);
-  const uint32_t light_nodes = static_cast<uint32_t>(new_light_cache_words / kEthashNodeWords);
-  generate_dag(queue, device, light_cache, light_nodes, dag, static_cast<uint32_t>(new_dag_nodes), dag_workgroup,
-               chunk_nodes);
-  return mom_now_ms() - start_ms;
 }

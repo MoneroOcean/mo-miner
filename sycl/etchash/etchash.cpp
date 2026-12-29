@@ -1,38 +1,21 @@
 // Copyright GNU GPLv3 (c) 2026 MoneroOcean <support@moneroocean.stream>
 
-#include <sycl/sycl.hpp>
-
-#include <algorithm>
-#include <chrono>
-#include <cstddef>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <exception>
-#include <limits>
-#include <memory>
-#include <mutex>
-#include <vector>
-
-#if defined(_MSC_VER)
-#include <intrin.h>
-#endif
-
 #include "../lib-internal.h"
+
 #if defined(__linux__) && defined(MOM_SYCL_ADAPTIVECPP_CUDA)
 #include "../nvidia-matrix.h"
 #endif
 #include "../pow-hits.h"
 #include "../pow-target.h"
-#include "../../native/consts.h"
-#include "../../xmrig/3rdparty/libethash/ethash.h"
-#include "../../xmrig/3rdparty/libethash/data_sizes.h"
+#include "ethash.h"
+#include "../../xmrig/base/crypto/sha3.h"
 
 namespace mom_etchash {
 
 #include "device.inc"
 
 #include "../ethash-dag.inc"
+#include "../ethash-epoch.inc"
 
 #include "search.inc"
 
@@ -111,12 +94,12 @@ int etchash(const unsigned, const uint32_t block_height, const uint8_t* const in
 
   State& state = persistentDeviceState<State>(dev_str);
   std::lock_guard<std::mutex> state_lock(state.mutex);
-  state.ensure_input(input_size);
+  mom_ensure_pow_io(state, input_size, &state.target, "Can't allocate etchash SYCL input buffers");
   uint32_t epoch = 0, seed_epoch = 0;
   state.resolve_epochs(block_height, seed_hash, epoch, seed_epoch);
   const bool compact_test = mom_compact_correctness_test(is_test, is_benchmark, state.device);
-  const uint64_t cache_bytes = compact_test ? ETCHASH_PORTABLE_TEST_CACHE_BYTES : cache_sizes[epoch];
-  const uint64_t dag_bytes = compact_test ? ETCHASH_PORTABLE_TEST_DAG_BYTES : dag_sizes[epoch];
+  const uint64_t cache_bytes = compact_test ? ETCHASH_PORTABLE_TEST_CACHE_BYTES : ethash_calculate_cachesize(epoch);
+  const uint64_t dag_bytes = compact_test ? ETCHASH_PORTABLE_TEST_DAG_BYTES : ethash_calculate_datasize(epoch);
   state.ensure_epoch(epoch, seed_epoch, cache_bytes, dag_bytes, !is_benchmark);
 
   uint64_t start_nonce = 0;

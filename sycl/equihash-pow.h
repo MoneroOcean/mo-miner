@@ -2,7 +2,7 @@
 
 #pragma once
 
-// Proof-level helpers shared by the Equihash-family adapters (ZHash, ZelHash, Equihash 192,7 and
+// Host and proof helpers shared by the Equihash-family adapters (ZHash, ZelHash, Equihash 192,7 and
 // BeamHash III): leaf canonicalisation and distinctness, the host SHA-256 used by share targets, and
 // the count-prefixed solution buffer handed to the native worker.
 
@@ -14,6 +14,7 @@
 #include <cstring>
 #include <iterator>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "../native/consts.h"
@@ -21,6 +22,35 @@
 #include "sha256.h"
 
 namespace mom_equihash::pow {
+
+// BeamHash3 and ZelHash publish their Wagner arenas only after the layout-specific
+// allocations and any first-touch checks succeed. Count arena bytes separately
+// from small recovery buffers, as in the per-solver diagnostics.
+template <typename State, typename Build, typename Report>
+void build_wagner_arenas(State& state, bool log, Build build, Report report) {
+  state.free_all_arenas();
+  try {
+    std::size_t bytes = 0;
+    build([&](auto& dst, std::size_t count, const char* failure) {
+      using T = std::remove_pointer_t<decltype(dst.get())>;
+      dst = state.template alloc<T>(count, failure);
+      bytes += count * sizeof(T);
+    });
+    state.arenas_built = true;
+    if (log) {
+      report(static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+      std::fflush(stderr);
+    }
+  } catch (...) {
+    state.free_all_arenas();
+    throw;
+  }
+}
+
+// Destroy the owners in the specified order, including on partial construction.
+template <typename... Owners> void reset_arenas(Owners&... owners) noexcept {
+  (owners.reset(), ...);
+}
 
 // The Equihash-family entry contract: one header of the solver's size per call (intensity 1), an
 // output buffer, and a share target whenever the call mines.
@@ -75,6 +105,15 @@ inline auto collect_proofs(const std::vector<Candidate>& candidates, Encode enco
   std::sort(proofs.begin(), proofs.end());
   proofs.erase(std::unique(proofs.begin(), proofs.end()), proofs.end());
   return proofs;
+}
+
+// Sort encoded solution records and drop duplicates in place.
+template <typename Solution> inline void deduplicate_solutions(std::vector<Solution>& solutions) {
+  std::sort(solutions.begin(), solutions.end(),
+            [](const Solution& left, const Solution& right) { return left.encoded < right.encoded; });
+  solutions.erase(std::unique(solutions.begin(), solutions.end(),
+                              [](const Solution& left, const Solution& right) { return left.encoded == right.encoded; }),
+                  solutions.end());
 }
 
 // Hash a bounded host proof preimage; this is target verification, not the Equihash device kernel.

@@ -40,7 +40,7 @@ inline uint64_t mom_rotate(uint64_t x, uint64_t n) {
   return (x << shift) | (x >> ((64 - shift) & 63));
 }
 #else
-#include <sycl/sycl.hpp>
+#include "../lib-internal.h"
 #if defined(PEARLHASH_ESIMD) && !defined(MOM_SYCL_ADAPTIVECPP)
 // The build sets PEARLHASH_ESIMD only for its spir64-only oneAPI worker. Reuse that compilation
 // capability marker here so combined spir64/NVPTX and portable OpenCL workers keep ordinary SYCL.
@@ -52,15 +52,6 @@ inline uint64_t mom_rotate(uint64_t x, uint64_t n) {
 #define MOM_XELISHASHV3_PARALLEL_SCRATCH
 #endif
 
-#include <algorithm>
-#include <chrono>
-#include <cstdio>
-#include <cstring>
-#include <exception>
-#include <memory>
-#include <mutex>
-
-#include "../lib-internal.h"
 #include "../nvidia-features.h"
 #include "../nvidia-matrix.h"
 #include "../pow-hits.h"

@@ -1,12 +1,8 @@
-class State {
-public:
-  sycl::device device;
-  sycl::queue queue;
-  bool shared_io;
-  UsmPtr<uint8_t> input;
-  UsmPtr<uint8_t> target;
-  UsmPtr<uint64_t> cache;
-  UsmPtr<uint64_t> dag;
+struct State : MomInOrderState {
+  const bool shared_io = mom_io_usm_shared(device);
+  UsmPtr<uint8_t> input, target;
+  // A non-null owner means the fixed buffer is complete. Keep partial builds local.
+  UsmPtr<uint64_t> cache, dag;
   UsmPtr<FishResult> result;
   uint8_t cached_target[HASH_LEN]{};
   bool target_valid = false;
@@ -24,14 +20,12 @@ public:
   const unsigned fish_team;
   const unsigned karlsen_workgroup;
   const unsigned fish_workgroup;
-  bool cache_built = false, dag_built = false;
   // A cached choice is unset (-1), scalar (0), or cooperative (1).
   int fishhashCooperative = -1, karlsenhashv2Cooperative = -1;
-  std::mutex mutex;
+
   // Bind the fixed dataset and job buffers to a device with required USM support.
   explicit State(const std::string& dev_str)
-      : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        shared_io(mom_io_usm_shared(device)), fish_team(mom_is_linux_alchemist(device) ? 8 : FISH_TEAM),
+      : MomInOrderState(dev_str), fish_team(mom_is_linux_alchemist(device) ? 8 : FISH_TEAM),
         karlsen_workgroup(cooperative_workgroup(device)),
         fish_workgroup(cooperative_workgroup(device, fish_team, true)) {
     mom_require_io_usm(device, "fishhash SYCL device does not support required allocations");
@@ -64,10 +58,7 @@ public:
                               team);
   }
 
-  // Drain kernels before releasing cache, DAG, and job buffers.
-  ~State() {
-    sycl_cleanup_noexcept("fishhash wait", [&] { queue.wait_and_throw(); });
-  }
+  ~State() { drainForCleanup("fishhash wait"); }
 
   // Only one prediction can survive a call. Its header includes the exact little-endian range start.
   int match_half(const uint8_t* input, unsigned generation, unsigned count, bool benchmark) const {
@@ -80,7 +71,7 @@ public:
   // Pinned, disjoint outputs let the host consume one result while the GPU writes the other.
   bool ensure_halves() {
     return halves.ensure([&](Slot& slot) {
-      slot.result = UsmPtr<FishResult>(sycl::malloc_host<FishResult>(1, queue), queue);
+      slot.result = mom_usm_host<FishResult>(queue, 1);
       return slot.ready();
     });
   }
@@ -98,72 +89,56 @@ public:
   void ensure_io(unsigned in_sz) {
     const unsigned requested_cap = in_sz < 180 ? 180 : in_sz;
     if (requested_cap > input_cap) target_valid = false;
-    if (mom_ensure_pow_io(queue, shared_io, input, input_cap, requested_cap, &target, result,
-                          "Can't allocate fishhash buffers"))
+    if (mom_ensure_pow_io(*this, requested_cap, &target, "Can't allocate fishhash buffers"))
       std::memset(result, 0, sizeof(FishResult));
   }
 
-  // Build/upload the cache once; failures never publish cache_built.
   void ensure_cache(bool log) {
-    if (cache_built) return;
+    if (cache) return;
     const uint64_t t0 = mom_now_ms();
-    cache_built = false;
-    try {
-      cache.reset();
-      std::vector<uint64_t> hcache;
-      build_light_cache_host(hcache);
-      cache = mom_usm_alloc<uint64_t>(queue, hcache.size(), shared_io, "Can't allocate fishhash light cache");
-      MomSyclHostTransferGuard host_cache_transfers(queue, "fishhash cache upload");
-      if (shared_io) std::memcpy(cache, hcache.data(), hcache.size() * sizeof(uint64_t));
-      else sycl_wait_and_throw(queue.memcpy(cache, hcache.data(), hcache.size() * sizeof(uint64_t)), device);
-      cache_built = true;
-      if (log)
-        std::fprintf(stderr, "FishHash light cache (72 MiB) built (%llu ms)\n",
-                     (unsigned long long)(mom_now_ms() - t0));
-    } catch (...) {
-      cache.reset();
-      cache_built = false;
-      throw;
-    }
+    // On upload failure, drain before releasing the host vector and then the USM buffer.
+    UsmPtr<uint64_t> new_cache;
+    std::vector<uint64_t> hcache;
+    build_light_cache_host(hcache);
+    new_cache = mom_usm_alloc<uint64_t>(queue, hcache.size(), shared_io, "Can't allocate fishhash light cache");
+    MomSyclHostTransferGuard host_cache_transfers(queue, "fishhash cache upload");
+    if (shared_io) std::memcpy(new_cache, hcache.data(), hcache.size() * sizeof(uint64_t));
+    else sycl_wait_and_throw(queue.memcpy(new_cache, hcache.data(), hcache.size() * sizeof(uint64_t)), device);
+    if (log)
+      std::fprintf(stderr, "FishHash light cache (72 MiB) built (%llu ms)\n",
+                   (unsigned long long)(mom_now_ms() - t0));
+    cache = std::move(new_cache);
   }
 
-  // Build watchdog-bounded chunks and publish dag_built only after every slice completes.
+  // Keep the completed cache if placement or a watchdog-bounded DAG chunk fails.
   void ensure_dag(bool log) {
-    if (dag_built) return;
+    if (dag) return;
     const uint64_t t0 = mom_now_ms();
-    dag_built = false;
-    try {
-      ensure_cache(log);
-      dag.reset(); // release a partial buffer from a previously-failed attempt before re-allocating
-      dag = mom_usm_alloc<uint64_t>(queue, (size_t)FULL_DATASET_NUM_ITEMS * 16, shared_io,
-                                    "Can't allocate fishhash DAG (4.6 GiB)");
+    ensure_cache(log);
+    auto new_dag = mom_usm_alloc<uint64_t>(queue, (size_t)FULL_DATASET_NUM_ITEMS * 16, shared_io,
+                                           "Can't allocate fishhash DAG (4.6 GiB)");
 #if defined(__linux__) && defined(PEARLHASH_ESIMD)
-      // Linux Alchemist: two allocations of one size read at different random rates, fixed for the allocation's
-      // lifetime, and the search follows its allocation. Hold the first DAG allocation, try two more while it is
-      // held, keep the fastest by a FishHash-shaped probe. Skipped when two DAGs and a 2 GiB margin do not fit.
-      // MOM_FISHHASH_PLACEMENT=0 keeps the first allocation.
-      constexpr uint64_t dag_bytes = uint64_t{FULL_DATASET_NUM_ITEMS} * 128;
-      mom_place_allocation(queue, dag, (size_t)FULL_DATASET_NUM_ITEMS * 16, shared_io,
-                           "Can't allocate fishhash DAG (4.6 GiB)",
-                           mom_is_linux_alchemist(device) && device.get_info<sycl::info::device::global_mem_size>() >=
-                                                                 2 * dag_bytes + (uint64_t{2} << 30),
-                           "MOM_FISHHASH_PLACEMENT", 2, [&](const uint64_t* candidate) {
-        return ::mom_fishhash_probe::fish_dag_round_rate(queue, candidate, FULL_DATASET_NUM_ITEMS);
-      }, log, "FishHash DAG placement", 4, "G rounds/s");
+    // Linux Alchemist: two allocations of one size read at different random rates, fixed for the allocation's
+    // lifetime, and the search follows its allocation. Hold the first DAG allocation, try two more while it is
+    // held, keep the fastest by a FishHash-shaped probe. Skipped when two DAGs and a 2 GiB margin do not fit.
+    // MOM_FISHHASH_PLACEMENT=0 keeps the first allocation.
+    constexpr uint64_t dag_bytes = uint64_t{FULL_DATASET_NUM_ITEMS} * 128;
+    mom_place_allocation(queue, new_dag, (size_t)FULL_DATASET_NUM_ITEMS * 16, shared_io,
+                         "Can't allocate fishhash DAG (4.6 GiB)",
+                         mom_is_linux_alchemist(device) && device.get_info<sycl::info::device::global_mem_size>() >=
+                                                               2 * dag_bytes + (uint64_t{2} << 30),
+                         "MOM_FISHHASH_PLACEMENT", 2, [&](const uint64_t* candidate) {
+      return ::mom_fishhash_probe::fish_dag_round_rate(queue, candidate, FULL_DATASET_NUM_ITEMS);
+    }, log, "FishHash DAG placement", 4, "G rounds/s");
 #endif
-      const uint32_t CHUNK = 1u << 21; // 2M items/launch to avoid the GPU watchdog
-      for (uint32_t s = 0; s < (uint32_t)FULL_DATASET_NUM_ITEMS; s += CHUNK) {
-        const uint32_t c = std::min(CHUNK, (uint32_t)FULL_DATASET_NUM_ITEMS - s);
-        sycl_wait_and_throw(submit_fishhash_dag_gen(queue, cache, dag, s, c), device);
-      }
-      dag_built = true;
-      if (log)
-        std::fprintf(stderr, "FishHash DAG (4.6 GiB) built (%llu ms)\n", (unsigned long long)(mom_now_ms() - t0));
-    } catch (...) {
-      dag.reset();
-      dag_built = false;
-      throw;
+    const uint32_t CHUNK = 1u << 21; // 2M items/launch to avoid the GPU watchdog
+    for (uint32_t s = 0; s < (uint32_t)FULL_DATASET_NUM_ITEMS; s += CHUNK) {
+      const uint32_t c = std::min(CHUNK, (uint32_t)FULL_DATASET_NUM_ITEMS - s);
+      sycl_wait_and_throw(submit_fishhash_dag_gen(queue, cache, new_dag, s, c), device);
     }
+    if (log)
+      std::fprintf(stderr, "FishHash DAG (4.6 GiB) built (%llu ms)\n", (unsigned long long)(mom_now_ms() - t0));
+    dag = std::move(new_dag);
   }
 };
 

@@ -12,24 +12,12 @@
 // 76-byte synthetic benchmark rates are not comparable;
 // the supported short offline vector is 40 bytes with a little-endian nonce at byte 32.
 
-#include <sycl/sycl.hpp>
-
-#include <algorithm>
-#include <chrono>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <memory>
-#include <mutex>
-#include <vector>
-
 #include "../lib-internal.h"
+
 #include "../nvidia-features.h"
 #include "../pow-hits.h"
 #include "../pow-target.h"
 #include "../../native/job-boundary.h"
-#include "../../native/consts.h"
 
 #if !defined(MOM_SYCL_HAS_CUDA) && !defined(MOM_SYCL_HAS_HIP) && !defined(__NVPTX__) && !defined(__AMDGCN__) && \
     !defined(MOM_SYCL_ADAPTIVECPP) && !defined(MOM_SYCL_PORTABLE_OPENCL) &&                                     \
