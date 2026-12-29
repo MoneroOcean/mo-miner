@@ -3,7 +3,7 @@
 # MoM
 
 MoM (command `mom`, repository `mo-miner`) is an open-source cryptocurrency miner for CPU and GPU
-algorithms. It supports pool algorithm switching through `mom.moneroocean.stream` and a simple
+algorithms. It supports pool algorithm switching through `gulf.moneroocean.stream` and a simple
 command-line configuration.
 
 <p>
@@ -34,21 +34,22 @@ requires a profile showing at least 90% of the estimate. Otherwise the label is 
 `pending` means no reference yet. Reasons such as `compiler bound` explain the remaining gap
 ([details](DEVELOPMENT.md#rows-left-below-the-reference)). A dash means unmeasured or unavailable.
 Two peer names separated by `/` are in Linux, Windows order. An OS suffix identifies a shared
-reference. The Windows RTX 5060 Ti and RX 9060 XT PearlHash V3 cells also use Linux peers.
+reference. An algorithm suffix names a reference measured on that algorithm's identical kernel.
+The Windows RTX 5060 Ti and RX 9060 XT PearlHash V3 cells also use Linux peers.
 The B580 ZHash percentages compare both rates with the earlier layout's memory model.
 
 | Algo / coin / pool      | GPU     | Linux               | Windows             | Reference / evidence           |
 | ----------------------- | ------- | ------------------- | ------------------- | ------------------------------ |
-| `c29` / TARI / MO       | B580    | 6.89 g/s (260%)     | 6.76 g/s (265%)     | BZMiner                        |
-|                         | A770    | 5.97 g/s (98%)      | -                   | memory limit                   |
-|                         | 5060 Ti | 9.15 g/s (119%)     | 9.07 g/s (146%)     | BZMiner                        |
-|                         | 9060 XT | 7.52 g/s (107%)     | 7.39 g/s (112%)     | BZMiner                        |
-| `c30` / CTXC            | B580    | 2.81 g/s (73%)      | 2.75 g/s (71%)      | memory bound (Linux)           |
-|                         | A770    | 2.47 g/s (76%)      | -                   | memory bound                   |
-|                         | 5060 Ti | 4.15 g/s (85%)      | 4.01 g/s (82%)      | memory bound (Linux)           |
-|                         | 9060 XT | 3.64 g/s (89%)      | 3.72 g/s (91%)      | memory bound (Linux)           |
+| `c29` / TARI / MO       | B580    | 6.92 g/s (261%)     | 6.76 g/s (265%)     | BZMiner                        |
+|                         | A770    | 6.05 g/s (100%)     | -                   | memory limit                   |
+|                         | 5060 Ti | 9.92 g/s (129%)     | 9.07 g/s (146%)     | BZMiner                        |
+|                         | 9060 XT | 7.89 g/s (112%)     | 7.39 g/s (112%)     | BZMiner                        |
+| `c30` / CTXC            | B580    | 3.27 g/s (85%)      | 2.75 g/s (71%)      | memory bound (Linux)           |
+|                         | A770    | 2.84 g/s (88%)      | -                   | memory bound                   |
+|                         | 5060 Ti | 4.56 g/s (189%)     | 4.01 g/s (166%)     | lolMiner (Linux)               |
+|                         | 9060 XT | 4.29 g/s            | 3.72 g/s            | pending                        |
 | `kawpow` / RVN / MO     | B580    | 27.21 MH/s (143%)   | 27.07 MH/s (142%)   | SRBMiner                       |
-|                         | A770    | 13.96 MH/s (148%)   | -                   | WildRig                        |
+|                         | A770    | 13.92 MH/s (101%)   | -                   | WildRig                        |
 |                         | 5060 Ti | 26.04 MH/s (100%)   | 26.00 MH/s (100%)   | Rigel                          |
 |                         | 9060 XT | 19.45 MH/s (99%)    | 19.37 MH/s (114%)   | SRBMiner                       |
 | `evrprogpow` / EVR      | B580    | 27.12 MH/s (142%)   | 27.00 MH/s (141%)   | SRBMiner                       |
@@ -56,22 +57,30 @@ The B580 ZHash percentages compare both rates with the earlier layout's memory m
 |                         | 5060 Ti | 26.08 MH/s (100%)   | 26.04 MH/s (100%)   | SRBMiner (Linux)               |
 |                         | 9060 XT | 19.49 MH/s (99%)    | 19.40 MH/s (110%)   | SRBMiner                       |
 | `firopow` / FIRO        | B580    | 27.06 MH/s (145%)   | 27.02 MH/s (144%)   | SRBMiner                       |
-|                         | A770    | 15.33 MH/s (165%)   | -                   | WildRig                        |
+|                         | A770    | 15.06 MH/s (103%)   | -                   | WildRig                        |
 |                         | 5060 Ti | 26.03 MH/s (100%)   | 26.04 MH/s (100%)   | SRBMiner (Linux)               |
 |                         | 9060 XT | 19.46 MH/s (99%)    | 19.32 MH/s (112%)   | SRBMiner                       |
 | `meowpow` / MEWC        | B580    | 27.45 MH/s (146%)   | 27.42 MH/s (146%)   | SRBMiner                       |
 |                         | A770    | 17.79 MH/s (99%)    | -                   | WildRig                        |
 |                         | 5060 Ti | 26.08 MH/s (100%)   | 26.04 MH/s (100%)   | SRBMiner (Linux)               |
 |                         | 9060 XT | 19.56 MH/s (100%)   | 19.48 MH/s (111%)   | SRBMiner                       |
+| `progpowz` / ZANO       | B580    | 26.94 MH/s (126%)   | -                   | SRBMiner                       |
+|                         | A770    | 25.35 MH/s (103%)   | -                   | WildRig                        |
+|                         | 5060 Ti | 26.27 MH/s (99%)    | -                   | SRBMiner                       |
+|                         | 9060 XT | 19.63 MH/s (99%)    | -                   | SRBMiner                       |
+| `progpow` / EPIC        | B580    | 26.54 MH/s (123%)   | -                   | SRBMiner                       |
+|                         | A770    | 25.31 MH/s (103%)   | -                   | WildRig (progpowz)             |
+|                         | 5060 Ti | 26.28 MH/s (99%)    | -                   | SRBMiner                       |
+|                         | 9060 XT | 19.64 MH/s (99%)    | -                   | SRBMiner                       |
 | `fishhash` / IRON       | B580    | 18.48 MH/s (143%)   | 18.48 MH/s (144%)   | SRBMiner                       |
 |                         | A770    | 15.90 MH/s (100%)   | -                   | SRBMiner                       |
 |                         | 5060 Ti | 34.73 MH/s (100%)   | 34.56 MH/s (100%)   | miniZ                          |
 |                         | 9060 XT | 13.07 MH/s (100%)   | 13.07 MH/s (113%)   | lolMiner                       |
-| `karlsenhashv2` / KLS   | B580    | 17.96 MH/s (143%)   | 17.62 MH/s (142%)   | SRBMiner                       |
-|                         | A770    | 15.59 MH/s (103%)   | -                   | SRBMiner                       |
-|                         | 5060 Ti | 34.11 MH/s (96%)    | 33.86 MH/s (98%)    | miniZ; live batch              |
-|                         | 9060 XT | 13.02 MH/s (99%)    | 12.99 MH/s (112%)   | SRBMiner                       |
-| `beamhash3` / BEAM      | B580    | 29.64 Sol/s (78%)   | 28.30 Sol/s (75%)   | memory bound (Linux)           |
+| `karlsenhashv2` / KLS   | B580    | 18.28 MH/s (146%)   | 17.62 MH/s (142%)   | SRBMiner                       |
+|                         | A770    | 15.71 MH/s (104%)   | -                   | SRBMiner                       |
+|                         | 5060 Ti | 34.76 MH/s (98%)    | 33.86 MH/s (98%)    | miniZ; live batch              |
+|                         | 9060 XT | 13.07 MH/s (99%)    | 12.99 MH/s (112%)   | SRBMiner                       |
+| `beamhash3` / BEAM      | B580    | 31.77 Sol/s (84%)   | 28.30 Sol/s (75%)   | memory bound (Linux)           |
 |                         | A770    | 31.61 Sol/s (137%)  | -                   | lolMiner                       |
 |                         | 5060 Ti | 39.15 Sol/s (94%)   | 38.32 Sol/s (92%)   | miniZ; cost over benefit       |
 |                         | 9060 XT | 23.31 Sol/s (119%)  | 23.17 Sol/s (117%)  | lolMiner                       |
@@ -79,13 +88,13 @@ The B580 ZHash percentages compare both rates with the earlier layout's memory m
 |                         | A770    | 44.40 Sol/s (118%)  | -                   | lolMiner                       |
 |                         | 5060 Ti | 80.58 Sol/s (104%)  | 78.65 Sol/s (104%)  | lolMiner                       |
 |                         | 9060 XT | 51.64 Sol/s (111%)  | 52.43 Sol/s (114%)  | lolMiner                       |
-| `equihash192_7` / ZCL   | B580    | 21.00 I/s (88%)     | 21.04 I/s (88%)     | memory bound (Linux)           |
-|                         | A770    | 19.51 I/s (93%)     | -                   | memory bound                   |
-|                         | 5060 Ti | 31.20 I/s (101%)    | 30.60 I/s (99%)     | miniZ                          |
+| `equihash192_7` / ZCL   | B580    | 23.32 I/s (98%)     | 21.04 I/s (88%)     | memory bound (Linux)           |
+|                         | A770    | 20.05 I/s (95%)     | -                   | memory bound                   |
+|                         | 5060 Ti | 31.60 I/s (102%)    | 30.60 I/s (99%)     | miniZ                          |
 |                         | 9060 XT | 23.39 I/s (116%)    | 23.34 I/s (117%)    | lolMiner                       |
 | `zhash` / BTG           | B580    | 88.14 Sol/s (108%)  | 86.94 Sol/s (107%)  | prior model (Linux)            |
 |                         | A770    | 71.84 Sol/s (108%)  | -                   | lolMiner                       |
-|                         | 5060 Ti | 108.67 Sol/s (101%) | 106.31 Sol/s (98%)  | miniZ                          |
+|                         | 5060 Ti | 112.57 Sol/s (105%) | 106.31 Sol/s (98%)  | miniZ                          |
 |                         | 9060 XT | 91.00 Sol/s (110%)  | 87.29 Sol/s (106%)  | lolMiner                       |
 | `autolykos2` / ERG / MO | B580    | 53.63 MH/s (132%)   | 53.51 MH/s (141%)   | BZMiner                        |
 |                         | A770    | 26.93 MH/s (99%)    | -                   | SRBMiner                       |
@@ -96,24 +105,24 @@ The B580 ZHash percentages compare both rates with the earlier layout's memory m
 |                         | 5060 Ti | 4.08 KH/s (107%)    | 4.06 KH/s (104%)    | XMR-Stak                       |
 |                         | 9060 XT | 3.40 KH/s (117%)    | 3.43 KH/s (116%)    | BZMiner                        |
 | `pearlhash` / PRL       | B580    | 92.49 TH/s (109%)   | 92.24 TH/s (108%)   | BZMiner                        |
-|                         | A770    | 95.80 TH/s (78%)    | 89.00 TH/s (72%)    | tensor bound (Linux)           |
+|                         | A770    | 96.80 TH/s (79%)    | 89.00 TH/s (72%)    | tensor bound (Linux)           |
 |                         | 5060 Ti | 94.93 TH/s (95%)    | 94.95 TH/s (95%)    | OneZeroMiner; compiler bound   |
-|                         | 9060 XT | 72.41 TH/s (99%)    | 72.45 TH/s (100%)   | SRBMiner                       |
+|                         | 9060 XT | 72.98 TH/s (98%)    | 72.45 TH/s (98%)    | SRBMiner                       |
 | `pearlhash` FP8 / PRL   | B580    | -                   | -                   | no bit-exact FP8 route         |
 |                         | A770    | -                   | -                   | no bit-exact FP8 route         |
 |                         | 5060 Ti | 90.85 TH/s (100%)   | 89.88 TH/s (99%)    | Cyberminer (Linux)             |
 |                         | 9060 XT | -                   | -                   | no bit-exact FP8 route         |
-| `hoohash` / HTN         | B580    | 11.13 MH/s (24%)    | 10.48 MH/s (23%)    | compute bound (Linux)          |
-|                         | A770    | 7.01 MH/s           | -                   | pending                        |
-|                         | 5060 Ti | 28.23 MH/s (1627%)  | 28.03 MH/s (1615%)  | hoo_gpu (Linux)                |
-|                         | 9060 XT | 13.09 MH/s (880%)   | 12.29 MH/s (826%)   | hoo_gpu_amd (Linux)            |
-| `octopus` / CFX         | B580    | 47.43 MH/s (86%)    | 44.62 MH/s (81%)    | memory bound (Linux)           |
-|                         | A770    | 20.35 MH/s (91%)    | -                   | memory bound                   |
-|                         | 5060 Ti | 50.27 MH/s (97%)    | 49.35 MH/s (96%)    | lolMiner; live batch           |
-|                         | 9060 XT | 35.52 MH/s (94%)    | 35.25 MH/s (109%)   | lolMiner; memory bound         |
-| `xelishashv3` / XEL     | B580    | 3.13 KH/s (60%)     | 3.00 KH/s (58%)     | memory bound (Linux)           |
+| `hoohash` / HTN         | B580    | 45.31 MH/s (99%)    | 10.48 MH/s (23%)    | compute bound (Linux)          |
+|                         | A770    | 23.39 MH/s          | -                   | pending                        |
+|                         | 5060 Ti | 43.22 MH/s (2491%)  | 28.03 MH/s (1615%)  | hoo_gpu (Linux)                |
+|                         | 9060 XT | 31.28 MH/s (2102%)  | 12.29 MH/s (826%)   | hoo_gpu_amd (Linux)            |
+| `octopus` / CFX         | B580    | 46.35 MH/s (936%)   | 44.62 MH/s (901%)   | BZMiner (Linux); live batch    |
+|                         | A770    | 20.89 MH/s (93%)    | -                   | memory bound                   |
+|                         | 5060 Ti | 50.87 MH/s (98%)    | 49.35 MH/s (96%)    | lolMiner; live batch           |
+|                         | 9060 XT | 35.96 MH/s (95%)    | 35.25 MH/s (109%)   | lolMiner; memory bound         |
+| `xelishashv3` / XEL     | B580    | 3.13 KH/s (146%)    | 3.00 KH/s (140%)    | SRBMiner (Linux)               |
 |                         | A770    | 5.31 KH/s (102%)    | -                   | SRBMiner                       |
-|                         | 5060 Ti | 6.69 KH/s (96%)     | 6.68 KH/s (96%)     | Rigel; memory bound            |
+|                         | 5060 Ti | 6.72 KH/s (96%)     | 6.68 KH/s (96%)     | Rigel; memory bound            |
 |                         | 9060 XT | 2.62 KH/s (99%)     | 2.61 KH/s (110%)    | SRBMiner / BZMiner             |
 | `verthash` / VTC        | B580    | 434.05 KH/s (138%)  | 409.92 KH/s (129%)  | SRBMiner                       |
 |                         | A770    | 1.07 MH/s (109%)    | -                   | SRBMiner                       |
@@ -123,34 +132,49 @@ The B580 ZHash percentages compare both rates with the earlier layout's memory m
 |                         | A770    | 760.49 MH/s (118%)  | -                   | SRBMiner                       |
 |                         | 5060 Ti | 1.07 GH/s (103%)    | 979.35 MH/s (96%)   | SRBMiner                       |
 |                         | 9060 XT | 769.41 MH/s (99%)   | 744.02 MH/s (95%)   | SRBMiner                       |
-| `etchash` / ETC / MO    | B580    | 27.56 MH/s (130%)   | 27.55 MH/s (130%)   | lolMiner                       |
+| `etchash` / ETC / MO    | B580    | 27.43 MH/s (129%)   | 27.55 MH/s (130%)   | lolMiner; live batch           |
 |                         | A770    | 29.67 MH/s (111%)   | -                   | Nanominer                      |
 |                         | 5060 Ti | 51.99 MH/s (100%)   | 51.73 MH/s (100%)   | Rigel                          |
 |                         | 9060 XT | 19.60 MH/s (100%)   | 19.46 MH/s (100%)   | SRBMiner                       |
 | `nexapow` / NEXA        | B580    | 32.11 MH/s (439%)   | 31.78 MH/s (341%)   | WildRig                        |
 |                         | A770    | 34.28 MH/s (118%)   | -                   | WildRig                        |
-|                         | 5060 Ti | 86.14 MH/s (98%)    | 85.68 MH/s (98%)    | lolMiner (Linux); IMAD bound   |
+|                         | 5060 Ti | 86.71 MH/s (99%)    | 85.68 MH/s (98%)    | lolMiner (Linux); IMAD bound   |
 |                         | 9060 XT | 39.42 MH/s (122%)   | 39.18 MH/s (125%)   | WildRig                        |
+| `qpow` / QTC            | B580    | 138.76 MH/s (124%)  | -                   | SRBMiner                       |
+|                         | A770    | 161.23 MH/s         | -                   | pending                        |
+|                         | 5060 Ti | 380.19 MH/s (86%)   | -                   | SRBMiner                       |
+|                         | 9060 XT | 167.90 MH/s (93%)   | -                   | SRBMiner                       |
 
 These measurements use one GPU at a time. Power limits were 150 W on the RTX 5060 Ti, 145 W on the
 RX 9060 XT and 190 W on both Arc cards. Rates vary with drivers, clocks, power limits and workload.
+The Arc B580 Windows HooHash result predates the Q22 filter.
 [DEVELOPMENT.md](DEVELOPMENT.md#performance-measurements) describes the runs.
 
 Live mining can fall short of these benchmark rates when a batch outlasts a job. Conflux, for example,
 moves to a new height about once a second and drops any share found for an earlier one. On NVIDIA and
 AMD, MoM therefore keeps each `octopus` batch to about 10-30 ms, at the long end on Windows, where each
-batch costs more. That costs up to 2.4% of the benchmark rate, and the rows above include it. On a
-recorded live job stream it raised the rate of valid shares from 29.8 to 34.0 MH/s on the RX 9060 XT,
-from 44.8 to 49.0 MH/s on the RTX 5060 Ti and from 27.6 to 47.2 MH/s on a Tesla V100. Saved configs keep
-the old Octopus batch: in config.json set `algo_params.octopus.dev` to the bare device list (for example
-`"gpu1"`), or delete the `octopus` entry, and restart.
+batch costs more, and on Intel Arc to 4,194,304 nonces (0.09 s on the B580, 0.2 s on the A770). On
+NVIDIA and AMD that costs up to 2.4% of the benchmark rate and on the B580 5.4%; the rows above include
+it, except the B580 Windows rate (44.62 MH/s), measured at the earlier batch. On a recorded live job stream it raised the rate of valid shares from 29.8 to 34.0 MH/s on the RX
+9060 XT, from 44.8 to 49.0 MH/s on the RTX 5060 Ti, from 27.6 to 47.2 MH/s on a Tesla V100 and from 16.0 to
+43.9 MH/s on the Arc B580. Saved configs keep the old Octopus batch: in config.json set `algo_params.octopus.dev` to the
+bare device list (for example `"gpu1"`), or delete the `octopus` entry, and restart.
 
-KarlsenHashV2 pools send a new block template about once a second, and a new template drops the hits of the
-batch in flight, so MoM keeps KarlsenHashV2 batches to 15-40 ms (about 30 ms with Windows CUDA, 0.2 s with
-Windows HIP). Configs saved before this change keep the old, longer batch: in config.json set
-`algo_params.karlsenhashv2.dev` to the bare device list (for example `"gpu1"`), or delete the `karlsenhashv2`
-entry, and restart. WalaHash pools do the same, so Intel Arc WalaHash batches are halved to about 25 ms; saved
-WalaHash configs migrate the same way through `algo_params.walahash.dev`.
+KarlsenHashV2, WalaHash and HooHash pools send a new block template about once a second or faster, and XELIS
+pools every few seconds. When earlier templates remain valid, MoM submits hits for up to three previous
+templates under their original job IDs. If the pool rejects one of these late shares, MoM stops submitting late
+shares on that connection.
+
+By default, KarlsenHashV2 GPU batches contain up to 4,194,304 items. HooHash defaults to 4,194,304 items per GPU batch,
+or 2,097,152 on Linux with Intel Arc A-series GPUs. Configs saved by v0.9.9 keep the shorter batches.
+To use the new defaults, set `algo_params.karlsenhashv2.dev` or `algo_params.hoohash.dev` in `config.json` to the
+bare device list (for example `"gpu1"`), or delete the corresponding entry, then restart. Intel Arc WalaHash
+batches stay halved to about 25 ms. Update saved WalaHash configs through `algo_params.walahash.dev`.
+
+Etchash jobs carry no height, so a new one drops the hits of the batch in flight too. MoM keeps Etchash batches
+to 4,194,304 nonces (0.15 s on the Arc B580, which used to run 1.2 s batches). On a recorded MoneroOcean job
+stream, a new job every 19.3 s, the B580 then keeps 27.06 instead of 26.41 MH/s of valid shares. Saved configs
+migrate through `algo_params.etchash.dev`.
 
 On Linux, the A770 cooperative 16-lane KarlsenHashV2 kernel uses 262,144-item batches when host
 USM is available. It queues the next batch while the current one runs.
@@ -161,28 +185,31 @@ RTX 2060 SUPER, RTX 3060 and RTX 4060 Ti, plus the RTX 2080 Ti for C30, MeowPoW 
 ## GPU memory requirements
 
 These are practical card-memory classes for the default settings. A card of the named size
-qualifies although its driver reports up to 256 MiB less. Leave some headroom for the OS and
+qualifies although its driver reports up to 448 MiB less. Leave some headroom for the OS and
 display; DAG- and table-based networks can grow over time.
 
-- **1 GiB minimum:** `hoohash`, `cn/gpu`, `xelishashv3`
+- **1 GiB minimum:** `hoohash`, `cn/gpu`, `xelishashv3`, `qpow`
 - **2 GiB minimum:** `verthash`
 - **2 GiB minimum; 8 GiB recommended:** `pearlhash` V3
 - **About 3.63 GiB in device buffers plus runtime overhead:** PearlHash V4 requires an FP8-enabled
   NVIDIA SM 12.0 worker.
 - **2 GiB minimum; 8 GiB recommended:** `walahash`
-- **3 GiB minimum; 8 GiB recommended:** `autolykos2`
+- **3 GiB minimum (a far slower fallback); 10 GiB or more for full speed:** `autolykos2` (its table is 7.47 GiB
+  from height 1,945,600 and grows 5 % every 51,200 blocks, about 72 days). A card that holds 85 % of the table or more
+  mines on the rows it holds and evaluates only the nonces whose 33 rows are among them. 98.5 % of the rows, what an
+  8 GiB card holds at height 1,945,600, gave 98 % of the full rate on an RX 9060 XT, an Arc B580 and an RTX 5060 Ti;
+  94 %, after the next 5 % step, gave 81 % to 82.5 %.
+- **3 GiB minimum (their DAGs are about 2 GiB and grow slowly):** `progpowz`, `progpow`
 - **4 GiB minimum:** `zhash`
 - **5 GiB minimum:** `etchash`
 - **5 GiB minimum (an explicit device from 1 GiB runs a far slower fallback):** `nexapow`
-- **6 GiB minimum:** `firopow`, `evrprogpow`, `fishhash`, `karlsenhashv2`
-- **6.25 GiB minimum (its DAG is 5.6 GiB and grows), so an 8 GB card:** `kawpow`
+- **6 GiB minimum:** `evrprogpow`, `fishhash`, `karlsenhashv2`
+- **6.25 GiB minimum (its DAG is 5.9 GiB and grows), so an 8 GB card:** `kawpow`
+- **7.1 GiB minimum (its DAG is fixed at 6.58 GiB since height 1,205,100), so an 8 GB card:** `firopow`
 - **8 GiB minimum:** `c29`, `zelhash`, `equihash192_7`, `beamhash3`
-- **9.25 GiB minimum (its DAG is 8.5 GiB and grows about 2 GiB a year), so a 10 GB card:** `octopus`
-- **12 GiB minimum (its DAG is 10.1 GiB and grows about 2.3 GiB a year):** `meowpow`
+- **9.25 GiB minimum (its DAG is 8.9 GiB and grows about 0.75 GiB a year), so a 10 GB card:** `octopus`
+- **10.7 GiB minimum (its DAG is 10.2 GiB and grows about 2 GiB a year):** `meowpow`
 - **11 GiB minimum, 16 GiB recommended:** `c30`
-
-Discovery uses a smaller dataset estimate for `meowpow`. Its benchmark DAG at height 825,000
-fits on some cards that cannot allocate the live DAG.
 
 `hoohash` needs double precision (FP64), which Intel Arc A770 and Intel UHD 750 lack. On Linux the
 A770 runs it through the Intel driver's FP64 emulation, which MoM turns on for `hoohash` alone.
@@ -248,14 +275,19 @@ and `MOM_GPU_INDEX`.
 
 # Mining
 
-This example mines on `gpu1` through MoneroOcean. It uses MoneroOcean's donation address: replace
-it with your own wallet address to receive payouts. On a system with GPUs from different vendors,
-also set `MOM_GPU_BACKEND` as shown in [GPU selection](#gpu-selection).
+To mine on MoneroOcean with `gpu1`, replace `YOUR_XMR_WALLET_ADDRESS` with your own Monero
+address. On a system with GPUs from different vendors, also set `MOM_GPU_BACKEND` as shown in
+[GPU selection](#gpu-selection).
+
+> **Already using a saved config?** Check the pool selected by `pool_ids.primary`. Set its
+> `url` to `gulf.moneroocean.stream` for personal mining and its `login` to your own XMR address.
+> `mom.moneroocean.stream` is the [donation proxy](#donation). It credits shares to the
+> donation wallet even if you supply your own address. Leave the donation entry unchanged.
 
 ```
 ./mom mine \
-  mom.moneroocean.stream:20001tls \
-  89TxfrUmqJJcb1V124WsUzA78Xa3UYHt7Bg8RGMhXVeZYPN8cE5CZEk58Y1m23ZMLHN7wYeJ9da5n5MXharEjrm41hSnWHL \
+  gulf.moneroocean.stream:20001tls \
+  YOUR_XMR_WALLET_ADDRESS \
   --job.dev gpu1 --save_config config.json
 ```
 
@@ -303,34 +335,40 @@ two positional arguments.
 ```
 
 `--job.algo` also accepts these aliases: `cuckaroo`, `cuckaroo29` and `c29xtm` for `c29`;
-`cuckaroo30` and `c30ctx` for `c30`; `kawpow1` and `kawpow4` for `kawpow`; `xel/2`, `xel/3` and
-`xel/v3` for `xelishashv3`. For Pearl pools using `mining.subscribe` that send final jackpot
-targets, set `pearlhash_target_format` to `"jackpot"` in the pool configuration (default `"base"`).
+`cuckaroo30` and `c30ctx` for `c30`; `kawpow1` and `kawpow4` for `kawpow`; `progpow_zano` for
+`progpowz`; `progpow_epic` for `progpow` (Epic Cash); `xel/2`, `xel/3` and `xel/v3` for
+`xelishashv3`. For Pearl pools using `mining.subscribe` that send final jackpot targets, set
+`pearlhash_target_format` to `"jackpot"` in the pool configuration (default `"base"`).
 
-| Coin | Algo          | Endpoint                            | Address                                                                  | Owner / purpose                                                |
-| ---- | ------------- | ----------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------- |
-| RVN  | kawpow        | stratum.ravenminer.com:13838tls     | `RSJZNSvzt3PJdGVKahSczRrhinc24KA6wU`                                     | hans-schmidt, Ravencoin/Evrmore maintainer                     |
-| FIRO | firopow       | firo.cedric-crispin.com:4064        | `a4vQ7zr5CEBDEdNQBFVvHcM1BRVYKEnuEv`                                     | Firo Core Team funding proposal                                |
-| EVR  | evrprogpow    | eu.evrpool.org:1111                 | `EaBGnWtDiAseYZiyvNT1u3WTjAeYtAR7MV`                                     | hans-schmidt, Evrmore maintainer                               |
-| MEWC | meowpow       | stratum-eu.rplant.xyz:17120tls      | `MPyNGZSSZ4rbjkVJRLn3v64pMcktpEYJnU`                                     | MeowCoin project donation                                      |
-| PRL  | pearlhash     | pearl.herominers.com:1200tls        | `prl1pfu7yr6u6mfkku3mh2deyuwegcnpaunjz4vlsvaj2shg2qjkaux2q76uyud`        | Pearl-Miner development (PrimeAI Foundation)                   |
-| IRON | fishhash      | de.ironfish.herominers.com:1145tls  | `0a88574634e8eba1bc90e6b4e6c381b65de2660d72e1dfe0c5ed6c2aba3826d6`       | Nanopool test address; fallback                                |
-| KLS  | karlsenhashv2 | pool.tr.woolypooly.com:3132         | `karlsen:qzrq7v5jhsc5znvtfdg6vxg7dz5x8dqe4wrh90jkdnwehp6vr8uj7csdss2l7`  | Karlsen Dev Fund                                               |
-| HTN  | hoohash       | zenithpool.net:42494                | `hoosat:qp4ad2eh72xc8dtjjyz4llxzq9utn6k26uyl644xxw70wskdfl85zsqj9k4vz`   | Hoosat development                                             |
-| CFX  | octopus       | cfx-eu.kryptex.network:7027         | `cfx:aatnhz2z908skxhxa0shn15tg64c2ejbeajs3s48dh`                         | Public test recipient; ownership unverified                    |
-| NEXA | nexapow       | nexa.kryptex.network:7026           | `nexa:nqtsq5g5utr3g40hpkul9gf07j707epzqaeana3tl3p68dmw`                  | Nexa community funding                                         |
-| CTXC | c30           | pool.tr.woolypooly.com:40000tls     | `0x90dd8bf208c9c29f8033935ee82742ad5424c679`                             | Cortex Labs/Foundation holdings                                |
-| ZCL  | equihash192_7 | equihash192.eu.mine.zpool.ca:2192   | `t1f1xRt73TWgVWJQEFAW6DLwKtwmQvFahrN`                                    | hellcatz, LuckPool development and maintenance                 |
-| WALA | walahash      | mine.xdag1usa.com:3094              | `waglayla:qqnz8s8xcrvjykdq326umlaz0xnp49wf3gxnun5rcp2xjzfux9p6sg2acf7jd` | WagLayla Dev/Ops Fund                                          |
-| XEL  | xelishashv3   | de.xelis.herominers.com:1225        | `xel:vs3mfyywt0fjys0rgslue7mm4wr23xdgejsjk0ld7f2kxng4d4nqqnkdufz`        | Xelis development (daemon developer fee)                       |
-| CS   | zelhash       | nl.rabbitminer.cc:1103              | `t1Lz6NHYByyDVWhRFn32hwd42nUtDdBpLc1`                                    | Cloud Service Dev Fund (source-defined; controller unverified) |
-| BTG  | zhash         | btg.2miners.com:14040tls            | `GQb77ZuMCyJGZFyxpzqNfm7GB1rQreP4n6`                                     | Miningcore development                                         |
-| BEAM | beamhash3     | beam.2miners.com:5252tls            | `e17cc06481d9ae88e1e0181efee407fa8c36a861b9df723845eddc8fb1ba552048`     | Beam Light Wallet development (@vsnation)                      |
-| VTC  | verthash      | vertcoin.cedric-crispin.com:3334    | `VertionJAZJ7ZMauEdXaagRb4XP7cw6FXV`                                     | Electrum-VTC development                                       |
+| Coin | Algo          | Endpoint                           | Address                                                                                               | Owner / purpose                                                |
+| ---- | ------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| RVN  | kawpow        | stratum.ravenminer.com:13838tls    | `RSJZNSvzt3PJdGVKahSczRrhinc24KA6wU`                                                                  | hans-schmidt, Ravencoin/Evrmore maintainer                     |
+| FIRO | firopow       | firo.cedric-crispin.com:4064       | `a4vQ7zr5CEBDEdNQBFVvHcM1BRVYKEnuEv`                                                                  | Firo Core Team funding proposal                                |
+| EVR  | evrprogpow    | eu.evrpool.org:1111                | `EaBGnWtDiAseYZiyvNT1u3WTjAeYtAR7MV`                                                                  | hans-schmidt, Evrmore maintainer                               |
+| MEWC | meowpow       | stratum-eu.rplant.xyz:17120tls     | `MPyNGZSSZ4rbjkVJRLn3v64pMcktpEYJnU`                                                                  | MeowCoin project donation                                      |
+| ZANO | progpowz      | eu.zano.k1pool.com:8866tls         | `aZxat4HAWriVQ3enkGcVsrZRdMseAJswG3CSEwTqZS246VsFQ53w26eZstYsu1jWE74Atz9ajLxFnBsVTafncWNH5SMv4zHFaTS` | Zano (`@dev`, https://docs.zano.org/docs/learn/emission)       |
+| EPIC | progpow       | eu.epic.iniaku.my.id:3334tls       | `esYd2vznULSZPn8yQG1SpViF1xEdSs4Fa4n91tkhdSxZCNVdkBt4@epicbox.epiccash.com`                           | Epic pool software development (donation)                      |
+| PRL  | pearlhash     | pearl.herominers.com:1200tls       | `prl1pfu7yr6u6mfkku3mh2deyuwegcnpaunjz4vlsvaj2shg2qjkaux2q76uyud`                                     | Pearl-Miner development (PrimeAI Foundation)                   |
+| IRON | fishhash      | de.ironfish.herominers.com:1145tls | `0a88574634e8eba1bc90e6b4e6c381b65de2660d72e1dfe0c5ed6c2aba3826d6`                                    | Nanopool test address; fallback                                |
+| KLS  | karlsenhashv2 | pool.tr.woolypooly.com:3132        | `karlsen:qzrq7v5jhsc5znvtfdg6vxg7dz5x8dqe4wrh90jkdnwehp6vr8uj7csdss2l7`                               | Karlsen Dev Fund                                               |
+| HTN  | hoohash       | zenithpool.net:42494               | `hoosat:qp4ad2eh72xc8dtjjyz4llxzq9utn6k26uyl644xxw70wskdfl85zsqj9k4vz`                                | Hoosat development                                             |
+| CFX  | octopus       | cfx-eu.kryptex.network:7027        | `cfx:aatnhz2z908skxhxa0shn15tg64c2ejbeajs3s48dh`                                                      | Public test recipient; ownership unverified                    |
+| NEXA | nexapow       | nexa.kryptex.network:7026          | `nexa:nqtsq5g5utr3g40hpkul9gf07j707epzqaeana3tl3p68dmw`                                               | Nexa community funding                                         |
+| QTC  | qpow          | de.quantus.herominers.com:1155tls  | `qzoqy3pcLsBcPpGFqj9BTv3UyvRB9o8ScnKqcQfSbQTR6odnu`                                                   | Quantus Android node development (donation)                    |
+| CTXC | c30           | pool.tr.woolypooly.com:40000tls    | `0x90dd8bf208c9c29f8033935ee82742ad5424c679`                                                          | Cortex Labs/Foundation holdings                                |
+| ZCL  | equihash192_7 | equihash192.eu.mine.zpool.ca:2192  | `t1f1xRt73TWgVWJQEFAW6DLwKtwmQvFahrN`                                                                 | hellcatz, LuckPool development and maintenance                 |
+| WALA | walahash      | mine.xdag1usa.com:3094             | `waglayla:qqnz8s8xcrvjykdq326umlaz0xnp49wf3gxnun5rcp2xjzfux9p6sg2acf7jd`                              | WagLayla Dev/Ops Fund                                          |
+| XEL  | xelishashv3   | de.xelis.herominers.com:1225       | `xel:vs3mfyywt0fjys0rgslue7mm4wr23xdgejsjk0ld7f2kxng4d4nqqnkdufz`                                     | Xelis development (daemon developer fee)                       |
+| CS   | zelhash       | nl.rabbitminer.cc:1103             | `t1Lz6NHYByyDVWhRFn32hwd42nUtDdBpLc1`                                                                 | Cloud Service Dev Fund (source-defined; controller unverified) |
+| BTG  | zhash         | btg.2miners.com:14040tls           | `GQb77ZuMCyJGZFyxpzqNfm7GB1rQreP4n6`                                                                  | Miningcore development                                         |
+| BEAM | beamhash3     | beam.2miners.com:5252tls           | `e17cc06481d9ae88e1e0181efee407fa8c36a861b9df723845eddc8fb1ba552048`                                  | Beam Light Wallet development (@vsnation)                      |
+| VTC  | verthash      | vertcoin.cedric-crispin.com:3334   | `VertionJAZJ7ZMauEdXaagRb4XP7cw6FXV`                                                                  | Electrum-VTC development                                       |
 
 These are public example recipients; verified ownership or purpose is shown where known. Use your
 own wallet address to receive payouts. Pool minimum payouts still apply.
 For CFX on Kryptex, append `.worker` to the address when passing it to `mom mine`.
+For EPIC, keep the `@` EpicBox domain before `.worker`: the pool cannot pay a bare `es...` key.
+For QTC on HeroMiners, `.worker=1000000000` fixes the share difficulty (the pool starts at 10 G).
 
 On first use, `verthash` creates and verifies the 1.20-GiB `verthash.dat` file in the current
 directory, which usually takes a few minutes. Run it from a trusted writable directory and keep the

@@ -43,8 +43,8 @@ Each `algo_params.<algo>.backend` value selects an implementation; `auto` uses t
 | `sycl-native` | Use the vendor-tuned GPU path.                                   |
 | `native`      | Use the vendor-native path when available; otherwise use `sycl`. |
 
-Status output shows the resolved backend, for example `auto[sycl-native]`; an explicit selection is
-printed directly.
+Status output shows the resolved backend, for example `auto[sycl-native]`. It shows `auto` when
+the worker makes the final choice and prints explicit selections directly.
 
 ## GPU tuning
 
@@ -60,9 +60,10 @@ starred `*[...]` form.
 | -------------------------------------------- | ---------------- | -------------------------------------------------------------- |
 | `cn/gpu`, `octopus`, `walahash`              | `intensity`      | —                                                              |
 | `c30`                                        | `intensity`      | fixed at `1`                                                   |
-| `xelishashv3`, `nexapow`, `verthash`         | `intensity`      | —                                                              |
+| `xelishashv3`, `nexapow`, `qpow`, `verthash` | `intensity`      | —                                                              |
 | `c29`                                        | `seed_workgroup` | `seed_blocks`                                                  |
 | `kawpow`, `firopow`, `evrprogpow`, `meowpow` | `intensity`      | `workgroup`, `dag_workgroup`, `dag_chunk`                      |
+| `progpowz`, `progpow`                        | `intensity`      | `workgroup`, `dag_workgroup`, `dag_chunk`                      |
 | `etchash`                                    | `intensity`      | `dag_workgroup`, `dag_chunk`                                   |
 | `autolykos2`                                 | `intensity`      | `workgroup`, `prehash_workgroup`, `table_chunk`, `search_mode` |
 | `fishhash`, `karlsenhashv2`                  | `intensity`      | `workgroup`, `search_mode`                                     |
@@ -116,7 +117,6 @@ User-settable variables read by the shipped miner:
 | `MOM_VERTHASH_DATA`          | Path of `verthash.dat` instead of the current directory.       |
 | `MOM_JIT_CACHE_DIR`          | Directory for the compiled GPU-kernel cache.                   |
 | `MOM_SKIP_MSR`               | `1` disables CPU MSR tuning (Linux).                           |
-| `MOM_USE_SUBPROCESS_WORKERS` | `1` selects child processes. Windows and AMD always use them.  |
 | `MOM_DEBUG_STARTUP`          | Any value prints worker startup trace lines to stderr.         |
 | `MOM_COMMAND`                | Command name shown in `--help` output.                         |
 | `MOM_PEARLHASH_LOGIN`        | Forces the pearlpool.cloud login dialect for CLI mining.       |
@@ -126,8 +126,17 @@ Other `MOM_*` variables are internal build, CI or test settings; do not set them
 The tables below supply defaults to `compiler-policy.js`. NVIDIA devices below SM 8.0 or with
 unknown capability use `acpp-cuda`. They use portable SYCL for `cn/gpu` and `nexapow`, for
 `walahash` and `pearlhash` below SM 6.1, and for `octopus` below SM 7.0 except SM 6.1.
-The remaining legacy PearlHash and Octopus routes use `sycl-native`. SM 8.6 also selects
-`acpp-cuda` for `equihash192_7`.
+The remaining legacy PearlHash and Octopus routes use `sycl-native`. On Linux, when all detected
+NVIDIA GPUs are SM 8.0 or newer and any is SM 8.6 or 8.9, each PearlHash worker resolves `auto`
+on its device. The measured 12 GB RTX 3060 and 8 GB RTX 4060 Ti V3 profiles use `sycl-native` at
+K=16384. The other profiles retain native selection and fallback. Changing the paired geometry
+can restore the default K=8192. An explicit K, including one saved in a device entry, takes
+precedence over discovery and remains subject to the normal shape limits.
+
+SM 8.6 also selects
+`acpp-cuda` for `equihash192_7` on both platforms. The entire ProgPoW family uses `acpp-cuda`
+on every NVIDIA GPU. AdaptiveCpp workers for these algorithms skip persistent cache writes by
+default because each period generates a different program.
 
 ## Compiler artifacts
 
@@ -163,6 +172,8 @@ The remaining legacy PearlHash and Octopus routes use `sycl-native`. SM 8.6 also
 | firopow       | Linux   | Intel  | —         | sycl-native |
 | evrprogpow    | Linux   | Intel  | —         | sycl-native |
 | meowpow       | Linux   | Intel  | —         | sycl-native |
+| progpowz      | Linux   | Intel  | —         | sycl-native |
+| progpow       | Linux   | Intel  | —         | sycl-native |
 | octopus       | Linux   | Intel  | —         | sycl-native |
 | walahash      | Linux   | Intel  | —         | sycl-native |
 | xelishashv3   | Linux   | Intel  | —         | sycl-native |
@@ -174,6 +185,8 @@ The remaining legacy PearlHash and Octopus routes use `sycl-native`. SM 8.6 also
 | firopow       | Windows | Intel  | —         | sycl-native |
 | evrprogpow    | Windows | Intel  | —         | sycl-native |
 | meowpow       | Windows | Intel  | —         | sycl-native |
+| progpowz      | Windows | Intel  | —         | sycl-native |
+| progpow       | Windows | Intel  | —         | sycl-native |
 | octopus       | Windows | Intel  | —         | sycl-native |
 | walahash      | Windows | Intel  | —         | sycl-native |
 | xelishashv3   | Windows | Intel  | —         | sycl-native |
@@ -181,10 +194,12 @@ The remaining legacy PearlHash and Octopus routes use `sycl-native`. SM 8.6 also
 | pearlhash     | Windows | Intel  | —         | sycl-native |
 | beamhash3     | Windows | Intel  | —         | sycl-native |
 | cn/gpu        | Linux   | NVIDIA | —         | sycl-native |
-| kawpow        | Linux   | NVIDIA | —         | sycl-native |
-| firopow       | Linux   | NVIDIA | —         | sycl-native |
-| evrprogpow    | Linux   | NVIDIA | —         | sycl-native |
-| meowpow       | Linux   | NVIDIA | —         | sycl-native |
+| kawpow        | Linux   | NVIDIA | acpp-cuda | sycl-native |
+| firopow       | Linux   | NVIDIA | acpp-cuda | sycl-native |
+| evrprogpow    | Linux   | NVIDIA | acpp-cuda | sycl-native |
+| meowpow       | Linux   | NVIDIA | acpp-cuda | sycl-native |
+| progpowz      | Linux   | NVIDIA | acpp-cuda | sycl-native |
+| progpow       | Linux   | NVIDIA | acpp-cuda | sycl-native |
 | nexapow       | Linux   | NVIDIA | —         | sycl-native |
 | c30           | Linux   | NVIDIA | acpp-cuda | —           |
 | etchash       | Linux   | NVIDIA | —         | sycl-native |
@@ -200,10 +215,12 @@ The remaining legacy PearlHash and Octopus routes use `sycl-native`. SM 8.6 also
 | beamhash3     | Linux   | NVIDIA | —         | sycl-native |
 | verthash      | Linux   | NVIDIA | —         | sycl-native |
 | cn/gpu        | Windows | NVIDIA | —         | sycl-native |
-| kawpow        | Windows | NVIDIA | —         | sycl-native |
-| firopow       | Windows | NVIDIA | —         | sycl-native |
-| evrprogpow    | Windows | NVIDIA | —         | sycl-native |
-| meowpow       | Windows | NVIDIA | —         | sycl-native |
+| kawpow        | Windows | NVIDIA | acpp-cuda | sycl-native |
+| firopow       | Windows | NVIDIA | acpp-cuda | sycl-native |
+| evrprogpow    | Windows | NVIDIA | acpp-cuda | sycl-native |
+| meowpow       | Windows | NVIDIA | acpp-cuda | sycl-native |
+| progpowz      | Windows | NVIDIA | acpp-cuda | sycl-native |
+| progpow       | Windows | NVIDIA | acpp-cuda | sycl-native |
 | nexapow       | Windows | NVIDIA | —         | sycl-native |
 | c30           | Windows | NVIDIA | acpp-cuda | —           |
 | etchash       | Windows | NVIDIA | —         | sycl-native |
@@ -222,6 +239,8 @@ The remaining legacy PearlHash and Octopus routes use `sycl-native`. SM 8.6 also
 | firopow       | Linux   | AMD    | —         | sycl-native |
 | evrprogpow    | Linux   | AMD    | —         | sycl-native |
 | meowpow       | Linux   | AMD    | —         | sycl-native |
+| progpowz      | Linux   | AMD    | —         | sycl-native |
+| progpow       | Linux   | AMD    | —         | sycl-native |
 | octopus       | Linux   | AMD    | —         | sycl-native |
 | autolykos2    | Linux   | AMD    | —         | sycl-native |
 | walahash      | Linux   | AMD    | —         | sycl-native |
@@ -232,6 +251,8 @@ The remaining legacy PearlHash and Octopus routes use `sycl-native`. SM 8.6 also
 | firopow       | Windows | AMD    | —         | sycl-native |
 | evrprogpow    | Windows | AMD    | —         | sycl-native |
 | meowpow       | Windows | AMD    | —         | sycl-native |
+| progpowz      | Windows | AMD    | —         | sycl-native |
+| progpow       | Windows | AMD    | —         | sycl-native |
 | octopus       | Windows | AMD    | —         | sycl-native |
 | autolykos2    | Windows | AMD    | —         | sycl-native |
 | walahash      | Windows | AMD    | —         | sycl-native |

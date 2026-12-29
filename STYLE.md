@@ -27,6 +27,7 @@ unchanged except for a narrowly required integration fix.
   choices. Do not narrate obvious code or retain stale experiments.
 - Each nontrivial function needs a concise purpose comment and any important preconditions,
   ownership, synchronization, or numerical caveats not evident from its signature.
+- Tests are not type-checked: no JSDoc types or casts in them, except in the vector tables.
 - Keep each SYCL algorithm's public entrypoints in its named `.cpp`. Separate device images, such as
   PearlHash's `esimd.cpp` and `v4-search.cpp`, need their own translation units. Use private `.inc` fragments
   only for substantial, named responsibilities (`state`, `device`, `search`, proof helpers), with
@@ -64,8 +65,7 @@ Use the line width before adding lines, without trading away blank lines, commen
 - C++, SYCL, and C follow `.clang-format`: two-space indentation, four-space continuations aligned after the open
   bracket, lambda bodies indented from their enclosing statement (not from the lambda), attached braces,
   left-bound `*` and `&`, short guards, loops, case bodies, functions, lambdas, and namespaces on one line, and at
-  most one blank line in a row. Run `clang-format -i` on the files you change;
-  `.clang-format-ignore` lists the generated tables it must not touch.
+  most one blank line in a row. Run `clang-format -i` on the files you change.
 - JavaScript indentation and spacing follow ESLint (`npm run lint`; `npx eslint --fix` applies them): two-space
   indentation, `1tbs` braces with single-line blocks allowed, one space inside single-line braces and brackets
   except between adjacent ones, double quotes. C++ one-line blocks, functions and lambdas get the same inner

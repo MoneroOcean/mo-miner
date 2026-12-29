@@ -11,16 +11,16 @@ See [measurements](DEVELOPMENT.md#performance-measurements) and
 | Algo / coin / pool      | GPU        | MoM                 | Reference / evidence              |
 | ----------------------- | ---------- | ------------------- | --------------------------------- |
 | `c29` / TARI / MO       | W6800      | 8.28 g/s (104%)     | lolMiner                          |
-|                         | 7800 XT    | 10.11 g/s (99%)     | lolMiner                          |
+|                         | 7800 XT    | 9.87 g/s (102%)     | lolMiner                          |
 |                         | 1080 Ti    | 5.29 g/s (100%)     | lolMiner                          |
 |                         | V100       | 9.06 g/s (105%)     | lolMiner                          |
 |                         | 2060 SUPER | 5.01 g/s (116%)     | lolMiner                          |
 |                         | 3060       | 5.29 g/s (137%)     | lolMiner                          |
 |                         | 4060 Ti    | 6.63 g/s (123%)     | lolMiner                          |
 | `c30` / CTXC            | W6800      | 3.33 g/s (100%)     | lolMiner                          |
-|                         | 7800 XT    | 4.05 g/s (96%)      | lolMiner; atomic bound            |
+|                         | 7800 XT    | 4.03 g/s (99%)      | lolMiner; atomic bound            |
 |                         | 1080 Ti    | 2.44 g/s (107%)     | lolMiner                          |
-|                         | V100       | 3.56 g/s (94%)      | lolMiner; cost over benefit       |
+|                         | V100       | 3.67 g/s (96%)      | lolMiner; cost over benefit       |
 |                         | 2060 SUPER | -                   | Needs 11 GB                       |
 |                         | 2080 Ti    | 3.47 g/s (115%)     | lolMiner                          |
 |                         | 3060       | 2.31 g/s (137%)     | lolMiner                          |
@@ -30,44 +30,44 @@ See [measurements](DEVELOPMENT.md#performance-measurements) and
 |                         | 1080 Ti    | 22.16 MH/s (99%)    | Kobold                            |
 |                         | V100       | 48.73 MH/s (92%)    | Kobold; cost over benefit         |
 |                         | 2060 SUPER | 17.16 MH/s (98%)    | Kobold; cost over benefit         |
-|                         | 3060       | 19.74 MH/s (96%)    | memory limit                      |
-|                         | 4060 Ti    | 16.71 MH/s (100%)   | memory limit                      |
+|                         | 3060       | 19.77 MH/s (96%)    | SRBMiner                          |
+|                         | 4060 Ti    | 16.72 MH/s (99%)    | SRBMiner                          |
 | `evrprogpow` / EVR      | W6800      | 27.02 MH/s (101%)   | WildRig                           |
 |                         | 7800 XT    | 36.50 MH/s (98%)    | SRBMiner; cost over benefit       |
 |                         | 1080 Ti    | 22.16 MH/s (99%)    | SRBMiner                          |
-|                         | V100       | 49.37 MH/s (91%)    | memory limit                      |
+|                         | V100       | 49.36 MH/s (95%)    | SRBMiner                          |
 |                         | 2060 SUPER | 17.19 MH/s (104%)   | SRBMiner                          |
-|                         | 3060       | 19.75 MH/s (96%)    | memory limit                      |
-|                         | 4060 Ti    | 16.72 MH/s (99%)    | memory limit                      |
+|                         | 3060       | 19.78 MH/s (96%)    | SRBMiner                          |
+|                         | 4060 Ti    | 16.73 MH/s (99%)    | SRBMiner                          |
 | `firopow` / FIRO        | W6800      | 26.88 MH/s (100%)   | WildRig                           |
 |                         | 7800 XT    | 36.26 MH/s (112%)   | SRBMiner                          |
 |                         | 1080 Ti    | 22.08 MH/s (98%)    | SRBMiner; cost over benefit       |
-|                         | V100       | 49.34 MH/s (91%)    | memory limit                      |
+|                         | V100       | 49.38 MH/s (95%)    | SRBMiner                          |
 |                         | 2060 SUPER | 18.12 MH/s (106%)   | SRBMiner                          |
-|                         | 3060       | 19.76 MH/s (96%)    | memory limit                      |
-|                         | 4060 Ti    | 16.72 MH/s (100%)   | memory limit                      |
+|                         | 3060       | 19.78 MH/s (96%)    | SRBMiner                          |
+|                         | 4060 Ti    | 16.73 MH/s (99%)    | SRBMiner                          |
 | `meowpow` / MEWC        | W6800      | 27.16 MH/s (100%)   | WildRig                           |
 |                         | 7800 XT    | 37.19 MH/s (100%)   | memory limit                      |
 |                         | 1080 Ti    | 24.04 MH/s (99%)    | SRBMiner                          |
 |                         | V100       | 52.68 MH/s (98%)    | SRBMiner; cost over benefit       |
 |                         | 2060 SUPER | -                   | DAG over 8 GB                     |
 |                         | 2080 Ti    | 35.32 MH/s (99%)    | memory limit                      |
-|                         | 3060       | 19.72 MH/s (96%)    | memory limit                      |
+|                         | 3060       | 20.59 MH/s (99%)    | SRBMiner                          |
 |                         | 4060 Ti    | -                   | DAG over 8 GB                     |
 | `fishhash` / IRON       | W6800      | 33.45 MH/s (100%)   | lolMiner                          |
 |                         | 7800 XT    | 38.39 MH/s (106%)   | lolMiner                          |
 |                         | 1080 Ti    | 22.43 MH/s (104%)   | lolMiner                          |
 |                         | V100       | 61.62 MH/s (98%)    | lolMiner; cost over benefit       |
-|                         | 2060 SUPER | 24.11 MH/s (101%)   | memory limit                      |
+|                         | 2060 SUPER | 24.11 MH/s (98%)    | lolMiner                          |
 |                         | 3060       | 27.62 MH/s (100%)   | lolMiner                          |
 |                         | 4060 Ti    | 22.37 MH/s (100%)   | lolMiner                          |
 | `karlsenhashv2` / KLS   | W6800      | 33.45 MH/s (100%)   | lolMiner                          |
 |                         | 7800 XT    | 36.29 MH/s (102%)   | lolMiner                          |
 |                         | 1080 Ti    | 22.54 MH/s (104%)   | lolMiner                          |
 |                         | V100       | 61.92 MH/s (99%)    | lolMiner                          |
-|                         | 2060 SUPER | 24.21 MH/s (101%)   | memory limit                      |
-|                         | 3060       | 27.37 MH/s (98%)    | lolMiner; live batch              |
-|                         | 4060 Ti    | 22.24 MH/s (99%)    | lolMiner                          |
+|                         | 2060 SUPER | 24.21 MH/s (98%)    | lolMiner                          |
+|                         | 3060       | 27.51 MH/s (100%)   | lolMiner                          |
+|                         | 4060 Ti    | 22.39 MH/s (100%)   | lolMiner                          |
 | `beamhash3` / BEAM      | W6800      | 31.46 Sol/s (99%)   | lolMiner                          |
 |                         | 7800 XT    | 32.12 Sol/s (106%)  | lolMiner                          |
 |                         | 1080 Ti    | 20.04 Sol/s (74%)   | miniZ; cost over benefit          |
@@ -84,18 +84,18 @@ See [measurements](DEVELOPMENT.md#performance-measurements) and
 |                         | 4060 Ti    | 61.22 Sol/s (109%)  | lolMiner                          |
 | `equihash192_7` / ZCL   | W6800      | 27.28 I/s (100%)    | lolMiner                          |
 |                         | 7800 XT    | 35.66 I/s (103%)    | lolMiner                          |
-|                         | 1080 Ti    | 14.99 I/s (58%)     | miniZ; cost over benefit          |
-|                         | V100       | 24.11 I/s (86%)     | miniZ; cost over benefit          |
+|                         | 1080 Ti    | 17.87 I/s (66%)     | miniZ; cost over benefit          |
+|                         | V100       | 26.48 I/s (94%)     | miniZ; cost over benefit          |
 |                         | 2060 SUPER | 12.95 I/s (57%)     | miniZ; cost over benefit          |
-|                         | 3060       | 12.67 I/s (65%)     | miniZ; cost over benefit          |
+|                         | 3060       | 14.30 I/s (73%)     | miniZ; cost over benefit          |
 |                         | 4060 Ti    | 22.92 I/s (87%)     | miniZ; cost over benefit          |
 | `zhash` / BTG           | W6800      | 86.27 Sol/s (101%)  | lolMiner                          |
 |                         | 7800 XT    | 109.37 Sol/s (96%)  | lolMiner; cost over benefit       |
-|                         | 1080 Ti    | 51.99 Sol/s (57%)   | miniZ; cost over benefit          |
-|                         | V100       | 93.42 Sol/s (109%)  | lolMiner                          |
+|                         | 1080 Ti    | 64.47 Sol/s (71%)   | miniZ; cost over benefit          |
+|                         | V100       | 100.92 Sol/s (118%) | lolMiner                          |
 |                         | 2060 SUPER | 49.91 Sol/s (117%)  | lolMiner                          |
-|                         | 3060       | 36.37 Sol/s (101%)  | lolMiner                          |
-|                         | 4060 Ti    | 70.49 Sol/s (109%)  | lolMiner                          |
+|                         | 3060       | 47.81 Sol/s (69%)   | miniZ                             |
+|                         | 4060 Ti    | 59.99 Sol/s (73%)   | miniZ                             |
 | `autolykos2` / ERG / MO | W6800      | 92.34 MH/s (106%)   | BZMiner                           |
 |                         | 7800 XT    | 132.55 MH/s (100%)  | BZMiner                           |
 |                         | 1080 Ti    | 63.67 MH/s (107%)   | BZMiner                           |
@@ -125,19 +125,19 @@ See [measurements](DEVELOPMENT.md#performance-measurements) and
 |                         | 3060       | -                   | no bit-exact FP8 route            |
 |                         | 4060 Ti    | -                   | no bit-exact FP8 route            |
 | `hoohash` / HTN         | W6800      | 21.90 MH/s (23%)    | compute bound; cost over benefit  |
-|                         | 7800 XT    | 18.73 MH/s (855%)   | hoo_gpu                           |
+|                         | 7800 XT    | 23.68 MH/s (1081%)  | hoo_gpu                           |
 |                         | 1080 Ti    | 5.19 MH/s (140%)    | hoo_gpu                           |
 |                         | V100       | 29.48 MH/s (129%)   | hoo_gpu                           |
 |                         | 2060 SUPER | 12.99 MH/s (197%)   | hoo_gpu                           |
-|                         | 3060       | 13.08 MH/s (132%)   | hoo_gpu                           |
-|                         | 4060 Ti    | 23.62 MH/s          | cost over benefit                 |
+|                         | 3060       | 18.79 MH/s (190%)   | hoo_gpu                           |
+|                         | 4060 Ti    | 31.28 MH/s          | cost over benefit                 |
 | `octopus` / CFX         | W6800      | 42.40 MH/s (80%)    | lolMiner; cost over benefit       |
-|                         | 7800 XT    | 64.99 MH/s (86%)    | memory bound                      |
-|                         | 1080 Ti    | 22.42 MH/s (74%)    | Rigel; cost over benefit          |
+|                         | 7800 XT    | 64.99 MH/s (100%)   | lolMiner                          |
+|                         | 1080 Ti    | 22.51 MH/s (74%)    | Rigel; cost over benefit          |
 |                         | V100       | 67.26 MH/s (66%)    | Rigel; cost over benefit          |
 |                         | 2060 SUPER | -                   | DAG over 8 GB                     |
-|                         | 2080 Ti    | 43.32 MH/s (126%)   | lolMiner                          |
-|                         | 3060       | 30.71 MH/s (74%)    | Rigel; cost over benefit          |
+|                         | 2080 Ti    | 40.53 MH/s (57%)    | Rigel                             |
+|                         | 3060       | 31.05 MH/s (75%)    | Rigel; cost over benefit          |
 |                         | 4060 Ti    | -                   | DAG over 8 GB                     |
 | `xelishashv3` / XEL     | W6800      | 5.35 KH/s (101%)    | BZMiner                           |
 |                         | 7800 XT    | 5.66 KH/s (101%)    | BZMiner                           |
@@ -159,30 +159,51 @@ See [measurements](DEVELOPMENT.md#performance-measurements) and
 |                         | V100       | 1.16 GH/s (106%)    | SRBMiner                          |
 |                         | 2060 SUPER | 576.68 MH/s (101%)  | SRBMiner                          |
 |                         | 3060       | 515.84 MH/s (100%)  | SRBMiner                          |
-|                         | 4060 Ti    | 990.84 MH/s (99%)   | SRBMiner                          |
+|                         | 4060 Ti    | 1.03 GH/s (103%)    | SRBMiner                          |
 | `etchash` / ETC / MO    | W6800      | 50.20 MH/s (98%)    | lolMiner; cost over benefit       |
 |                         | 7800 XT    | 62.74 MH/s (98%)    | lolMiner; cost over benefit       |
 |                         | 1080 Ti    | 32.25 MH/s (103%)   | BZMiner                           |
 |                         | V100       | 92.88 MH/s (99%)    | lolMiner                          |
-|                         | 2060 SUPER | 35.54 MH/s (97%)    | BZMiner; memory bound             |
+|                         | 2060 SUPER | 36.04 MH/s (98%)    | BZMiner; memory bound             |
 |                         | 3060       | 41.08 MH/s (99%)    | BZMiner                           |
 |                         | 4060 Ti    | 33.55 MH/s (100%)   | lolMiner                          |
 | `nexapow` / NEXA        | W6800      | 60.93 MH/s (89%)    | lolMiner; cost over benefit       |
 |                         | 7800 XT    | 68.50 MH/s (96%)    | lolMiner; cost over benefit       |
 |                         | 1080 Ti    | 16.93 MH/s (96%)    | lolMiner; cost over benefit       |
-|                         | V100       | 87.05 MH/s (190%)   | BZMiner                           |
-|                         | 2060 SUPER | 40.84 MH/s (92%)    | lolMiner; cost over benefit       |
+|                         | V100       | 91.13 MH/s (199%)   | BZMiner                           |
+|                         | 2060 SUPER | 41.39 MH/s (93%)    | lolMiner; cost over benefit       |
 |                         | 3060       | 50.36 MH/s (95%)    | lolMiner; cost over benefit       |
 |                         | 4060 Ti    | 81.32 MH/s (93%)    | lolMiner; cost over benefit       |
+| `qpow` / QTC            | 7800 XT    | 230.30 MH/s (87%)   | SRBMiner                          |
+|                         | 1080 Ti    | 56.54 MH/s (39%)    | SRBMiner                          |
+|                         | V100       | 361.34 MH/s (72%)   | SRBMiner                          |
+|                         | 2060 SUPER | 161.70 MH/s (71%)   | SRBMiner                          |
+|                         | 3060       | 191.60 MH/s (80%)   | SRBMiner                          |
+|                         | 4060 Ti    | 328.34 MH/s (78%)   | SRBMiner                          |
 
 Most rates use warm `mom bench` samples and the peer's own benchmark. The
 [measurement notes](DEVELOPMENT.md#performance-measurements) identify live jobs, counted shares,
 scaled results, older builds and comparisons across cards or power limits.
 
-Only the RTX 3060 and RTX 4060 Ti KarlsenHashV2 rows use the shorter batch (at most 524,288
-items on Linux, 15-40 ms). This reduces work lost at a job change. On the README cards
-the bound cost 0.4-2.7% of the Linux bench rate and raised the replayed live rate 9% on the RX 9060 XT and RTX 5060
-Ti and about 8 times on the Arc B580; the Arc A770 found no shares at the old batch and 14.1 MH/s at the new one.
+## PearlHash V3 on the same GPU
+
+These Linux runs compare MoM builds at a fixed power limit. The peer comparisons above used lower caps.
+Both native builds used K=8192 and the SYCL-native search used K=16384.
+Each rate averages nine warmed samples in each of two opposite run orders at rank 128.
+
+| GPU | Power limit | Native `98acb822` | Native `3f839076` | SYCL-native | Change vs `3f839076` |
+| --- | --- | --- | --- | --- | --- |
+| RTX 3060 (12 GB) | 170 W | 47.755 TH/s | 43.197 TH/s | 47.169 TH/s | +9.20% |
+| RTX 4060 Ti (8 GB) | 160 W | 85.743 TH/s | 79.709 TH/s | 82.204 TH/s | +3.13% |
+
+## Equihash 192,7 on the same GPU
+
+On Linux, the RTX 3060 gained 3.41% and 3.58% in opposite run orders.
+The peer comparison above used 135 W. This test compares two MoM builds at 170 W.
+
+| GPU | Power limit | Baseline | 640 threads in rounds 1 and 2 | Change |
+| --- | --- | --- | --- | --- |
+| RTX 3060 (12 GB) | 170 W | 14.576 I/s | 15.085 I/s | +3.50% |
 
 ## Test environments
 
@@ -195,7 +216,7 @@ Ti and about 8 times on the Arc B580; the Arc A770 found no shares at the old ba
 | 2060 SUPER | GeForce RTX 2060 SUPER, Turing SM 7.5, 8 GB | Linux                      | 125–175 W   | NVIDIA 580.x / 620.x |
 | 2080 Ti    | GeForce RTX 2080 Ti, Turing SM 7.5, 11 GB   | Linux                      | 250–300 W   | NVIDIA 580.x / 595.x |
 | 3060       | GeForce RTX 3060, Ampere SM 8.6, 12 GB      | Linux                      | 125–170 W   | NVIDIA 550.x–620.x   |
-| 4060 Ti    | GeForce RTX 4060 Ti, Ada SM 8.9, 8 GB       | Linux                      | 110–176 W   | NVIDIA 580.x–620.x   |
+| 4060 Ti    | GeForce RTX 4060 Ti, Ada SM 8.9, 8 GB       | Linux                      | 100–176 W   | NVIDIA 580.x–620.x   |
 
 Each process used one GPU. AMD ran AdaptiveCpp HIP; NVIDIA ran AdaptiveCpp CUDA on Pascal, Volta
 and Turing, and DPC++ or AdaptiveCpp CUDA on Ampere and Ada. Per-algorithm power limits and run

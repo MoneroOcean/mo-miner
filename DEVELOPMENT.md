@@ -2,8 +2,8 @@
 
 This guide covers developer workflows for the `mo-miner` repository: Engineering Mode, tests, and
 the standalone release build. Terms: *Engineering Mode* runs the JavaScript controller from a
-checkout, the *Engineering archive* is the legacy Node.js package, and the *standalone release* is
-the user-facing native `mom` package described in [README.md](README.md). GPU routing details and
+checkout, and the *standalone release* is the user-facing native `mom` package described in
+[README.md](README.md). GPU routing details and
 the optional GPU controls live in [GPU-CONFIG.md](GPU-CONFIG.md); the Windows development VM
 workflow is in [scripts/windows-multicompiler.md](scripts/windows-multicompiler.md).
 
@@ -20,6 +20,7 @@ workflow is in [scripts/windows-multicompiler.md](scripts/windows-multicompiler.
   - [Useful entrypoints](#useful-entrypoints)
 - **Performance measurements**
   - [Measurement protocol](#measurement-protocol)
+  - [Approximate device filters](#approximate-device-filters)
   - [References](#references)
   - [Hardware limits](#hardware-limits)
   - [Pending references](#pending-references)
@@ -68,7 +69,8 @@ npm run check
 
 Skipping install scripts avoids an implicit node-gyp build; `npm run dev` builds native workers
 explicitly. `npm run check` runs ESLint and strict JavaScript/JSDoc type checking; it does not
-build or test native code.
+build or test native code. Tests are linted but not type-checked and carry no JSDoc types, except the
+vector tables (`tests/vectors.js`, `tests/vectors/`) that the release checker imports.
 
 ## Engineering Mode
 
@@ -103,7 +105,7 @@ npm run dev -- --exec where.exe node
 
 `MOM_GPU_BACKEND` selects which workers `npm run dev` builds and runs: `intel`, `intel_igpu`,
 `nvidia`, `amd`, `opencl`, or `all` (default `intel`). `all` is accepted only by the development
-and build tooling; the standalone `mom` and Engineering archive launchers accept the first five.
+and build tooling; the standalone `mom` accepts the first five.
 
 ~~~sh
 MOM_GPU_BACKEND=nvidia npm run dev -- algos
@@ -124,6 +126,9 @@ builder (`scripts/build-sycl-cuda-win.ps1`) when `CUDA_VERSION >= 12080` — com
 `sycl/pearlhash/v4-search.cpp` separately for `sm_120a` in the `dpcpp` profile. The ordinary
 device image alone cannot serve V4 jobs. The Linux Engineering Mode wrapper builds a stub when
 `MOM_SM120A_CUDA_ROOT` is unset. The search needs CUDA 12.8 or newer.
+The RTX 50 compact PearlHash kernel compiles with NVRTC 13.3; `MOM_NVRTC_ROOT` mounts an installed copy
+(`scripts/install-nvrtc-current.sh`) into a development image that lacks it. Without it PearlHash falls
+back to a slower layout.
 
 `MOM_REUSE_BUILT_WORKER=1` is a Docker-worker shortcut and is rejected by native development.
 
@@ -141,24 +146,20 @@ rebuild affected objects; final links, audits and receipts are produced for ever
 - `MOM_NATIVE_CACHE=0` disables shared object reuse (release/component builds).
 - `MOM_FORCE_REBUILD=1` forces incremental outputs to rebuild.
 - `MOM_BUILD_JOBS` bounds producer parallelism where supported.
+- `MOM_CONTAINER_CPUSET=0,4-8` pins the Linux development container to those CPUs.
+
+Every checkout has its own development container per backend, build lock and SYCL cache
+(`build/lin/.sycl-cache`), so separate worktrees can build and measure at the same time.
 
 Windows Core has a separate validated MSBuild cache at build/cache/native-windows-core/v1; the
 application and GPU object batches use the shared object cache. Incomplete or stale incremental
 state takes the conservative rebuild path. Do not delete or modify cache state during a build.
 
-### Engineering archive
-
-The Engineering archive runs the JavaScript controller and includes its Node runtime, backend
-`.node` workers and isolated application runtime files. `npm run test:deploy` builds and tests it
-(see [Building a standalone release](#building-a-standalone-release) for the build-only command).
-Its launcher is `./mom` on Linux and `mom.cmd` on Windows, unlike the standalone `mom`/`mom.exe`.
-Its bundled installers, `sudo ./install.sh` on Linux and `install.bat` on Windows, install its host
-prerequisites: the GPU runtime packages on Linux and, on NVIDIA, the CUDA/C++ source-JIT tools used
-by full-speed ProgPoW and PearlHash. The standalone executable needs none of them.
-
 ## Tests and runtime checks
 
-`npm test` runs `npm run check` and then `tests/run-hash.js`; pass a suite after `--`. Start with
+`npm test` runs `npm run check` and then `tests/run-hash.js`; pass a suite after `--`. A new
+top-level `tests/*.js` file joins the `logic` suite by itself; only runners, shared modules and the
+hardware or Windows-only suites are listed in `run-hash.js` to keep them out. Start with
 the source-only suites, which need no GPU:
 
 ~~~sh
@@ -198,8 +199,18 @@ For bounded integrated-GPU checks set `MOM_INTEGRATED_PORTABLE_TEST=1` with `gpu
 `MOM_REQUIRE_INTEGRATED_GPU_TESTS=1` to fail when no integrated GPU exists.
 
 `npm run test:perf -- <algorithm>` measures performance on the available hardware; it is not a
-correctness gate. `npm run test:deploy` builds and tests the Engineering archives, including GPU
-correctness and README performance checks. Stop unrelated mining workloads before benchmarking.
+correctness gate. Stop unrelated mining workloads before benchmarking.
+
+The GPU release gate runs the published archive itself, one card at a time, on Linux and in the
+Windows VM. From a checkout of the release tag, with the archive's `.sha256` file beside it:
+
+~~~sh
+npm run test:release-gpu -- mom-vX.Y.Z-lin.tgz nvidia [algorithm...]
+~~~
+
+It checks the archive against its published SHA-256, runs that vendor's GPU vectors for every README
+row of the card, then benchmarks each one and fails a rate below 97 % of the README cell
+(`--min-share`). A missing or hidden device fails it.
 
 The standalone release checker is separate from the test runner. It takes the `entrypoint.json`
 build receipt of a build output and runs `audit`, `cpu`, `cli`, `gpu-portable-cpu` or `gpu` lanes:
@@ -236,6 +247,15 @@ receipts or source builds, and optional distribution data. The producer validate
 records their hashes; it does not provision a complete SDK on its own.
 
 ### Pinned source preparation
+
+Every fetched Git revision, archive URL and SHA-256 of the SDK producers is pinned once, in
+`scripts/pins.json`. Scripts read it through `selectPin("group", "name")` or `selectPins("group")` of
+`scripts/pins.js`, with literal names. The installers, Dockerfiles and PowerShell scripts keep their own pins.
+
+A recipe's identity (`sourceInputs` in `build-source-inputs.js`, kept in every SDK receipt) counts each
+listed script by its code without comments and whitespace amounts, plus the pins it selects; other
+listed files count by their bytes. So a comment or layout edit rebuilds nothing, and a pin change
+rebuilds only the stages whose scripts select it. `tests/script-identity.js` checks both.
 
 Acquisition and compilation are separate stages. `fetch-native-sdk-sources.js` fetches pinned Git
 cohorts or source archives only with `--allow-network`, into a new output directory:
@@ -316,9 +336,7 @@ partial settings fail closed. Without UPX the output holds the raw executable an
 `entrypoint.json` build receipt; with UPX it holds the packed executable and receipt, and the raw
 executable plus its producer receipt move to the sibling `<output>.unpacked`. The receipt records
 `buildOnly: true` and `publicationQualified: false`: compilation, linking and static audits do not
-mean the executable was run or approved for distribution. The legacy Engineering archive is
-built with `npm run build:release -- --engineering-archive [--package-only | --clean]` or
-`npm run test:deploy`.
+mean the executable was run or approved for distribution.
 
 On Windows the descriptor may select Core and GPU source producers or admitted component
 receipts. On Linux the SDK composer accepts explicit source roots or receipts for the Hermes,
@@ -335,7 +353,7 @@ build host's headers and libraries: focal glibc 2.31, focal kernel headers, foca
 `libnuma` static archives, and the GCC 14 `libstdc++`/`libgcc` built for focal by the
 ubuntu-toolchain-r PPA. The packages are mirrored in the `sysroot-inputs-v1` GitHub pre-release
 (with source packages and signed indexes) and pinned by SHA-256 in
-`scripts/native-linux-sysroot.js`; `fetch-native-sdk-sources.js sysroot|verify-sysroot` acquires
+`scripts/pins.json`; `fetch-native-sdk-sources.js sysroot|verify-sysroot` acquires
 and checks them, and `native-linux-sysroot.js prepare|audit` extracts and admits the deterministic
 tree. ROCm's `libdrm`/`libdrm_amdgpu` are built from pinned upstream 2.4.125 (`build-native-libdrm.js`,
 fetched from the same release) because distro archives carry the host's glibc symbol versions.
@@ -358,6 +376,12 @@ rockylinux:9 images (`scripts/check-native-glibc-floor.sh`). GPU drivers remain 
 distribution can use a GPU only where its vendor still ships a runtime for it.
 
 ### CUDA images and in-process JIT
+
+On NVIDIA, the six ProgPoW algorithms use the AdaptiveCpp CUDA worker to specialize each
+period. They no longer compile SYCL source through the DPC++ runtime. Other algorithms
+still use DPC++ ahead-of-time images. In the RTX 5060 Ti comparison the Linux losses were
+under 1%. On Windows the largest losses were ProgPoW (1.60%), ProgPoWZ (1.50%), FiroPoW
+(1.04%) and EvrProgPoW (1.03%).
 
 The CUDA workers build against toolkit 12.9. The main DPC++ image keeps PTX 8.5 for driver
 compatibility. The separate PearlHash V4 image targets `sm_120a` and requires PTX 8.7 or newer.
@@ -386,11 +410,12 @@ build Node:
 node scripts/check-native-notices.js
 ~~~
 
-This checks the reviewed notice bytes and semantic dependency pins in
-`runtime/native-notice-review.json`. When dependencies change, review their actual license texts,
-update the notice body if needed, then update the snapshot from `dependencyPins()` in the checker;
-never refresh it just to silence a mismatch. It detects drift; it does not certify license
-completeness.
+This checks the reviewed notice bytes, the build Node version and the SHA-256 of the canonical
+dependency pins (`dependencyPins()` in the checker) recorded in `runtime/native-notice-review.json`.
+On a pin mismatch it prints the canonical pins; the pin files themselves show what changed. Review
+the actual license texts of changed dependencies, update the notice body if needed, then record
+the printed current hash; never refresh it just to silence a mismatch. It detects drift; it does not
+certify license completeness.
 
 To assemble complete license texts from admitted SDK sources, pass an ordered JSON array of
 `{component, path, sha256}` inputs:
@@ -509,6 +534,9 @@ object and the second must validate and reuse the same cohort.
 - Size reduction uses archive selection, dead-section elimination, stripping and memory-only
   compression, not whole-program LTO: Intel Core bitcode is materialized with its original compiler
   before linking with the GPU LLVM toolchain, whose reader cannot consume that newer IR safely.
+- The release Core (`scripts/build-native-core.js`) is compiled from binding.gyp's `mom` target
+  and per-ISA targets plus node-gyp's common Linux flags, without node-gyp or an Engineering build;
+  its objects are those the Engineering-built Core had.
   Packed executables decompress in memory at every launch, including replacement workers.
 - Linux LLVM consumers use an installed-SDK handoff instead of restoring the compiler build tree:
   the producer fully admits source and build, then exports the installed prefix and unchanged
@@ -529,15 +557,21 @@ object and the second must validate and reuse the same cohort.
 
 - `stability.yml` runs the source gates (`source-gates.yml`: lint, typecheck, logic/host tests on
   Linux, PowerShell syntax and logic on Windows) on pull requests and pushes to master. The complete
-  native build runs on `workflow_dispatch` and on every `v*` tag through `release.yml`.
+  native build runs only on `workflow_dispatch`.
+- **Releasing:** dispatch `stability.yml` on the release commit; when it is green, push the `v*` tag
+  within three days (artifact lifetime). `release.yml` builds nothing: `scripts/ci/release-run.sh`
+  picks the newest successful dispatched run of exactly the tagged commit in this repository, and
+  `scripts/ci/publish-release.sh` publishes its two archives with their package jobs' `.sha256`
+  sidecars. Without such a run the tag job fails; dispatch, wait, rerun it. A rerun uploads only
+  missing files and refuses to replace a published file with other bytes.
 - `build-release-artifacts.yml` holds the whole native graph: source gates, Engineering hashing
   (`test-engineering.yml`: CPU vectors, addon contracts and portable SYCL CPU algorithms under Node.js
   on Linux and Windows), Linux and Windows SDK producers, components, applications, raw and packed
   runtime lanes (`test-native-release.yml`: `cpu-cli`, `portable-cpu` and, on Linux, `glibc-floor`;
   40-minute jobs with `MOM_TEST_NO_POOL_NETWORK=1`), packing (`pack-native-application.yml`, from the
   raw binary and compact build receipts, no SDK or application rebuild, 30 minutes) and packaging
-  (`package-native-application.yml`). Packaging waits for every gate; `release.yml` publishes only the
-  two archives whose SHA-256 the package jobs reported, and only its tag job has `contents: write`.
+  (`package-native-application.yml`). Packaging waits for every gate; only the tag job of
+  `release.yml` and the publish job of `sdk.yml` have `contents: write`.
   Hosted CPU checks do not replace physical-GPU correctness or performance runs.
 - Linux producer jobs use `native-job.yml`. It prepares the glibc sysroot, exports the `/tmp` work
   roots (`scripts/ci/job.js`), the caller's producer pins, `MOM_BUILD_JOBS=4` (public runners have 4
@@ -547,15 +581,30 @@ object and the second must validate and reuse the same cohort.
   `actions/cache` (`scripts/ci/cache.js`; currently `linux-llvm`). The key hashes the recipe and every
   input admission compares, a hit is only a candidate that the producer re-admits, and a release
   never knows how the root was obtained.
+- **SDK stages** (`scripts/ci/sdk-stage.js`): the pinned source fetches and the Linux LLVM, OpenSSL/IO,
+  OpenMP, zstd, Hermes and comgr SDK jobs are stages. A stage job first looks up its entry in
+  `scripts/sdk.lock.json`; while the identities of the repository files its receipts and job
+  definition bind (the CI drivers included) and the keys of the stages it needs are unchanged, it
+  downloads the `sdk-<stage>-<key>` pre-release asset, checks every part, member and file against the
+  lock (plain files only, no links, no extra or missing members, the same stage and key) and writes
+  exactly the files and outputs the build would have; otherwise it builds as before. `sdk.yml` builds
+  only the stage jobs, packs each built stage into one deterministic archive (its files, outputs,
+  content manifest, licence findings and `THIRD-PARTY-NOTICES.txt`), uploads it to a pre-release on
+  master without ever replacing other bytes, and uploads the new lock file for a reviewed commit.
+  Dispatch it after changing an SDK input. Its monthly cold run rebuilds every stage and compares:
+  equal contents mark a stage byte-reproducible, a reproducible stage that differs fails, and any
+  other stage must keep its members, modes and symbol lists and is recorded as not reproducible yet
+  with the differing members. Packing refuses CUDA and Intel runtime libraries, NVIDIA licensed
+  files, CUDA runtime code, Intel compiler runtime code in stages not declared to carry it (icx-built
+  tools; oneAPI EULA and `credist.txt` in the notices) and undeclared copyleft libraries; vendor
+  toolchains are fetched by pin and never republished. The ROCm host SDK (static LGPL libelf and
+  libnuma) and the AdaptiveCpp SDK that needs it are not stages yet.
 - Stage logic lives in `scripts/run-native-ci.js` (stage dispatcher), `scripts/native-ci-*.js` (stage
   implementations, shared job and tar helpers) and `scripts/ci/` (job drivers, sealing, per-platform
-  application, JIT, DPC++, host and LLVM steps and PowerShell helpers).
-- Sequential chains run as one job of at most 330 minutes: Linux LLVM, Linux source-JIT
-  (`scripts/ci/linux-jit.js`), Windows LLVM (`scripts/ci/windows-llvm.js`) and Windows source-JIT
-  (`scripts/ci/windows-jit.js`). Chain drivers (`scripts/ci/chain.js`) keep each phase's pinned state
-  handoff, fresh-root admission and 55-minute deadline but pass state locally instead of through
-  artifacts. Other producers are 30- or 60-minute jobs whose internal deadline is that
-  `MOM_CI_DEADLINE_EPOCH`, five minutes before the timeout.
+  application, DPC++, host and LLVM steps and PowerShell helpers).
+- The Linux and Windows LLVM chains keep each phase's pinned state and fresh-root admission.
+  The Linux DPC++ job publishes the static SDK directly. Jobs reserve five minutes for cleanup
+  after the internal deadline in `MOM_CI_DEADLINE_EPOCH`.
 - Heavy producers run under `scripts/run-bounded-native-ci.sh` (a swap-free 12-GiB scope sized for
   four build jobs on a 16 GB runner).
 - Work roots and artifact names carry the fixed suffix `MOM_NATIVE_CI_SUFFIX=ci` instead of a run id,
@@ -571,11 +620,11 @@ object and the second must validate and reuse the same cohort.
 | Run MoM in Engineering Mode    | npm run dev -- [MoM arguments]                                             |
 | Lint and strict type check     | npm run check                                                              |
 | Logic/CPU/GPU tests            | npm test -- logic, cpu, or an explicit gpu-* selector                      |
-| Engineering archive build/test | npm run test:deploy                                                        |
 | Build standalone Linux release | npm run build:release                                                      |
 | Advanced standalone build      | npm run build:release -- --native <sdk.json> <new-output>                  |
 | Package a standalone build     | node scripts/package-native-release.js <entrypoint.json> <cmake> <version> |
 | Check a standalone build       | node scripts/check-native-release.js <entrypoint.json> <lane>              |
+| GPU gate on a release archive  | npm run test:release-gpu -- <archive> <vendor> [algorithm...]              |
 | GPU compiler/backend matrix    | [GPU-CONFIG.md](GPU-CONFIG.md)                                             |
 
 Prefer the maintained entrypoints over ad hoc compiler commands. Preserve fresh receipts and raw
@@ -599,6 +648,36 @@ separate results.
   RDNA3, RX 9060 XT for RDNA4, RTX 2060 SUPER for Turing). The RTX 2080 Ti appears in [MORE-GPUS.md](MORE-GPUS.md)
   only for `c30`, `meowpow`, and `octopus`, which do not fit 8 GB. Architecture splits use hardware properties (cache
   size, bus width, CU/SM count), never product names.
+- **Benchmark heights:** DAG and table algorithms benchmark at sampled mainnet heights (`miner/algorithms.js`), later
+  ones than v0.9.9 used. In a same-session release check (2026-12-24) the larger DAGs and tables cost up to `0.7%` on
+  the RTX 5060 Ti and RX 9060 XT (`etchash`, `kawpow`, `evrprogpow`, `firopow`, `meowpow`, `octopus`, `autolykos2`);
+  the README cells of these algorithms keep the rates measured at the former heights. The Arc A770 loses more on
+  `autolykos2` (2026-12-25, one session): v0.9.9 `27.25 MH/s` at its own height, `25.92` at `1,945,600` (`-4.9%`), where
+  the current build runs `25.93`; its cell keeps `26.93 MH/s`.
+
+### Approximate device filters
+
+A device filter may round where the consensus math does not only when its measured share loss is far below its measured
+gain. The host rechecks every candidate, so a rounding difference never yields a bad share; it loses a valid share when
+the exact hash meets the target and the filter's does not.
+
+- **`hoohash` Q22 linear terms (`sycl/hoohash/phased.inc`):** row sums of the linear terms in 32-bit Q22 instead of
+  64-bit Q54, nonlinear terms rounded once to Q22. Loss: the host model of the filter
+  (`tests/native/hoohash-filter.cpp`) differs from canonical math on `2,467` of `10,000,000` consecutive nonces of the
+  canonical vector's job, so an estimated `0.025 %` of shares is lost; Q54 differed on `0` of `2,500,000` nonces in four
+  run forms. Gain (Engineering Mode): the filter's own A B B A against master gave RTX 5060 Ti (`150 W`) `+12.2 %` to
+  `+12.9 %` and RX 9060 XT (`145 W`) `+6.9 %`; with the later two-run preloads, which build on Q22, and the longer
+  batches that keep hits of earlier templates, the release build moves the README cells from `28.23` to `38.49 MH/s`
+  (`+36.3 %`), from `13.09` to `19.55 MH/s` (`+49.3 %`) and on the Arc B580 from `11.13` to `17.79 MH/s` (`+59.8 %`).
+  The smallest gain is about `280` times the loss. A subsequent Linux oneAPI cursor-based G21 preloaded form raised the
+  Arc B580 dev build at `190 W` from `18.029` to `19.679 MH/s` across opposite run orders (`+9.16%` ABBA, `+9.15%` BAAB;
+  repeat spread `<= 0.02%`), a follow-up G21 phased reduction (exponent-indexed turn reduction, leading-zero nibble
+  skip, and guarded inverse-root divide) raised it from `19.666` to `29.013 MH/s` (`+47.47%` ABBA, `+47.59%` BAAB;
+  repeat spread `<= 0.05%`, `157 W`, `2850 MHz`), and a fourth G21 pass (SIMD16 vISA 32x16 linear MAD and signed high
+  multiply, 3-word reciprocal window, Q38/Q36 periodic cubic, shared non-division FMA, and direct FP32 root rebias)
+  further raised it from `29.044` to `39.267 MH/s` (`+35.20%` ABBA, `+35.20%` BAAB; repeat spread `<= 0.09%`, `151.6 W`,
+  `2850 MHz`; `+117.8%` cumulative from `18.029 MH/s`, 176 G21 vs 177 generic canonical differences across 729,088
+  nonces); the published table retains the prior release rate pending a matched release check.
 
 ### References
 
@@ -607,16 +686,23 @@ separate results.
 The last column in [README.md](README.md) and [MORE-GPUS.md](MORE-GPUS.md) identifies the comparison basis (a slash
 separates Linux and Windows peers):
 
-- **Peer:** fastest comparable result on the same GPU model (benchmark or loopback pool; share-counted exceptions are
-  noted below).
+- **Peer:** fastest comparable result on the same GPU model (benchmark, loopback or live pool; share-counted exceptions
+  are noted below).
 - **Hardware model:** used when no reliable peer is available. A `limit` label requires MoM's Linux rate to reach at
   least `90%` of the bound with a matching profile; otherwise the label stays `bound` (`memory bound`, `compute bound`,
   `tensor bound`). The B580 `zhash` row retains its prior model for continuity.
-- **`pending`:** reference still needs measurement (currently A770 `hoohash`; RTX 4060 Ti `hoohash` has no peer and
-  was closed by decision).
-- **Cross-OS `(Linux)` suffix:** compares a Windows cell against the Linux peer or bound on the same card: RTX 5060 Ti
-  `evrprogpow`, `firopow`, `meowpow`, `nexapow`, `hoohash`, `pearlhash`; RX 9060 XT `hoohash`, `pearlhash`, `c30`;
-  Arc B580 `hoohash`, `octopus`, `c30`, `zhash`, `equihash192_7`, `beamhash3`, `xelishashv3`; Arc A770 `pearlhash`.
+- **`pending`** marks a missing reference for A770 `hoohash` and `qpow` or RX 9060 XT `c30`. The RTX 4060 Ti
+  `hoohash` comparison was closed by decision because no peer was available.
+- **Cross-OS `(Linux)` suffix** compares a Windows cell against the Linux peer or bound on the same card. This covers
+  RTX 5060 Ti `evrprogpow`, `firopow`, `meowpow`, `nexapow`, `hoohash`, `pearlhash` and `c30`, RX 9060 XT
+  `hoohash` and `pearlhash`, Arc B580 `hoohash`, `octopus`, `c30`, `zhash`, `equihash192_7`, `beamhash3` and `xelishashv3`,
+  and Arc A770 `pearlhash`.
+- **Same-kernel `(progpowz)` suffix:** `progpow` (Epic Cash, ProgPoW 0.9.2) and `progpowz` run the identical
+  32/12/20 program, DAG and 256 dataset parents and differ only in the math selector numbering. The Arc A770 `progpow`
+  cell still uses the same-card `progpowz` peer rate at block 3,957,880 (`24.565 MH/s`). With Linux Alchemist SIMD16
+  `grf_size<256>` subgroup teams, matched Linux release checks at `190 W` against `rel13` raised Arc A770 `progpow`
+  from `22.870` to `25.312 MH/s` (`+10.68%` across ABBA and BAAB, `189.9 W`, `103%`) and `progpowz` from `23.383` to
+  `25.345 MH/s` (`+8.39%` across ABBA and BAAB, `189.9 W`, `103%`), updating the table.
 - **Cross-card peer runs (`MORE-GPUS.md`):** the peer ran on another card of the same model for GTX 1080 Ti `fishhash`
   and `karlsenhashv2` (3.75% lower peer memory clock), RTX 2060 SUPER `c29`, `verthash`, `etchash`, and `autolykos2`,
   RTX 3060 `c29` (`125 W` peer vs `135 W` MoM), `verthash` (`125 W` peer vs `165 W` MoM), and `etchash`, GTX 1080 Ti
@@ -637,6 +723,33 @@ separates Linux and Windows peers):
   live latency bounded (`~33 ms`) while hiding Level Zero per-batch turnaround (`15.59 MH/s`, `103%` of `15.17 MH/s`).
 - **RTX 5060 Ti `nexapow`:** reference is counted from verified loopback-pool shares (`87.8 MH/s` at `150 W`; the peer's
   benchmark display reads 8–15% higher).
+- **`qpow`:** the reference miner ran at a fixed share difficulty on a live pool, and its accepted shares corroborate
+  its rates (Arc B580 `112.18`, RTX 5060 Ti `441.83`, RX 9060 XT `180.39 MH/s`).
+  On the RX 9060 XT at `145 W`, the previous and updated peer builds averaged `173.594` and `180.392 MH/s`
+  over five minutes each after one minute of warm-up. The pool accepted 36 and 45 shares respectively with no
+  rejections. MoM measured `159.456 MH/s` in the companion release check.
+  Extending signed bounded diagonal dot products and bias-absorbed shifted keys to all twelve internal rows on RDNA3/4
+  raised the RX 9060 XT dev build at `145 W` from `159.490` to `164.152 MH/s` across opposite run orders (`+2.90%` ABBA,
+  `+2.95%` BAAB; repeat spread `<= 0.11%`), and a follow-up RDNA3/4 dynamic-VALU reduction (triple-carry borrow folding,
+  7-add M4 decomposition, guarded zero-mask fold trees with full RDNA4 SGPR hazard waits, `S_PACK_LL_B32_B16` key packing,
+  and a shared two-pass loop) further raised it from `163.312` to `167.967 MH/s` (`+3.10%` ABBA, `+2.60%` BAAB;
+  `+2.85%` pooled, `+5.32%` cumulative from `159.490 MH/s`, `144.1 W`, `2.6%` CPU). Matched Linux release checks at
+  `145 W` against the prior release (`rel11`) measured `159.474` to `167.899 MH/s` (`+5.27%` ABBA, `+5.30%` BAAB,
+  `+5.28%` pooled, repeat spread `<= 0.08%`, `144.2 W`, `1.9%` CPU; `93%` of `180.392 MH/s`), updating the table.
+- For **RX 9060 XT `pearlhash`** at `145 W`, the same five-minute comparison measured `73.812` and `74.270 TH/s`
+  for the previous and updated peer builds. The pool accepted two and six shares respectively with no rejections.
+  The rates are steady miner readings. The share counts confirm valid work but are too small to measure the gain.
+  Both OS percentages use the updated Linux reference. MoM measured `72.250 TH/s` in the Linux release check. A
+  subsequent Linux gfx12 4/5/4 rolling-prefetch WMMA loop (`hip-kernel.inc`, eliminating 158 SGPR spills) raised the
+  RX 9060 XT dev build at `145 W` from `71.987` to `73.071 TH/s` across opposite run orders (`+1.49%` ABBA, `+1.52%`
+  BAAB; repeat spread `<= 0.09%`, `143.9 W`, `0.7%` CPU). Matched Linux release checks at `145 W` against `rel11`
+  measured `72.193` to `72.983 TH/s` (`+1.10%` ABBA, `+1.08%` BAAB, `+1.09%` pooled, repeat spread `<= 0.05%`,
+  `144.1 W`, `0.4%` CPU; `98%` of `74.270 TH/s`), updating the table.
+- **`progpowz` and `progpow` (Epic Cash):** the references ran on live pools; no Epic-capable peer runs offline. An Epic
+  pool alternates proof-of-work algorithms by block and the peer shows `0 H/s` on the others' blocks, so its Epic rate
+  is an active-rate plateau: the mean of the samples within `3%` of the median of its nonzero ones (`10`, `10` and `15`
+  of `30` on Arc B580, RTX 5060 Ti and RX 9060 XT). Every `progpowz` pair and the Arc B580 `progpow` pair shared a
+  session with MoM; the other two `progpow` pairs ran in separate sessions on the same day.
 - **RTX 5060 Ti `pearlhash` FP8 (V4):** every V4 job multiplies `4096 x 589,824 x 6,144` at rank `32`, reported in
   credited `TH/s` (`10^12 MAC/s`). Only NVIDIA SM 12.0 ships a bit-exact FP8 route; unsupported threads idle until the
   next V3 job. At `150 W`: Linux `90.85 TH/s` vs `90.76 TH/s` same-session peer (`100.1%`, verified on stub-pool and
@@ -661,22 +774,42 @@ separates Linux and Windows peers):
   - **GTX 1080 Ti:** `250 W` across all rows.
   - **Tesla V100-SXM2:** `300 W` (`150 W` for `hoohash`, where stock `300 W` reached `35.11 MH/s`).
   - **RTX 2060 SUPER:** `175 W` (`125 W` for `hoohash`, `kawpow`, `evrprogpow`, `firopow`, and the `nexapow` baseline).
-  - **RTX 2080 Ti:** `300 W` for `meowpow` and `octopus`; `250 W` for `c30`.
-  - **RTX 3060:** `125 W` for `zhash`, `autolykos2`, `hoohash`, `walahash`, and `pearlhash`; `135 W` for `c29`, `c30`,
+  - **RTX 2080 Ti:** `300 W` for `meowpow`; `210 W` for `octopus`; `250 W` for `c30`.
+  - **RTX 3060:** `125 W` for `autolykos2`, `hoohash`, `walahash`, and `pearlhash`; `135 W` for `c29`, `c30`,
     `equihash192_7`, `octopus`, and `xelishashv3`; `165 W` for `nexapow`, `verthash`, and `fishhash`; `170 W` for
-    `cn/gpu`, `karlsenhashv2`, `zelhash`, and `beamhash3`.
-  - **RTX 4060 Ti:** `160 W` (`110 W` for `pearlhash`, `165 W` for `zhash`, `176 W` for `equihash192_7`).
+    `cn/gpu`, `karlsenhashv2`, `zelhash`, `beamhash3`, `zhash`, `kawpow`, `evrprogpow`, `firopow`, and `meowpow`.
+  - **RTX 4060 Ti:** `160 W` (`110 W` for `pearlhash`, `176 W` for `equihash192_7`). The `zhash`, `kawpow` and
+    `firopow` pairs ran at the host's enforced `100 W` cap for both miners, below the card's `160 W` default.
 - **Share-counted and special references:**
+  - Linux `qpow` improved in both run orders from `98acb822` to `fca2a99e`. At `250 W`, the GTX 1080 Ti went from
+    `54.82` to `56.54 MH/s` (+3.14%). The earlier peer run on the same card, driver and power cap averaged
+    `145.46 MH/s` with 49 accepted shares. At `175 W`, the RTX 2060 SUPER went from `174.91` to `176.75 MH/s`
+    (+1.05%). Its table row keeps the original paired results because the earlier card throttled during the peer run.
   - `nexapow` (five cards): references are counted from offline-verified loopback-pool shares (`17.59`, `45.72`,
     `44.57`, `53.15`, and `87.02 MH/s` on 1080 Ti, V100, 2060 SUPER, 3060, and 4060 Ti; peer displays can read high).
   - `octopus` (V100): reference counts proxy-accepted shares at epoch 309 (peer displayed `104.6 MH/s`).
+  - `xelishashv3` (Arc B580): reference is the peer's Linux rate displayed on a live pool after tuning (about
+    `2.142 KH/s`, 11 shares accepted across two runs).
+  - `octopus` (RTX 2080 Ti): reference is the peer's displayed rate at the live epoch 311; two peers agree within
+    `1.3%` (`70.50` and `69.62 MH/s`), but one share each in six minutes is too few to count.
   - `equihash192_7` (older NVIDIA): peer reports `Sol/s`, converted to `I/s` via its own `Sol/s`-per-`I/s` ratio.
+    A separate Linux test on one RTX 3060 at `170 W` compared `1b4a2f22` and `04480a57` in both orders.
+    Using 640 threads per group in cached collision rounds 1 and 2 raised the mean from `14.576` to `15.085 I/s`
+    (+3.50%). Each run discarded six warmup samples and averaged nine more. Repeat spread was at most 0.82%.
   - `meowpow` (GTX 1080 Ti): peer mined the larger live DAG; RTX 2060 SUPER and RTX 4060 Ti (8 GB) are unavailable once
     the 4×-epoch DAG exceeds 8 GB (`10.09 GiB` at epoch 291).
-  - `fishhash` / `karlsenhashv2` (RTX 2060 SUPER): uses the card's memory limit (`23.9 MH/s`) because the peer's host
-    card throttled to `450–570 MHz` on memory-bound work.
+  - `firopow` (V100, RTX 3060, RTX 4060 Ti): the peer mined an earlier job (height `600,000`, a `5.10 GiB` DAG) than
+    MoM's `6.58 GiB` terminal-epoch table; on the V100 MoM runs `evrprogpow` (`4.17 GiB`) and `firopow` at `49.36`
+    and `49.38 MH/s`.
   - `pearlhash` V3: compares rank-128 runs at each miner's tuned dimensions, counting identical consensus matrix work.
     V100 uses live runs with independent proof verification (`175/175` proofs accepted).
+    The separate [same-GPU comparison](MORE-GPUS.md#pearlhash-v3-on-the-same-gpu) uses the Linux DPC++ CUDA worker.
+    On the 12 GB RTX 3060 at 170 W, both native builds used M=65536, N=262144 and K=8192. Keeping M and N fixed,
+    the paired SYCL search reached 46.514 TH/s at K=8192 and 47.169 TH/s at K=16384. The latter gained 9.20%
+    over `3f839076` and trailed `98acb822` by 1.23%. On the 8 GB RTX 4060 Ti at 160 W with M=16384 and N=65536,
+    SYCL-native reached 81.186 and 82.204 TH/s at the same two depths. K=16384 gained 3.13% over `3f839076`
+    and trailed `98acb822` by 4.13%. Independent verification passed all 78 captured proofs on the RTX 3060
+    and all 192 on the RTX 4060 Ti, including attempts with new and reused B.
 
 ### Hardware limits
 
@@ -695,42 +828,37 @@ the benchmark table size bounds the rate (`miner/jobs.js` heights):
 
 | Algorithm                   | Random reads per hash            | Item                   | Table at MoM's benchmark height            |
 | --------------------------- | -------------------------------- | ---------------------- | ------------------------------------------ |
-| `etchash`                   | 64                               | 128 B                  | 4.21 GiB (epoch 411)                       |
-| `kawpow`                    | 64                               | 256 B                  | 5.59 GiB (epoch 587)                       |
-| `firopow`                   | 64                               | 256 B                  | 5.10 GiB (epoch 461)                       |
-| `evrprogpow`                | 64                               | 256 B                  | 4.17 GiB (epoch 150)                       |
-| `meowpow`                   | 64                               | 256 B                  | 4.44 GiB (epoch 110, 4x epoch for sizing)  |
-| `octopus`                   | 32                               | 256 B                  | 8.53 GiB (epoch 290)                       |
+| `etchash`                   | 64                               | 128 B                  | 4.38 GiB (epoch 433)                       |
+| `kawpow`                    | 64                               | 256 B                  | 5.87 GiB (epoch 624)                       |
+| `firopow`                   | 64                               | 256 B                  | 6.58 GiB (terminal epoch 650)              |
+| `evrprogpow`                | 64                               | 256 B                  | 4.41 GiB (epoch 180)                       |
+| `meowpow`                   | 64                               | 256 B                  | 10.16 GiB (epoch 293, 4x epoch for sizing) |
+| `octopus`                   | 32                               | 256 B                  | 8.86 GiB (epoch 311)                       |
 | `fishhash`, `karlsenhashv2` | 96 (32 rounds of 3)              | 128 B                  | 4.50 GiB                                   |
-| `autolykos2`                | 33 rows (row i, then 32)         | 32 B                   | 6.45 GiB (height 1806198)                  |
+| `autolykos2`                | 33 rows (row i, then 32)         | 32 B                   | 7.47 GiB (height 1945600)                  |
 | `verthash`                  | 4096, each dependent on the last | 32 B at 16-B alignment | 1.20 GiB (1.59 GiB with one item per line) |
 
-Interpolated random-read memory limits (MH/s) on the probed cards (`fishhash`/`karlsenhashv2` reach `100–101%` where
-three independent lookups per round slightly outrun dependent probe chains):
+Interpolated random-read memory limits (MH/s), listed only where a cell or a note below relies on the limit (a dash:
+the cell cites a measured peer, or the card has no such row). `fishhash`/`karlsenhashv2` run three independent lookups
+per round, which outrun dependent probe chains: MoM reaches up to `106%` of the probe limit (GTX 1080 Ti `105–106%`,
+RTX 3060 `102–103%`), so the column is not a ceiling on those cards:
 
-| GPU        | Probe         | `etchash` | ProgPoW family | `octopus` | `fishhash`, `karlsenhashv2` |
-| ---------- | ------------- | --------- | -------------- | --------- | --------------------------- |
-| 7800 XT    | memcal        | 67.6      | 37.4           | 74.8      | 45.1                        |
-| 2080 Ti    | calib         | 50.3      | 35.6           | 71.1      | 33.5                        |
-| 1080 Ti    | calib (260 W) | 32.5      | 25.1-25.3      | 49.8      | 21.6                        |
-| 1080 Ti    | calib (250 W) | 32.2      | 22.5           | 44.9      | 21.3                        |
-| V100       | calib         | 93.2      | 54.1           | 107.2     | 62.1                        |
-| 2060 SUPER | calib         | 35.9      | 25.7           | -         | 23.9                        |
-| 3060       | calib         | 40.3      | 20.5           | 41.0      | 26.9                        |
-| 4060 Ti    | calib         | 33.5      | 16.7-16.8      | -         | 22.3                        |
+| GPU        | Probe  | `etchash` | ProgPoW family | `octopus` | `fishhash`, `karlsenhashv2` |
+| ---------- | ------ | --------- | -------------- | --------- | --------------------------- |
+| 7800 XT    | memcal | -         | 37.4           | 74.8      | -                           |
+| 2080 Ti    | calib  | -         | 35.6           | -         | -                           |
+| 2060 SUPER | calib  | 35.9      | -              | -         | 23.9                        |
 
-Local and W6800 page-read bounds:
+The 7800 XT and 2080 Ti ProgPoW-family limits (`37.4`, `35.6 MH/s`) and the MORE-GPUS.md `meowpow` rates were
+measured at the former `meowpow` benchmark height `825,000` (a `4.44 GiB` DAG) and stand until re-measured.
+
+Page-read bounds:
 
 - **`octopus`:** page-walk models exclude matrix stages unless hidden by page latency.
   - Arc A770 (Linux): `0.716–0.720 G pages/s` over `8.53 GiB` -> `22.4–22.5 MH/s` bound (final kernel runs at `100.4%`;
-    matrix stages take `11%`).
-  - Arc B580 (Linux/Windows): `1.756–1.766 G pages/s` with compression off -> `55.2 MH/s` bound. Linux's persistent
-    fused kernel reaches `47.43 MH/s` (`86%`, EU-limited alongside page latency); Windows uses the three-kernel route
-    (`44.62 MH/s`, `81%`).
-  - RX 7800 XT: `74.8 MH/s` page bound (`86%`); W6800 (`213 W`): `53.5 MH/s` page bound (`1.711 G pages/s`; MoM's
-    split producer/walker reaches `42.40 MH/s`, `79%` of bound / `80%` of live peer).
-- **`xelishashv3`, Arc B580:** `67,968` stage-3 steps with 5 dependent random 8-byte loads each (`1.77 G reads/s`
-  probe) -> `5.21 KH/s` bound. MoM runs compression-off delayed walks in 18 launches of 512 chains (`3.13 KH/s`, `60%`).
+    matrix stages take `11%`). Reducing Alchemist register pressure below the 254-GRF cliff raised matched Linux
+    release checks at `190 W` against `rel13` from `20.118` to `20.893 MH/s` across ABBA and BAAB (`+3.85%`,
+    `178.5 -> 177.2 W`, `2300 MHz`, `93%` of bound), updating the table.
 
 #### Memory bounds: bucketed solvers
 
@@ -742,54 +870,133 @@ appends (plus stream reads where Intel shares the path), or sparse kernel launch
 | ---------- | ---------------------- | ---------------------------- | ----------------- | ----------------------------------------------- | ------------ |
 | B580       | 451, 360, 378          | 16.4, 26.6                   | 2.08-2.24         | 17.5 (probe 15.5), 14.0                         | 12-22 us     |
 | A770       | 418, 463, 435          | 20.9, 45.5                   | 1.88-2.12         | 13.6, 4.4                                       | 22-30 us     |
-| 5060 Ti    | 426, 423, 377          | 22.1 (20.2 at the cap), 39.0 | 3.0-3.1           | 17.0, 8.6                                       | 7-13 us      |
 | 9060 XT    | 318, 303, 274          | 15.0, -                      | -                 | 13.5, 9.4                                       | -            |
 
 | Cell, Linux          | MoM, ms on the card   | Bound                | Largest passes of the bound, ms                               | MoM / bound                |
 | -------------------- | --------------------- | -------------------- | ------------------------------------------------------------- | -------------------------- |
-| `c30` B580           | 2.81 g/s (356 ms)     | 3.87 g/s (259 ms)    | seed 66 (SipHash), dense rounds 188 (two reads plus appends)  | 73%                        |
-| `c30` A770           | 2.47 g/s (405 ms)     | 3.24 g/s (309 ms)    | seed 79 (appends), dense rounds 225 (two reads plus appends)  | 76%                        |
-| `c30` 5060 Ti        | 4.15 g/s (241 ms)     | 4.90 g/s (204 ms)    | seed 53 (SipHash), dense rounds 148 (stream traffic)          | 85%                        |
-| `c30` 9060 XT        | 3.64 g/s (275 ms)     | 4.07 g/s (246 ms)    | seed 80 (appends), dense rounds 157 (stream traffic)          | 89%                        |
-| `c29` A770           | 5.97 g/s (168 ms)     | 6.06 g/s (165 ms)    | seed 40 (tiled single appends), first two rounds 73           | 98%                        |
+| `c30` B580           | 3.27 g/s (306 ms)     | 3.87 g/s (259 ms)    | seed 66 (SipHash), dense rounds 188 (two reads plus appends)  | 85%                        |
+| `c30` A770           | 2.84 g/s (352 ms)     | 3.24 g/s (309 ms)    | seed 79 (appends), dense rounds 225 (two reads plus appends)  | 88%                        |
+| `c29` A770           | 6.05 g/s (165 ms)     | 6.06 g/s (165 ms)    | seed 40 (tiled single appends), first two rounds 73           | 100%                       |
 | `zhash` B580         | 88.14 Sol/s (22.1 ms) | 81.4 Sol/s (23.9 ms) | generation 5.0 (BLAKE2b), rounds 3.7-5.3 (reads plus appends) | 108% (prior model)         |
 | `equihash192_7` B580 | 21.00 I/s (45.3 ms)   | 23.9 I/s (40.5 ms)   | generation 7.5 (BLAKE2b), rounds 4.3-6.8 (reads plus appends) | 88%                        |
 | `equihash192_7` A770 | 19.51 I/s (50.0 ms)   | 21.1 I/s (46.2 ms)   | generation 8.9 (BLAKE2b), rounds 4.3-8.0 (reads plus appends) | 93% (scaled, not profiled) |
-| `beamhash3` B580     | 29.64 Sol/s (66.3 ms) | 37.9 Sol/s (51.9 ms) | four rounds of 11.5 each (stream traffic)                     | 78%                        |
+| `beamhash3` B580     | 31.77 Sol/s (61.9 ms) | 37.9 Sol/s (51.9 ms) | four rounds of 11.5 each (stream traffic)                     | 84%                        |
 
 Key remaining gaps below `90%`:
 
-- **`c30` B580 (`73%`) / A770 (`76%`) / 5060 Ti (`85%`) / 9060 XT (`89%`):** holding a 64-edge SipHash block per lane
-  accounts for most of the seed gap (`112 vs 66 ms` on B580; `73 vs 53 ms` on 5060 Ti even with warp-staggered 31-slot
-  local storage); sparse rounds (`320` launches) add `19–21 ms`. On A770, 8-byte seed records cut seed time from `120`
-  to `84 ms` at the cost of `2.0 GiB` extra round-0 reads.
-- **`c29` A770 (`98%`):** tiled 512-slot single 8-byte appends reach `41 vs 40 ms` in seed (`64 KiB` local memory
+- **`c30` B580 (`84%`) / A770 (`88%`):** holding a 64-edge SipHash block per lane accounts for most
+  of the seed gap (`112 vs 66 ms` on B580). The device seeds the next graph while the host peels and searches this
+  one, so the graph goes to the host after 46 dense rounds (13-bit buckets; against 64 there, 5060 Ti `+0.46%`, B580
+  `+0.68%`) or 64 (12-bit) plus the few sparse rounds that keep the search inside the next seed (`0`–`9` on average
+  here), not after `320` sparse launches (`19–21 ms`).
+  The host pays for this: one CPU thread peels and searches `1.0`–`1.9 M` edges per graph in `30`–`73 ms`, which is a
+  quarter of a CPU per GPU (5060 Ti and B580 `0.04 -> 0.25`; the 9060 XT `0.53 -> 0.15`, as its busy-wait through the
+  sparse launches is gone), and keeps about `70 MB` of peel scratch per worker thread. A slow or busy host raises the
+  sparse rounds back toward the old depth.
+  `MOM_C30_PROFILE=1` prints the stage times. Dev-build A/Bs against the 0.9.9 pipeline: 5060 Ti `4.15 -> 4.29`,
+  9060 XT `3.62 -> 3.84`, B580 `2.81 -> 2.97 g/s` (`+5.7%`, dev image compiler); release builds in one session: 5060 Ti
+  `4.14 -> 4.42`, 9060 XT `3.62 -> 3.90`, B580 `2.79 -> 2.95`, A770 `2.46 -> 2.71 g/s` (two alternating pairs). On
+  A770, 8-byte seed records cut seed time from `120` to `84 ms` at the cost of `2.0 GiB` extra round-0 reads.
+  Linux release builds with 1,024 work-items per dense trim group instead of 512 improved throughput in both
+  run orders. At `190 W`, the B580 went from `3.204` to `3.244 g/s` (`+1.23%`), and caching early dense-trim bucket
+  rows in Battlemage GRFs further raised matched Linux release checks against `rel13` from `3.251` to `3.273 g/s`
+  (`+0.70%` ABBA, `+0.68%` BAAB, `+0.69%` pooled, exceeding `0.31%` noise in both orders, `190.0 W`, `85%`), updating
+  the table. At `145 W`, the RX 9060 XT
+  went from `3.898` to `4.289 g/s` (`+10.03%`). This exceeds the old `4.07 g/s` estimate, so both OS rows await a
+  new comparison. At `150 W`, the RTX 5060 Ti went from `4.393` to `4.559 g/s` (`+3.79%`).
+- **RX 9060 XT host link (`c29`, `c30`):** the local card sits behind a PCIe 3.0 x2 chipset link (root port `00:1b.4`
+  at `8 GT/s x2`; the card itself reports `32 GT/s x16`), and the slot cannot be changed. `c30` readback runs at about
+  `1.6 GB/s` pinned or not, and a `c29` kernel writes host memory at about `1.8 GB/s`, against the link's `2 GB/s`.
+  Host-transfer-heavy rows on this card are therefore link-bound and are compared on this host only, not read as RDNA4
+  or HIP results.
+- **`c29` A770 (`100%`):** tiled 512-slot single 8-byte appends reach `41 vs 40 ms` in seed (`64 KiB` local memory
   cannot park 16,384 bucket pairs profitably).
 - **`zhash` B580 (`108%`):** the `81.4 Sol/s` model predates parent-bin records and is kept for continuity only.
-- **`equihash192_7` B580 (`88%`) / A770 (`93%`):** A770 stays `memory bound` because its pass time is scaled rather than
-  freshly profiled after shrinking final record sizes.
-- **`beamhash3` B580 (`78%`):** tiled paired-partition rounds 1–3 take `14.2–15.3 ms` vs `11.5 ms` (`75–81%` of stream
+- **`equihash192_7` B580 (`98%`) / A770 (`95%`):** The table retains the earlier profiled passes. On Battlemage G21,
+  one work-group now handles each tiled compact bucket in rounds 0–2. This avoids a second key scan. At `190 W`,
+  Linux release builds measured `22.514` and `23.318 I/s` (`+3.57%`) in an ABBA comparison. After a 12-window
+  preheat, each run discarded six warm-up windows and averaged nine steady 10-second windows. Estimated noise
+  was `0.04%`, and both builds used `5.8%` of one CPU core.
+  On the Linux A770, caching hybrid bucket inputs in local memory for rounds 0–2 raised release throughput
+  from `19.552` to `20.045 I/s` (`+2.52%`) at `190 W`. After one warm-up window per run, three steady windows per
+  run gave gains of `2.42%` and `2.63%` in opposite orders against `0.22%` repeat variation.
+  The README uses the earlier estimates of `23.9 I/s` for B580 and `21.1 I/s` for A770. Both cards remain
+  labeled `memory bound` pending fresh pass profiles.
+- **`beamhash3` B580 (`84%`):** in the earlier profile, tiled paired-partition rounds 1–3 took `14.2–15.3 ms` vs `11.5 ms` (`75–81%` of stream
   bound; key scan, gather, and stores share the pass).
 
 #### Compute bounds
 
-- **`hoohash`, Arc B580 (Linux):** a hash requires `2` BLAKE3 compressions, `3,715` linear terms, `256` zero-nibble
-  steps, and `125` nonlinear terms (`41` exp, `41` sin², `43` rsqrt, `31` FP64 divides). At probe peaks (`193.8 G`
-  uniform linear terms/s, `78.9 G` 64-bit product pairs/s, `4.21 G` BLAKE3/s), integer work alone takes `21.73 ns` ->
-  `46.0 MH/s` bound (assuming FP64 overlaps). MoM's phased filter reaches `11.13 MH/s` (`24%` Linux; `10.48 MH/s`, `23%`
-  Windows); per-lane cursors turn table reads into gathers and stall lanes waiting for subgroup nonlinear evaluations.
+- **`hoohash`, Arc B580 (Linux):** a nonce requires `2` BLAKE3 compressions (the header's first block is constant per
+  job), `3,715` linear terms, `256` zero-nibble steps, and `125` nonlinear terms (`41` exp, `41` sin², `43` rsqrt, `31`
+  FP64 divides). At probe peaks (`193.8 G` uniform linear terms/s, `78.9 G` 64-bit product pairs/s, `4.21 G` BLAKE3/s),
+  integer work alone takes `21.73 ns` -> `46.0 MH/s` bound (assuming FP64 overlaps). MoM's Linux oneAPI G21 phased
+  filter (cursor run form, leading-zero skip, SIMD16 vISA 32x16 MAD and signed MULH linear runs, 3-word reciprocal turn
+  windows, Q46/Q38 periodic cubic with Q36 cutoff, guarded inverse-root divide, and direct FP32 root rebias) raised
+  matched Linux release runs at `190 W` against `rel11` from `18.220` to `40.374 MH/s` (`+121.59%` ABBA and BAAB,
+  repeat spread `<= 0.01%`, `2850 MHz`, `151.3 W`, `3.3-3.4%` CPU; `88%` of the `46.0 MH/s` bound; Windows stays at
+  `10.48 MH/s`, `23%`, measured before the Q22 filter). A subsequent G21 update (pure-INT vISA binary min-mux prefix
+  tree `g21_select16`, branchless `g21_nondiv_fma`, `< 4.0` fast path, `madw`/`addc` turn scaling, lossless 16-byte
+  `G21Entry` table packing, and single-subgroup `wg=16`) raised the Arc B580 dev build at `190 W` from `39.298` to
+  `42.451 MH/s` across opposite run orders (`+8.03%` ABBA, `+8.02%` BAAB; repeat spread `<= 0.02%`, `155.0 W`, `3.2%`
+  CPU), and a follow-up simplification (replacing `g21_select16` with predicated `:ub` byte-region MAD/cursor steps,
+  two `d32x8` coefficient gathers, direct `scaled_bits` shift, and 64-bit `bfn.xac` group packing) further raised it
+  from `42.444` to `45.311 MH/s` (`+6.76%` ABBA, `+6.75%` BAAB; `+6.75%` pooled, repeat spread `<= 0.01%`, `148.5 W`,
+  `3.2-3.4%` CPU). Matched Linux release checks at `190 W` against `rel13` measured `40.371` to `45.312 MH/s`
+  (`+12.24%` ABBA and BAAB, repeat spread `<= 0.01%`, `2850 MHz`, `152.6 -> 149.5 W`, `3.6%` CPU; `99%` of the
+  `46.0 MH/s` bound), updating the table.
+- **`hoohash`, RX 9060 XT (Linux):** routing Linux RDNA2/RDNA4 (`gfx1030`/`gfx1200`/`gfx1201`) through the packed
+  integer phased filter (`wg=32`) raised matched Linux release checks at `145 W` against `rel13` from `20.319` to
+  `31.275 MH/s` (`+53.90%` ABBA, `+53.96%` BAAB, `+53.93%` pooled, repeat spread `<= 0.12%`, `3264 -> 3299 MHz`,
+  `143.8 W`, `2.0%` CPU), updating the table.
 - **`hoohash`, W6800 (`213 W`):** at probe peaks (`376 G` linear terms/s, `244 G` product pairs/s, `10.5 G` BLAKE3/s),
   `10.73 ns/hash` -> `93.2 MH/s` bound. MoM's preloaded unrolled runs reach `21.90 MH/s` (`23%`; same lane-schedule gap).
 
 #### Tensor bounds
 
 - **`pearlhash`, Arc A770 (Linux):** register-only `dpasw` peaks at `123 T MAC/s` (`2000 MHz`, under `190 W`). MoM's
-  fused 256-byte A-band XMX loop reaches `95.80 TH/s` (`78%`; operand loads and power cap limit sustained clocks).
+  fused 256-byte A-band XMX loop reaches `96.80 TH/s` (`79%`; operand loads and power cap limit sustained clocks).
 
 ### Pending references
 
+- **RX 9060 XT `c30`** needs a verified same-card comparison at `145 W`. No tested peer produced a usable result.
+  The Linux release exceeded the old model, so the Windows rate also appears without a percentage.
 - **Arc A770 `hoohash`:** no peer runs HooHash on Intel GPUs; needs a compute bound at the driver's emulated FP64 rate,
-  measured like the B580's.
+  measured like the B580's. Adding the Alchemist integer phased filter raised matched Linux release checks at `190 W`
+  against `rel13` from `7.718` to `23.390 MH/s` (`+203.08%` / `3.03x` across ABBA and BAAB, `189.8 W`, `2150 MHz`),
+  updating the table.
+- **Arc A770 `qpow`:** no peer here runs QPoW offline on Alchemist (one needs its fee servers, another supports only
+  Battlemage). Sharing 5-row products in SIMD8 `field32.h` raised matched Linux release checks at `190 W` against
+  `rel13` from `152.553` to `161.228 MH/s` (`+5.69%` across ABBA and BAAB, `189.9 W`, `2050 MHz`), updating the table.
+- **`qpow` (all cards):** not at a bound. The fastest peer runs `441.83 MH/s` on the RTX 5060 Ti at `150 W`, where MoM
+  reaches `380.19 MH/s`. Absorbing Poseidon2 round constants and centering bias on Linux DPC++ NVPTX (`poseidon2.h`,
+  cutting `sm_120` SASS to `17,222` slots / `29,248` `F132` at `64` regs and `0` spills) raised matched Linux release
+  checks at `150 W` against `rel13` from `377.311` to `380.047 MH/s` (`+0.74%` ABBA, `+0.71%` BAAB, `+0.73%` pooled,
+  repeat spread `<= 0.03%`, identical `2632 MHz`, `150.0 W`, `2.1%` CPU; the published table retains `380.19 MH/s` from
+  the higher-clock baseline run without extrapolation). In a separate MoM run at `150 W` and `2469 MHz`, the DPC++ search averaged `353.97 MH/s`.
+  Nsight Compute measured about `17.4k` executed thread instructions per hash, `64` registers per thread,
+  `93.8%` FMA-heavy pipeline utilization and `0.45%` memory throughput. The profiled launch's cycle count predicts
+  `354.39 MH/s` at that clock, leaving little room for host-side gains in that run. We have no corresponding
+  instruction measurement for the fastest peer. AdaptiveCpp's reflected NVIDIA path reaches `72%` on V100 and `71%`
+  on RTX 2060 SUPER. The RDNA3 assembly path reaches `87%` on RX 7800 XT.
+  The NVIDIA kernel reduces lazily (`kLazy` in `sycl/qpow/poseidon2.h`): its host
+  model differs from the exact search path in `41` of `1.024 x 10^8` counters (`4.0 x 10^-7`, two midstates). Lazy
+  reduction can lose shares. The host checks each stored candidate against its exact hash. Every device field form
+  (negated square and multiply, the internal rows' dot products, the fold after a 96-bit add and the round-constant
+  addition) passes the gate of `tests/native/qpow-field.cpp` (built and run at 6-bit words by `tests/qpow-host.js`).
+  The compiled PTX must equal the host model. Small words give the slip rate per operation (the rows must not slip).
+  `qpow-field qpow-ptx.ptx 8 102400000` compares the model with the exact path (`52.2` predicted, `41` measured).
+  The lazy external-layer fold causes nearly all differences. The internal rows and the fused layer between the third
+  and fourth permutations reduce exactly. The AMD kernel skips the final correction of its
+  reduction (`lazy` in `sycl/qpow/field-amd.h`): its device form differs in `4` of `4.0 x 10^8` counters of the zero
+  and seed-7 midstates (`1.0 x 10^-8`), judged the same way. The Intel kernels (`sycl/qpow/field32.h`) leave one product
+  wrap uncorrected, which every square of `n 2^48` (`0 < n < 2^16`) hits: about `1.6 x 10^-12` per hash (`0` of
+  `1.02 x 10^8` counters in the host model). A subsequent Linux Level Zero SIMD16 update (`field32.h` independent
+  limb-carry sums and signed bounded diagonals) raised the Arc B580 dev build at `190 W` from `134.232` to `138.038 MH/s`
+  across opposite run orders (`+2.77%` ABBA, `+2.90%` BAAB; repeat spread `<= 0.08%`, `174.4 W`) with unchanged product
+  reduction. Matched Linux release checks at `190 W` against `rel11` measured `134.931` to `138.764 MH/s` (`+2.87%`
+  ABBA, `+2.81%` BAAB, `+2.84%` pooled, repeat spread `<= 0.34%`, `175.8 W`, `4.0%` CPU; `124%` of `112.18 MH/s`),
+  updating the table.
 
 ### Rows left below the reference
 
@@ -807,22 +1014,33 @@ pool shares at a small benchmark cost.
   `+9.4%` valid shares on a recorded live Conflux job stream (`49.0 vs 44.8 MH/s`).
 - **RX 9060 XT `octopus` (`94%`, memory bound):** walk alone hits `98.6%` of the page-read calibration; live batch costs
   `1.0%` of bench (`35.52 vs 35.86 MH/s`).
-- **RTX 5060 Ti `karlsenhashv2` (`96%` Linux / `98%` Windows, live batch):** `524,288`-item Linux (`~15 ms`) and
-  `1,048,576`-item Windows (`~30 ms`) batches trade `~1.8–1.9%` bench for `+7–9%` valid shares on ~0.9 Hz block updates.
+- **RTX 5060 Ti `karlsenhashv2` (`98%` Linux / `98%` Windows, live batch):** MoM submits hits of earlier templates and
+  runs up to `4,194,304` items: the Linux release build gives `34.76 MH/s` (v0.9.9 `34.52` in the same session). The
+  Windows cell was measured with the former `1,048,576`-item batch (`~30 ms`) and is not yet re-measured.
 - **RTX 5060 Ti `xelishashv3` (`96%`, memory bound):** stage 3 runs at `99%` of the probe ceiling; stages 1 and 4 take
   the remaining `3%` and share the same DRAM bus.
-- **RTX 5060 Ti `nexapow` (`98%`, IMAD bound):** curve kernels are `IMAD.WIDE`-issue bound (`81–85%` of peak); six
+- **Arc B580 `octopus` (`936%`, live batch):** `4,194,304`-nonce batch (`~0.09 s`) trades `5.4%` bench (`49.00 ->
+  46.35 MH/s`) for `2.7x` valid shares on a recorded live Conflux job stream (`16.0 -> 43.9 MH/s`).
+- **Arc B580 `etchash` (`129%`, live batch):** `4,194,304`-item batch (`~0.15 s`) trades `0.45%` bench
+  (`27.56 -> 27.43 MH/s`) for `+2.5%` valid shares on a recorded MoneroOcean job stream (`26.41 -> 27.06 MH/s`, Poisson
+  noise `2%` per arm). Its Windows cell (`27.55 MH/s`) was measured at the old `33,554,432`-item batch. The Arc A770
+  went from `62,914,560` to `4,194,304` items for `0.24%` bench in an alternating A/B (`28.86/28.89 -> 28.81/28.80
+  MH/s`); its cell keeps the `29.67 MH/s` of an earlier block, as A770 rates move by about `2%` between blocks.
+- **RTX 5060 Ti `nexapow` (`99%`, IMAD bound):** curve kernels are `IMAD.WIDE`-issue bound (`81–85%` of peak); six
   measured levers lost `0.6–21%`.
 - **RTX 5060 Ti `beamhash3` (`94%` Linux / `92%` Windows, cost over benefit):** rounds 1–3 move rows at `89–90%` of copy
   bandwidth while filling the register file (`118` regs/SM), preventing seed overlap; all tested seed/join levers lost.
 
 #### MORE-GPUS.md GPUs
 
+The rates and percentages below record the measurements used for each tuning decision. See [MORE-GPUS.md](MORE-GPUS.md)
+for the latest release measurements, including subsequent changes to shared kernels.
+
 **Cuckoo (`c30`)**
 
-- **RX 7800 XT `c30` (`96%`, atomic bound):** seed is append-bound (`13.1 G/s` on card); 8-byte wide edges
-  (`prefers_c30_wide_edges`, `> 433 GB/s`) now default on and predict `> 2%` gain (unmeasured on this card).
-- **V100 `c30` (`94%`, cost over benefit):** 13-bit two-word pairing needs `64–95 KiB` shared memory, exceeding
+- **RX 7800 XT `c30` (`99%`, atomic bound):** seed is append-bound (`13.1 G/s` on card); 8-byte wide edges
+  (`prefers_c30_wide_edges`, `> 433 GB/s`) are on by default.
+- **V100 `c30` (`96%`, cost over benefit):** 13-bit two-word pairing needs `64–95 KiB` shared memory, exceeding
   AdaptiveCpp CUDA's `48 KiB` SM 7.0 limit; tested FIFO/round/batch levers all lost.
 
 **Equihash (`beamhash3`, `zelhash`, `equihash192_7`, `zhash`)**
@@ -843,14 +1061,18 @@ pool shares at a small benchmark cost.
 
 - **RX 7800 XT `kawpow`/`evrprogpow` (`98%`), GTX 1080 Ti `firopow` (`98%`), V100 `fishhash`/`meowpow` (`98%`),
   W6800 & RX 7800 XT `etchash` (`98%`), RTX 2060 SUPER `kawpow` (`98%`) (cost over benefit):** at or within ~1–2% of
-  peer or random-read ceilings with no shared lever left (evict-first DAG loads on SM 7.5 gained `+0.53%` for `+11.8 W`).
+  the peer with no shared lever left (evict-first DAG loads on SM 7.5 gained `+0.53%` for `+11.8 W`).
 - **V100 `kawpow` (`92%`, cost over benefit):** evict-first DAG loads landed (`+7.5%`); instruction trims save too little
   energy at the `300 W` cap to reach `99%` without Volta-only code.
+- **V100 `etchash` (`99%`):** measured at the `16,777,216`-item batch the wide tier gave it; the default is now bounded
+  to `4,194,304` items (`~45 ms`, against `19.3 s` between ETC jobs) and is not re-measured on the card. Other rented
+  `etchash` rows ran at or below that bound.
 - **RTX 2060 SUPER `etchash` (`97%`, memory bound):** MoM runs at `99.1%` of its card's `35.85 MH/s` random-read limit
   (peer ran on a faster card of the model).
-- **RTX 3060 `karlsenhashv2` (`98%`, live batch):** intentional `524,288`-item Linux live batch.
 - **GTX 1080 Ti `verthash` (`96%`, cost over benefit):** line layout already runs at `98.9%` of the card's bare 4-lane
   dependent-read calibration (`483.94 KH/s`).
+- **RTX 2080 Ti `octopus` (`57%`, open):** measured at `210 W` against two peers at the live epoch; MoM ran its
+  benchmark epoch 290, whose DAG is `3.8%` smaller. No Turing-specific work yet.
 - **W6800 (`80%`), GTX 1080 Ti (`74%`), RTX 3060 (`74%`), V100 (`66%`) `octopus` (cost over benefit):** producer/walker
   split (`+20%` on W6800), DP4A one-wave GEMM (1080 Ti), 32-bit carry (3060), and 16-lane wide walk (`+34.6%` on V100)
   landed; an 800-line NTT prototype on W6800 gained only `+3.9%`, and remaining gaps need per-architecture rewrites.
@@ -861,7 +1083,7 @@ pool shares at a small benchmark cost.
   (cost over benefit):** parallel scratch, merged walk (V100), and 128-byte stage-3 runs landed; optimistic remaining
   shared levers stay below `99%` (4060 Ti is already DRAM-bound on its 128-bit bus).
 - **W6800 (`23%` of bound) and RTX 4060 Ti (no peer) `hoohash` (cost over benefit):** phased filter and preloaded
-  unrolled runs landed; RTX 4060 Ti (`23.62 MH/s`) is well above Ada peer expectations, and further work closes no row.
+  unrolled runs landed; RTX 4060 Ti reached `23.62 MH/s` then and now reaches `31.28 MH/s`.
 - **W6800 (`89%`), RX 7800 XT (`96%`), GTX 1080 Ti (`96%`), RTX 2060 SUPER (`92%`), RTX 3060 (`95%`), RTX 4060 Ti
   (`93%`) `nexapow` (cost over benefit):** GLV/cache/`glv6-hot12` tables, deferred y, split nonce addition, and L2 cache
   hints (`+9.9%` on 4060 Ti) landed; remaining gaps hit `IMAD.WIDE`/VALU or 8 GB VRAM random-read ceilings (`~83.3 MH/s`
