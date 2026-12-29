@@ -47,8 +47,6 @@ static constexpr U256 kGeneratorY{{
     0x483ada77u,
 }};
 
-#include "generator-lut.inc"
-
 inline U256 np_zero() { return U256{}; }
 inline U256 np_one() {
   U256 result{};
@@ -346,7 +344,9 @@ inline unsigned np_window_value(const U256& scalar, const unsigned low, const un
 // the 510-KiB table: as a constant-address-space array it exceeds NVIDIA's 64-KiB constant bank, and ptxas rejects
 // the monolithic search kernel that cards below the staged table's 5 GiB use.
 using GeneratorWindow = U256[255][2];
-inline Point np_generator_mul(const U256& scalar, const GeneratorWindow* table = kGeneratorWindow8) {
+using GeneratorTable = GeneratorWindow[32];
+inline const GeneratorTable& np_generator_table();
+inline Point np_generator_mul(const U256& scalar, const GeneratorWindow* table = np_generator_table()) {
   Point result = np_infinity();
   for (unsigned window = 0; window != 32; ++window) {
     const unsigned digit = np_window_value(scalar, window * 8u, 8u);
@@ -400,6 +400,45 @@ inline Point np_affine(const Point& point) {
   const U256 inverse2 = np_field_square(inverse);
   const U256 inverse3 = np_field_mul(inverse2, inverse);
   return {np_field_mul(point.x, inverse2), np_field_mul(point.y, inverse3), np_one(), false};
+}
+
+// Window r, digit d holds the affine point d * 2^(8 r) * G (x then y, little-endian words). Host only: it is built once
+// at first use (a thread-safe static), kernels take a device copy, and a default argument naming it does not compile
+// in device code.
+inline const GeneratorTable& np_generator_table() {
+  static GeneratorTable table;
+  static const bool built = [] {
+    U256 base_x = kGeneratorX, base_y = kGeneratorY;
+    for (auto& window : table) {
+      // Running sums 1..256 times the base; the second sum is a doubling, which np_add_affine takes (h = r = 0).
+      Point sums[256];
+      U256 prefix[256];
+      Point sum = np_infinity();
+      for (unsigned i = 0; i != 256; ++i) {
+        sums[i] = sum = np_add_affine(sum, base_x, base_y);
+        prefix[i] = i ? np_field_mul(prefix[i - 1], sum.z) : sum.z;
+      }
+      // One inversion per window (Montgomery's batch trick); entry 256 is the next window's base.
+      U256 inverse = np_field_inverse(prefix[255]);
+      for (unsigned i = 256; i-- != 0;) {
+        const U256 z_inverse = i ? np_field_mul(inverse, prefix[i - 1]) : inverse;
+        if (i) inverse = np_field_mul(inverse, sums[i].z);
+        const U256 z_inverse2 = np_field_square(z_inverse);
+        const U256 x = np_field_mul(sums[i].x, z_inverse2);
+        const U256 y = np_field_mul(sums[i].y, np_field_mul(z_inverse2, z_inverse));
+        if (i == 255) {
+          base_x = x;
+          base_y = y;
+        } else {
+          window[i][0] = x;
+          window[i][1] = y;
+        }
+      }
+    }
+    return true;
+  }();
+  (void)built;
+  return table;
 }
 
 // Shift a 256-bit little-endian-word integer right by one bit.
@@ -525,6 +564,67 @@ MOM_NEXAPOW_SHA_ATTR U256 np_rfc6979(const U256& message, const U256& key, unsig
   U256 value{};
   for (unsigned i = 0; i < 8; ++i) value.w[i] = message.w[i];
   const U256 reduced_message = np_reduce_mod(value, kGroupOrder);
+#if defined(MOM_SYCL_INTEL_LAYOUT) && defined(__SYCL_DEVICE_ONLY__)
+  // On Intel IGC, flattening all 16 unrolled SHA-256 compressions bloats .text (>430 KB) and spills
+  // >3 KB per lane at GRF128. Running the 16+ steps through one non-unrolled loop over a single
+  // unrolled compress keeps live state tight and avoids call-frame / private-memory overhead.
+  static constexpr uint32_t algorithm[4] = {
+      0x5363686eu, 0x6f72722bu, 0x53484132u, 0x35362020u,
+  };
+  uint32_t secret[8], reduced[8], v[8], inner[8], outer[8], digest[8]{};
+  for (unsigned i = 0; i < 8; ++i) {
+    secret[i] = key.w[7u - i];
+    reduced[i] = reduced_message.w[7u - i];
+    v[i] = 0x01010101u;
+    inner[i] = initial_inner[i];
+    outer[i] = initial_outer[i];
+  }
+  const unsigned total_steps = 16u + 2u * counter;
+#pragma clang loop unroll(disable)
+  for (unsigned step = 0; step < total_steps; ++step) {
+    uint32_t state[8], block[16]{};
+    const unsigned phase = step < 14u ? (step < 7u ? step : step - 7u) : 5u + (step & 1u);
+    if (phase == 0u) {
+      for (unsigned i = 0; i < 8; ++i) {
+        state[i] = inner[i];
+        block[i] = v[i];
+      }
+      const uint32_t marker = step ? 1u : 0u;
+      block[8] = (marker << 24u) | (secret[0] >> 8u);
+      for (unsigned i = 9; i < 16; ++i) block[i] = (secret[i - 9] << 24u) | (secret[i - 8] >> 8u);
+    } else if (phase == 1u) {
+      for (unsigned i = 0; i < 8; ++i) state[i] = digest[i];
+      block[0] = (secret[7] << 24u) | (reduced[0] >> 8u);
+      for (unsigned i = 1; i < 8; ++i) block[i] = (reduced[i - 1] << 24u) | (reduced[i] >> 8u);
+      block[8] = (reduced[7] << 24u) | (algorithm[0] >> 8u);
+      for (unsigned i = 9; i < 12; ++i) block[i] = (algorithm[i - 9] << 24u) | (algorithm[i - 8] >> 8u);
+      block[12] = (algorithm[3] << 24u) | 0x00800000u;
+      block[15] = 177u * 8u;
+    } else if (phase == 3u || phase == 4u) {
+      const uint32_t pad = phase == 3u ? 0x36363636u : 0x5c5c5c5cu;
+      mom_sha256::init(state);
+      for (unsigned i = 0; i < 16; ++i) block[i] = (i < 8 ? digest[i] : 0u) ^ pad;
+    } else {
+      const bool is_inner = phase == 5u;
+      for (unsigned i = 0; i < 8; ++i) {
+        state[i] = is_inner ? inner[i] : outer[i];
+        block[i] = is_inner ? v[i] : digest[i];
+      }
+      block[8] = 0x80000000u;
+      block[15] = 96u * 8u;
+    }
+    mom_sha256::compress(state, block, ops);
+    if (phase == 3u) {
+      for (unsigned i = 0; i < 8; ++i) inner[i] = state[i];
+    } else if (phase == 4u) {
+      for (unsigned i = 0; i < 8; ++i) outer[i] = state[i];
+    } else if (phase == 6u) {
+      for (unsigned i = 0; i < 8; ++i) v[i] = state[i];
+    } else {
+      for (unsigned i = 0; i < 8; ++i) digest[i] = state[i];
+    }
+  }
+#else
   uint32_t secret[8], reduced[8], hmac_key[8], v[8], inner[8], outer[8];
   for (unsigned i = 0; i < 8; ++i) {
     secret[i] = key.w[7u - i];
@@ -541,6 +641,7 @@ MOM_NEXAPOW_SHA_ATTR U256 np_rfc6979(const U256& message, const U256& key, unsig
   np_hmac32(inner, outer, v, v, ops);
   np_hmac32(inner, outer, v, v, ops);
   for (unsigned i = 0; i < counter; ++i) np_hmac32(inner, outer, v, v, ops);
+#endif
   U256 result{};
   for (unsigned i = 0; i < 8; ++i) result.w[i] = v[7u - i];
   return result;
@@ -562,7 +663,7 @@ inline bool np_challenge(const U256& r, const Point& public_key, const uint8_t m
 
 // Create the deterministic Schnorr signature, rejecting invalid nonce or point outcomes.
 inline bool np_sign(const uint8_t h1[32], const U256& private_key, uint8_t signature[64],
-                    const GeneratorWindow* table = kGeneratorWindow8) {
+                    const GeneratorWindow* table = np_generator_table()) {
   if (!np_valid_scalar(private_key)) return false;
   const Point public_key = np_affine(np_generator_mul(private_key, table));
   for (unsigned counter = 0; counter != 256; ++counter) {
@@ -593,7 +694,7 @@ inline void np_nonce_bytes(const uint8_t header[32], const uint8_t extranonce[8]
 // Run the complete consensus hash/sign/hash chain for one work nonce.
 inline bool np_hash_one(const uint8_t header[32], const uint8_t extranonce[8], const uint64_t miner_nonce,
                         uint8_t final_hash[32], const unsigned extra_bytes = 8u,
-                        const GeneratorWindow* generator = kGeneratorWindow8) {
+                        const GeneratorWindow* generator = np_generator_table()) {
   if (extra_bytes != 0u && extra_bytes != 4u && extra_bytes != 8u) return false;
   uint8_t serialized[49], mining_hash[32], h1[32], signature[64], internal_final[32];
   np_nonce_bytes(header, extranonce, miner_nonce, serialized, extra_bytes);

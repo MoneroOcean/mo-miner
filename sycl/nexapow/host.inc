@@ -10,23 +10,3 @@ static void test_recorded_vector(State& state, const uint8_t* input, uint8_t* ou
   *nonce = kRecordedMinerNonce;
   std::memcpy(output, final_hash, sizeof(final_hash));
 }
-
-// Describe the compiled field policy; AdaptiveCpp selects its representation at device JIT time.
-static const char* staged_field_name(const sycl::device& device) {
-#if defined(MOM_NEXAPOW_SYCL_NATIVE_FIELD)
-  if (mom_is_cuda(device)) return "nvptx-native";
-  return "portable-10x26";
-#elif defined(MOM_NEXAPOW_PORTABLE_FIELD32)
-  (void)device;
-  return "portable-8x32";
-#elif defined(MOM_SYCL_ADAPTIVECPP_CUDA) && !defined(MOM_NEXAPOW_FORCE_PORTABLE)
-  (void)device;
-  return "jit-ptx-or-10x26";
-#elif defined(MOM_NEXAPOW_FIELD_9X29)
-  (void)device;
-  return "portable-9x29";
-#else
-  (void)device;
-  return "portable-10x26";
-#endif
-}
