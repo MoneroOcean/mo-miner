@@ -36,7 +36,7 @@ namespace mom_hoohash {
 struct Result {
   uint32_t offset;
 };
-template <unsigned RunForm> class SearchKernel;
+template <unsigned RunForm, bool EmulatedFp64> class SearchKernel;
 
 // Canonical host recomputation must not inherit a caller's nondefault rounding mode.
 class RoundingToNearest {
@@ -56,92 +56,130 @@ public:
 
 static constexpr unsigned MAX_FILTER_RETRIES = 8;
 // The device test compares this many filter digests with canonical math. A lowering fault differs on most of them;
-// one on fewer than about 0.3% of nonces passes unseen. The filter's approximations differ on about one nonce in 3e7
-// and a device whose FP64 division is not correctly rounded on a few in 1e5 (Arc B580: 13 of 524,288), so a test
-// passes with up to CHECK_TOLERANCE differences.
-static constexpr unsigned CHECK_NONCES = 1024, CHECK_TOLERANCE = 2;
+// one on fewer than about 0.5% of nonces passes unseen. The filter's Q22 sums differ on about one nonce in 5,000 and
+// a device whose FP64 division is not correctly rounded on a few in 1e5 (Arc B580: 13 of 524,288), so about 0.2
+// differences are expected and a test passes with up to CHECK_TOLERANCE; more fail a sound device about once in 6e6.
+static constexpr unsigned CHECK_NONCES = 1024, CHECK_TOLERANCE = 5;
 
-// Runs of PHASED_WINDOW linear steps per nonlinear evaluation, by architecture; one off NVIDIA.
-static unsigned phased_runs(const sycl::device& device) {
-  int sm = 0;
-#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
-  sm = mom::nvidia::compute_capability(device);
-#else
-  (void)device;
+// Runs of PHASED_WINDOW linear steps per nonlinear evaluation and how they issue their steps (PhasedRunForm), by
+// architecture; one looped run elsewhere.
+struct PhasedShape {
+  unsigned runs = 1, form = PHASED_RUN_LOOP; // G21 uses its own fixed schedule.
+  bool emulated_fp64 = false;
+};
+static PhasedShape phased_shape(const sycl::device& device) {
+#if defined(_WIN32)
+  // The Windows B580 fails the filter check with the two-run SG16 default. Keep one looped run on G21.
+  if (mom_is_bmg_g21(device)) return {};
 #endif
-  return mom::nvidia::hoohash_tuning(sm).runs;
-}
-
-// How the linear runs issue their steps (PhasedRunForm), by architecture.
-static unsigned phased_run_form(const sycl::device& device) {
-  uint32_t form = PHASED_RUN_LOOP;
+  PhasedShape shape;
+#if defined(MOM_SYCL_HAS_CUDA) || defined(MOM_SYCL_ADAPTIVECPP_CUDA)
+  const auto tuning = mom::nvidia::hoohash_tuning(mom::nvidia::compute_capability(device));
+  shape = {tuning.runs, tuning.run_form};
+#endif
+  // Battlemage with the Q22 sums, Arc B580 (190 W), ABBA: one looped run 13.41 -> two preloaded 17.31 MH/s (+29.1 %).
+  if (mom_is_bmg(device)) {
+    shape = {2, PHASED_RUN_PRELOADED};
+#if defined(MOM_HOOHASH_G21)
+    if (mom_is_bmg_g21(device)) shape.form = PHASED_RUN_G21;
+#endif
+  }
 #if defined(MOM_SYCL_ADAPTIVECPP) && defined(MOM_SYCL_HAS_HIP)
   try {
     sycl::queue queue{device};
     std::string architecture;
-    if (mom_is_hip(device) && mom::hip_queue_architecture(queue, architecture, nullptr))
-      form = mom::amd::hoohash_run_form(architecture);
+    if (mom_is_hip(device) && mom::hip_queue_architecture(queue, architecture, nullptr)) {
+      const auto amd = mom::amd::hoohash_shape(architecture);
+      shape = {amd.runs, amd.form};
+#if defined(MOM_HOOHASH_RDNA)
+      const auto arch = mom::amd::base_architecture(architecture);
+      if (arch == "gfx1200" || arch == "gfx1201" || arch == "gfx1030") shape = {2, PHASED_RUN_RDNA};
+#endif
+    }
   } catch (...) {
     // Optional performance information must not make an otherwise usable device fail.
   }
-#else
-  (void)device;
 #endif
-  return form;
+  // The worker enables NEO_FP64_EMULATION, so even Alchemist reports aspect::fp64 here.
+  shape.emulated_fp64 = mom_is_linux_alchemist(device, /*allow_emulated_fp64=*/true);
+  return shape;
 }
 
-class State {
-public:
-  sycl::device device;
-  sycl::queue queue;
+struct State : MomInOrderState {
+  PhasedShape shape;
   unsigned workgroup;
-  unsigned runs, run_form;
   UsmPtr<double> matrix;
   double canonical_matrix[4096]{};
-  UsmPtr<uint64_t> scaled;
+  UsmPtr<uint32_t> scaled;
   UsmPtr<PhasedEntry> exp_table, sin2_table;
-  UsmPtr<uint8_t> input, target, digests;
+#if defined(MOM_HOOHASH_G21) || defined(MOM_HOOHASH_RDNA)
+  UsmPtr<G21Entry> exp_g21, sin2_g21;
+#endif
+  UsmPtr<uint8_t> input, digests;
+  UsmPtr<uint32_t> target; // little-endian words
   UsmPtr<Result> result;
-  std::mutex mutex;
+  Header header{};
   uint8_t matrix_seed[32]{};
   bool matrix_ready = false, filter_checked = false;
+
   // Require FP64/device USM and upload the immutable function tables once per device.
   explicit State(const std::string& dev_str)
-      : device(get_dev(dev_str)), queue(device, sycl::property_list{sycl::property::queue::in_order{}}),
-        // 256 is admitted only as an explicit override; the defaults stop at 128.
+      : MomInOrderState(dev_str),
+        shape(phased_shape(device)),
+        // 256 is admitted only as an explicit override; G21 uses one SIMD16 sub-group per work-group
+        // so finished sub-groups retire without waiting on sibling sub-groups.
         workgroup(sycl_env_workgroup(device, "MOM_HOOHASH_WORKGROUP", {1, 2, 4, 8, 16, 32, 64, 128, 256},
-                                     mom_is_cuda(device) ? 128 : 64)),
-        runs(phased_runs(device)), run_form(phased_run_form(device)) {
+#if defined(MOM_HOOHASH_RDNA)
+                                     shape.form == PHASED_RUN_RDNA ? 32 :
+#endif
+                                     mom_is_cuda(device) ? 128 : shape.form == PHASED_RUN_G21 ? 16 : 64)) {
     if (!device.has(sycl::aspect::fp64) || !mom_has_usm_device(device))
       throw std::string("hoohash requires FP64 and SYCL device USM");
     const char* const failure = "Can't allocate hoohash buffers";
     constexpr size_t entries = size_t{1} << PHASED_LUT_BITS;
     matrix = mom_usm_alloc<double>(queue, 4096, false, failure);
-    scaled = mom_usm_alloc<uint64_t>(queue, PHASED_TABLE, false, failure);
-    exp_table = mom_usm_alloc<PhasedEntry>(queue, entries, false, failure);
-    sin2_table = mom_usm_alloc<PhasedEntry>(queue, entries, false, failure);
-    input = mom_usm_alloc<uint8_t>(queue, 72, false, failure);
-    target = mom_usm_alloc<uint8_t>(queue, 32, false, failure);
+    scaled = mom_usm_alloc<uint32_t>(queue, PHASED_TABLE, false, failure);
+    if (shape.emulated_fp64) input = mom_usm_alloc<uint8_t>(queue, 72, false, failure);
+    target = mom_usm_alloc<uint32_t>(queue, 8, false, failure);
     digests = mom_usm_alloc<uint8_t>(queue, size_t{CHECK_NONCES} * HASH_LEN, false, failure);
     result = mom_usm_alloc<Result>(queue, 1, false, failure);
     auto exp_host = std::make_unique<PhasedEntry[]>(entries);
     auto sin2_host = std::make_unique<PhasedEntry[]>(entries);
     phased_fill_tables(exp_host.get(), sin2_host.get());
     MomSyclHostTransferGuard host_transfers(queue, "hoohash table uploads");
-    queue.memcpy(exp_table, exp_host.get(), sizeof(PhasedEntry) * entries);
-    sycl_wait_and_throw(queue.memcpy(sin2_table, sin2_host.get(), sizeof(PhasedEntry) * entries), device);
+#if defined(MOM_HOOHASH_G21) || defined(MOM_HOOHASH_RDNA)
+#if defined(MOM_HOOHASH_G21)
+    if (shape.form == PHASED_RUN_G21) {
+#else
+    if (shape.form == PHASED_RUN_RDNA) {
+#endif
+      exp_g21 = mom_usm_alloc<G21Entry>(queue, entries, false, failure);
+      sin2_g21 = mom_usm_alloc<G21Entry>(queue, entries, false, failure);
+      auto exp_packed = std::make_unique<G21Entry[]>(entries);
+      auto sin2_packed = std::make_unique<G21Entry[]>(entries);
+      for (size_t i = 0; i < entries; ++i) {
+        exp_packed[i] = g21_pack_entry(exp_host[i]);
+        sin2_packed[i] = g21_pack_entry(sin2_host[i]);
+      }
+      queue.memcpy(exp_g21, exp_packed.get(), sizeof(G21Entry) * entries);
+      sycl_wait_and_throw(queue.memcpy(sin2_g21, sin2_packed.get(), sizeof(G21Entry) * entries), device);
+    } else
+#endif
+    {
+      exp_table = mom_usm_alloc<PhasedEntry>(queue, entries, false, failure);
+      sin2_table = mom_usm_alloc<PhasedEntry>(queue, entries, false, failure);
+      queue.memcpy(exp_table, exp_host.get(), sizeof(PhasedEntry) * entries);
+      sycl_wait_and_throw(queue.memcpy(sin2_table, sin2_host.get(), sizeof(PhasedEntry) * entries), device);
+    }
   }
 
-  // Drain accepted work before the members release device storage; teardown cannot throw.
-  ~State() {
-    sycl_cleanup_noexcept("hoohash wait", [&] { queue.wait_and_throw(); });
-  }
+  ~State() { drainForCleanup("hoohash wait"); }
 };
 
 // Release device state before the compiler runtime unloads without escaping exceptions.
 void hoohash_cleanup_states() noexcept { clearPersistentDeviceStates<State>("hoohash"); }
 
-// Append the little-endian nonce and derive the first digest plus its big-endian word XOR.
+// Alchemist keeps the byte BLAKE3 path and indexed nibbles across emulated FP64 calls.
 inline uint32_t prepare_first(const uint8_t* input, uint64_t nonce, uint8_t first[32]) {
   uint8_t pre[80];
   for (unsigned i = 0; i < 72; ++i) pre[i] = input[i];
@@ -154,41 +192,147 @@ inline uint32_t prepare_first(const uint8_t* input, uint64_t nonce, uint8_t firs
   return hash_mod;
 }
 
+inline __attribute__((always_inline)) void
+filter_emulated(const uint8_t* input, uint64_t nonce, const double* matrix, const uint32_t* scaled,
+                const PhasedEntry* exp_table, const PhasedEntry* sin2_table, uint8_t out[32]) {
+  uint8_t first[32];
+  const uint32_t hash_mod = prepare_first(input, nonce, first);
+  // Nibble j of the hash is nibble j & 15 of word j >> 4, most significant first.
+  uint64_t nibbles[4];
+  for (unsigned i = 0; i < 4; ++i) {
+    uint64_t word = 0;
+    for (unsigned j = 0; j < 8; ++j) word = word << 8 | first[8 * i + j];
+    nibbles[i] = word;
+  }
+  uint64_t sums[4]{};
+#if defined(MOM_HOOHASH_ACM)
+  acm_mix(nibbles, hash_mod, nonce, matrix, scaled, exp_table, sin2_table, sums);
+#else
+  mix_phased<PHASED_RUN_LOOP, true>(nibbles, hash_mod, nonce, matrix, scaled, exp_table, sin2_table, 1, sums);
+#endif
+  uint8_t mixed[32];
+  for (unsigned i = 0; i < 32; ++i) mixed[i] = first[i] ^ static_cast<uint8_t>(sums[3 - i / 8] >> (56 - 8 * (i & 7)));
+  blake3_dev(out, 32, mixed, 32);
+}
+
+template <unsigned RunForm>
+inline uint32_t phased_bswap(uint32_t w) {
+#if defined(MOM_HOOHASH_G21)
+  if constexpr (RunForm == PHASED_RUN_G21) return g21_bswap(w);
+#endif
+  return w >> 24 | (w >> 8 & 0xff00u) | (w << 8 & 0xff0000u) | w << 24;
+}
+
+// Hash the nonce-bearing tail, then read each group of eight digest bytes most significant nibble first.
+template <unsigned RunForm, typename Table = PhasedEntry>
+inline __attribute__((always_inline)) void
+filter_phased(const Header& header, uint64_t nonce, const double* matrix, const uint32_t* scaled,
+              const Table* exp_table, const Table* sin2_table, uint32_t runs, uint32_t out[8]) {
+  const uint32_t tail[16] = {header.tail0, header.tail1, static_cast<uint32_t>(nonce),
+                             static_cast<uint32_t>(nonce >> 32)};
+  uint32_t first[8], folded = 0;
+  b3_fixed(first, header.cv, tail, 16, 10);
+  for (unsigned i = 0; i < 8; ++i) folded ^= first[i];
+  const auto pack = [&](unsigned i) {
+    return static_cast<uint64_t>(phased_bswap<RunForm>(first[2 * i])) << 32 | phased_bswap<RunForm>(first[2 * i + 1]);
+  };
+  const uint64_t nibbles[4] = {pack(0), pack(1), pack(2), pack(3)};
+  uint64_t sums[4]{};
+#if defined(MOM_HOOHASH_G21)
+  if constexpr (RunForm == PHASED_RUN_G21)
+    mix_g21<RunForm>(nibbles, phased_bswap<RunForm>(folded), nonce, matrix, scaled, exp_table, sin2_table, sums);
+  else
+#elif defined(MOM_HOOHASH_RDNA)
+  if constexpr (RunForm == PHASED_RUN_RDNA)
+    mix_rdna(nibbles, phased_bswap<RunForm>(folded), nonce, matrix, scaled, exp_table, sin2_table, sums);
+  else
+#endif
+    mix_phased<RunForm, false>(nibbles, phased_bswap<RunForm>(folded), nonce, matrix, scaled, exp_table, sin2_table,
+                               runs, sums);
+
+  // Recover the first digest from the packed words, so it need not stay live through the matrix loop.
+  uint32_t mixed[16]{};
+  const auto unpack = [&](unsigned i) {
+    const uint64_t word = nibbles[i] ^ sums[3 - i];
+    mixed[2 * i] = phased_bswap<RunForm>(static_cast<uint32_t>(word >> 32));
+    mixed[2 * i + 1] = phased_bswap<RunForm>(static_cast<uint32_t>(word));
+  };
+  unpack(0);
+  unpack(1);
+  unpack(2);
+  unpack(3);
+  b3_fixed(out, B3_IV, mixed, 32, 11);
+}
+
+inline bool meets_target(const uint32_t hash[8], const uint32_t target[8]) {
+  for (int i = 7; i >= 0; --i) {
+    if (hash[i] != target[i]) return hash[i] < target[i];
+  }
+  return true;
+}
+
 // Retain the earliest filter candidate so host rejection can resume the remaining range. With `digests` the kernel
 // stores every nonce's filter digest instead, so the device test runs the code that mines.
-template <unsigned RunForm>
+template <unsigned RunForm, bool EmulatedFp64 = false>
 static sycl::event search_form(State& s, uint64_t first_nonce, unsigned count, uint8_t* digests) {
   const double* matrix = s.matrix;
-  const uint64_t* scaled = s.scaled;
+  const uint32_t* scaled = s.scaled;
   const PhasedEntry* exp_table = s.exp_table;
   const PhasedEntry* sin2_table = s.sin2_table;
+#if defined(MOM_HOOHASH_G21) || defined(MOM_HOOHASH_RDNA)
+  const G21Entry* exp_g21 = s.exp_g21;
+  const G21Entry* sin2_g21 = s.sin2_g21;
+#endif
   const uint8_t* input = s.input;
-  const uint8_t* target = s.target;
+  const Header header = s.header;
+  const uint32_t* target = s.target;
   Result* result = s.result;
-  const uint32_t runs = s.runs;
+  const uint32_t runs = s.shape.runs;
   const size_t global = mom_round_up_size(count, s.workgroup);
   return s.queue.submit([&](sycl::handler& h) {
-    h.parallel_for<SearchKernel<RunForm>>(sycl::nd_range<1>(global, s.workgroup),
-                                          [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
+    const sycl::nd_range<1> range(global, s.workgroup);
+    using Kernel = SearchKernel<RunForm, EmulatedFp64>;
+    const auto search_item = [=](sycl::nd_item<1> item) MOM_SYCL_KERNEL_ARGS_RESTRICT {
       const size_t id = item.get_global_linear_id();
       if (id >= count) return;
       const uint64_t nonce = first_nonce + id;
-      uint8_t first[32], out[32];
-      const uint32_t hash_mod = prepare_first(input, nonce, first);
-      filter_phased<RunForm>(first, hash_mod, nonce, matrix, scaled, exp_table, sin2_table, runs, out);
+      uint32_t out[8];
+      if constexpr (EmulatedFp64)
+        filter_emulated(input, nonce, matrix, scaled, exp_table, sin2_table, reinterpret_cast<uint8_t*>(out));
+#if defined(MOM_HOOHASH_G21)
+      else if constexpr (RunForm == PHASED_RUN_G21)
+        filter_phased<RunForm>(header, nonce, matrix, scaled, exp_g21, sin2_g21, runs, out);
+#elif defined(MOM_HOOHASH_RDNA)
+      else if constexpr (RunForm == PHASED_RUN_RDNA)
+        filter_phased<RunForm>(header, nonce, matrix, scaled, exp_g21, sin2_g21, runs, out);
+#endif
+      else filter_phased<RunForm>(header, nonce, matrix, scaled, exp_table, sin2_table, runs, out);
       if (digests) {
-        for (unsigned i = 0; i < HASH_LEN; ++i) digests[id * HASH_LEN + i] = out[i];
-      } else if (mom_meets_target_le(out, target)) {
+        for (unsigned i = 0; i < 8; ++i) store32_le_dev(digests + id * HASH_LEN + 4 * i, out[i]);
+      } else if (meets_target(out, target)) {
         using Atomic = sycl::atomic_ref<uint32_t, sycl::memory_order::relaxed, sycl::memory_scope::device,
                                         sycl::access::address_space::global_space>;
         Atomic(result->offset).fetch_min(static_cast<uint32_t>(id));
       }
-    });
+    };
+    // Both preloaded forms request SIMD16 on Battlemage. Without the pin IGC picks SIMD32; Alchemist keeps SIMD8.
+    if constexpr (RunForm == PHASED_RUN_PRELOADED || RunForm == PHASED_RUN_G21)
+      h.parallel_for<Kernel>(range, [=](sycl::nd_item<1> item)
+                                        MOM_REQD_SG_16 MOM_SYCL_KERNEL_ARGS_RESTRICT { search_item(item); });
+    else h.parallel_for<Kernel>(range, search_item);
   });
 }
 
 static sycl::event search(State& s, uint64_t first_nonce, unsigned count, uint8_t* digests = nullptr) {
-  if (s.run_form == PHASED_RUN_PRELOADED) return search_form<PHASED_RUN_PRELOADED>(s, first_nonce, count, digests);
+#if defined(__linux__) && defined(PEARLHASH_ESIMD) && !defined(MOM_SYCL_ADAPTIVECPP)
+  if (s.shape.emulated_fp64) return search_form<PHASED_RUN_LOOP, true>(s, first_nonce, count, digests);
+#endif
+#if defined(MOM_HOOHASH_G21)
+  if (s.shape.form == PHASED_RUN_G21) return search_form<PHASED_RUN_G21>(s, first_nonce, count, digests);
+#elif defined(MOM_HOOHASH_RDNA)
+  if (s.shape.form == PHASED_RUN_RDNA) return search_form<PHASED_RUN_RDNA>(s, first_nonce, count, digests);
+#endif
+  if (s.shape.form == PHASED_RUN_PRELOADED) return search_form<PHASED_RUN_PRELOADED>(s, first_nonce, count, digests);
   return search_form<PHASED_RUN_LOOP>(s, first_nonce, count, digests);
 }
 
@@ -222,21 +366,22 @@ int hoohash(unsigned, uint32_t, const uint8_t* input, unsigned input_size, uint8
   RoundingToNearest rounding;
   State& state = persistentDeviceState<State>(dev_str);
   std::lock_guard<std::mutex> lock(state.mutex);
-  std::unique_ptr<uint64_t[]> scaled;
+  std::unique_ptr<uint32_t[]> scaled;
   MomSyclHostTransferGuard host_transfers(state.queue, "hoohash host transfers");
   if (!state.matrix_ready || std::memcmp(state.matrix_seed, input, 32)) {
     state.matrix_ready = false;
     mom_hoohash_make_matrix(input, state.canonical_matrix);
     state.queue.memcpy(state.matrix, state.canonical_matrix, sizeof(state.canonical_matrix));
-    // The linear coefficients in Q54; an entry is below 2^61 and the spare entries stay zero.
-    scaled = std::make_unique<uint64_t[]>(PHASED_TABLE);
-    for (unsigned k = 0; k < 4096; ++k) scaled[k] = static_cast<uint64_t>(state.canonical_matrix[k] * .0001 * 0x1p54);
-    sycl_wait_and_throw(state.queue.memcpy(state.scaled, scaled.get(), sizeof(uint64_t) * PHASED_TABLE), state.device);
+    // The spare entries stay zero.
+    scaled = std::make_unique<uint32_t[]>(PHASED_TABLE);
+    for (unsigned k = 0; k < 4096; ++k) scaled[k] = phased_coefficient(state.canonical_matrix[k]);
+    sycl_wait_and_throw(state.queue.memcpy(state.scaled, scaled.get(), sizeof(uint32_t) * PHASED_TABLE), state.device);
     std::memcpy(state.matrix_seed, input, 32);
     state.matrix_ready = true;
   }
-  state.queue.memcpy(state.input, input, 72);
   state.queue.memcpy(state.target, target, 32);
+  if (state.shape.emulated_fp64) state.queue.memcpy(state.input, input, 72);
+  else state.header = prepare_header(input);
   // A mis-lowered search kernel would report the full rate and never find a share: prove it once per device first.
   if (is_test || !state.filter_checked) {
     check_filter(state, input, *pnonce, dev_str);
