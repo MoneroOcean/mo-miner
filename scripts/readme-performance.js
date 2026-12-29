@@ -113,12 +113,12 @@ if (require.main === module) {
   const [ file = "README.md", platform ] = process.argv.slice(2);
   const rows = readPerformanceFile(file);
   const selected = platform
-    ? rows.filter((row) => row.performance[platform]).map((row) => ({ algo: row.algo, ...row.performance[platform] }))
+    ? rows.filter((row) => row.performance[platform]).map((row) => ({ algo: row.algo,
+      ...(row.variant === undefined ? {} : { variant: row.variant }), ...row.performance[platform] }))
     : rows;
   process.stdout.write(`${JSON.stringify(selected, null, 2)}\n`);
 }
 
 module.exports = {
-  algoVariants, appendOutputTail, maxCapturedOutput, parseRate, parseReadmePerformance, platformColumns,
-  readPerformanceFile, reportedRates,
+  appendOutputTail, maxCapturedOutput, parseRate, parseReadmePerformance, platformColumns, reportedRates,
 };

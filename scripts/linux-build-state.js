@@ -8,7 +8,8 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
-const { fileHash, walk, sourceInputs, buildDependencies } = require("./build-source-inputs");
+const { checkBuild, fileHash, walk, sourceInputs, buildDependencies, sha256Text, isPlainFile } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
 /** @typedef {Record<string, string>} Hashes */
 /** @typedef {{name: string, deps: string[] | null, depfile?: string}} ObjectDependencies */
 /** @typedef {{content: string, dependencies: string | null}} ObjectHashes */
@@ -38,9 +39,8 @@ if (operation === "merge-deps") {
     if (!rule || /[$#]/.test(text)) { throw new Error("Malformed SYCL dependency rule"); }
     return { target: rule[1], tokens: rule[2]?.match(/(?:\\.|[^\s])+/g) || []};
   });
-  if (!rules[0] || rules.some(rule => rule.target !== rules[0]?.target || !rule.tokens.length)) {
-    throw new Error("Inconsistent SYCL dependency targets");
-  }
+  ensure(rules[0] && !rules.some(rule => rule.target !== rules[0]?.target || !rule.tokens.length),
+    "Inconsistent SYCL dependency targets");
   const output = names[0];
   if (!output) { throw new Error("Missing SYCL dependency output"); }
   fs.writeFileSync(output, rules[0].target + ": " + [ ...new Set(rules.flatMap(rule => rule.tokens)) ].join(" ") +
@@ -60,9 +60,13 @@ if (build !== path.join(root, "build") || (fs.existsSync(build) && fs.lstatSync(
 }
 const receipt = path.join(build, ".mom-content-state.json");
 const pending = path.join(build, ".mom-content-pending.json");
+const addon = path.join(build, "Release/mom.node");
 
-/** @param {import("node:crypto").BinaryLike} value */
-const hash = value => crypto.createHash("sha256").update(value).digest("hex");
+/** @param {string} name */
+function optionalHash(name) { return fs.existsSync(name) ? fileHash(name) : null; }
+
+/** @param {string} command @param {string[]} args */
+function query(command, args) { return execFileSync(command, args, { encoding: "utf8" }).trim(); }
 
 function assertOutputTree() {
   for (const leaf of [ "Release", ".deps" ]) {
@@ -75,8 +79,6 @@ function assertOutputTree() {
   }
 }
 assertOutputTree();
-
-function inputs() { return sourceInputs(root); }
 
 /** @param {string} name @param {boolean} [filesOnly] @returns {string[] | null} */
 function optionalSdkMetadata(name, filesOnly = false) {
@@ -95,7 +97,7 @@ function optionalSdkMetadata(name, filesOnly = false) {
 
 /** @param {string} command */
 function toolIdentity(command) {
-  const selected = command.includes("/") ? command : execFileSync("sh", [ "-c", 'command -v "$1"', "sh", command ], { encoding: "utf8" }).trim();
+  const selected = command.includes("/") ? command : query("sh", [ "-c", 'command -v "$1"', "sh", command ]);
   const real = fs.realpathSync(selected);
   const prefix = path.dirname(path.dirname(real));
   const selectedPrefix = path.dirname(path.dirname(path.resolve(selected)));
@@ -135,7 +137,7 @@ function toolIdentity(command) {
           for (const key of [ "default-clang", "default-cpu-cxx" ]) {
             const driver = config[key];
             if (typeof driver === "string" && fs.existsSync(driver) && fs.realpathSync(driver) !== real) {
-              sdk["driver:" + driver] = hash(JSON.stringify(toolIdentity(driver)));
+              sdk["driver:" + driver] = sha256Text(JSON.stringify(toolIdentity(driver)));
             }
           }
         }
@@ -173,14 +175,12 @@ function configuration() {
   const deviceTools = [];
   /** @type {{root: string, real: string, libdevice: Hashes} | null} */
   let cudaSdk = null;
-  if (process.env["MOM_INTEL_AOT_DEVICE"]) { deviceTools.push(toolIdentity("/usr/bin/ocloc")); }
-  if ((process.env["MOM_COMBINED_TARGETS"] || "").includes("nvidia") || process.env["MOM_ADAPTIVE_BACKEND"] === "cuda") {
-    for (const command of [ "ptxas", "nvlink" ]) {
-      try { deviceTools.push(toolIdentity(command)); } catch { deviceTools.push({ command, missing: true }); }
-    }
-    const selectedRoot = process.env["CUDA_PATH"] || process.env["CUDA_HOME"] || "/usr/local/cuda";
-    const libdevice = path.join(selectedRoot, "nvvm/libdevice");
-    if (!fs.existsSync(libdevice)) { throw new Error("Selected CUDA SDK is missing nvvm/libdevice"); }
+  /** @type {{root: string, real: string, libdevice: Hashes, ptxas: unknown} | null} */
+  let sm120aSdk = null;
+  /** @param {string} root @param {string} label */
+  const cudaRoot = (root, label) => {
+    const libdevice = path.join(root, "nvvm/libdevice");
+    if (!fs.existsSync(libdevice)) { throw new Error(label + " is missing nvvm/libdevice"); }
     /** @type {Hashes} */
     const bitcode = {};
     // Device math bitcode is consumed implicitly by Clang, not recorded by -MD. Hash only
@@ -188,22 +188,34 @@ function configuration() {
     for (const name of fs.readdirSync(libdevice).sort()) {
       if (/^libdevice.*\.bc$/.test(name)) { bitcode[name] = fileHash(path.join(libdevice, name)); }
     }
-    if (!Object.keys(bitcode).length) { throw new Error("Selected CUDA SDK has no libdevice bitcode"); }
-    cudaSdk = { root: selectedRoot, real: fs.realpathSync(selectedRoot), libdevice: bitcode };
+    if (!Object.keys(bitcode).length) { throw new Error(label + " has no libdevice bitcode"); }
+    return { root, real: fs.realpathSync(root), libdevice: bitcode };
+  };
+  if (process.env["MOM_INTEL_AOT_DEVICE"]) { deviceTools.push(toolIdentity("/usr/bin/ocloc")); }
+  if ((process.env["MOM_COMBINED_TARGETS"] || "").includes("nvidia") || process.env["MOM_ADAPTIVE_BACKEND"] === "cuda") {
+    for (const command of [ "ptxas", "nvlink" ]) {
+      try { deviceTools.push(toolIdentity(command)); } catch { deviceTools.push({ command, missing: true }); }
+    }
+    cudaSdk = cudaRoot(process.env["CUDA_PATH"] || process.env["CUDA_HOME"] || "/usr/local/cuda", "Selected CUDA SDK");
+    // cxx-combined.sh compiles the PearlHash V4 search with this toolchain, or a stub without it.
+    const sm120a = process.env["MOM_SM120A_CUDA_ROOT"];
+    if (sm120a) {
+      sm120aSdk = { ...cudaRoot(sm120a, "MOM_SM120A_CUDA_ROOT"), ptxas: toolIdentity(path.join(sm120a, "bin/ptxas")) };
+    }
   }
-  return hash(JSON.stringify({ identity, node: process.versions, arch: process.arch, env, npmConfig,
-    nodeGyp, nodeGypVersion: execFileSync("node-gyp", [ "--version" ], { encoding: "utf8" }).trim(),
+  return sha256Text(JSON.stringify({ identity, node: process.versions, arch: process.arch, env, npmConfig,
+    nodeGyp, nodeGypVersion: query("node-gyp", [ "--version" ]),
     gypInputs: [ ...customGypInputs, path.join(nodeGypRoot, "addon.gypi"), path.join(nodeGypRoot, "package.json") ]
-      .map(name => fs.existsSync(name) ? fileHash(name) : null),
-    deviceTools, cudaSdk,
+      .map(optionalHash),
+    deviceTools, cudaSdk, sm120aSdk,
     nativeCpu: fs.existsSync("/proc/cpuinfo") ? (fs.readFileSync("/proc/cpuinfo", "utf8").split("\n\n")[0] || "")
       .split("\n").filter(line => /^(vendor_id|cpu family|model\s|model name|stepping|flags)\s*:/.test(line)) : [],
     nodeGraph: [ "/usr/local/include/node/common.gypi", "/usr/local/include/node/config.gypi",
-      "/usr/local/include/node/node_version.h" ].map(name => fs.existsSync(name) ? fileHash(name) : null),
-    cpu: execFileSync("bash", [ "scripts/cpu-cflags.sh" ], { encoding: "utf8" }).trim(),
+      "/usr/local/include/node/node_version.h" ].map(optionalHash),
+    cpu: query("bash", [ "scripts/cpu-cflags.sh" ]),
     opt: [ "cflags", "ldflags" ].map(mode =>
-      execFileSync("bash", [ "scripts/cpu-optflags.sh", mode ], { encoding: "utf8" }).trim()),
-    features: execFileSync("bash", [ "scripts/cpu-feature.sh", "defines", process.env["npm_config_arch"] || process.arch ], { encoding: "utf8" }).trim(),
+      query("bash", [ "scripts/cpu-optflags.sh", mode ])),
+    features: query("bash", [ "scripts/cpu-feature.sh", "defines", process.env["npm_config_arch"] || process.arch ]),
     tools: tools.map(toolIdentity) }));
 }
 
@@ -232,7 +244,7 @@ function externalHashes(objects) {
   for (const object of objects) {
     for (const name of object.deps || []) {
       if (!name.startsWith(root + path.sep) && !Object.hasOwn(external, name)) {
-        external[name] = fs.existsSync(name) ? fileHash(name) : null;
+        external[name] = optionalHash(name);
       }
     }
   }
@@ -246,33 +258,27 @@ function objectHashes(objects) {
 }
 
 function generatedGraph() {
-  /** @type {Hashes} */
-  const graph = {};
-  if (fs.existsSync(build)) {
-    for (const name of fs.readdirSync(build).sort()) {
-      if (name === "Makefile" || name.endsWith(".mk") || name === "config.gypi") {
-        const full = path.join(build, name);
-        if (!fs.lstatSync(full).isFile()) { throw new Error("Invalid Linux generated graph"); }
-        graph[name] = fileHash(full);
-      }
-    }
-  }
-  return graph;
+  if (!fs.existsSync(build)) { return {}; }
+  const inputs = fs.readdirSync(build).sort().filter(name => name === "Makefile" || name.endsWith(".mk") || name === "config.gypi");
+  return Object.fromEntries(inputs.map(name => {
+    const full = path.join(build, name);
+    if (!fs.lstatSync(full).isFile()) { throw new Error("Invalid Linux generated graph"); }
+    return [ name, fileHash(full) ];
+  }));
 }
 
-function removeLinks() {
-  if (!fs.existsSync(build)) { return; }
-  walk(build, name => { if (/\.(node|a)$/.test(name)) { fs.unlinkSync(name); } });
+/** Invalidation must remove the same set of link products the receipt fingerprints.
+ * @param {(file:string)=>void} visit */
+function visitLinks(visit) {
+  if (fs.existsSync(build)) {
+    walk(build, name => { if (/\.(node|a)$/.test(name)) { visit(name); } });
+  }
 }
 
 function linkHashes() {
   /** @type {Hashes} */
   const links = {};
-  if (fs.existsSync(build)) {
-    walk(build, name => {
-      if (/\.(node|a)$/.test(name)) { links[path.relative(build, name)] = fileHash(name); }
-    });
-  }
+  visitLinks(name => { links[path.relative(build, name)] = fileHash(name); });
   return links;
 }
 
@@ -318,7 +324,7 @@ function pruneOrphans() {
 /** @param {string} name @returns {BuildState | null} */
 function read(name) {
   try {
-    if (!fs.lstatSync(name).isFile() || fs.lstatSync(name).isSymbolicLink()) { return null; }
+    if (!isPlainFile(fs.lstatSync(name))) { return null; }
     const state = /** @type {BuildState} */ (JSON.parse(fs.readFileSync(name, "utf8")));
     if (state.schema !== 1 || typeof state.configuration !== "string" ||
       typeof state.startedAt !== "number" || !Number.isFinite(state.startedAt) ||
@@ -337,7 +343,7 @@ function write(name, state) {
 }
 if (operation === "prepare") {
   /** @type {BuildState} */
-  const current = { schema: 1, startedAt: Date.now(), ...inputs(), configuration: configuration(),
+  const current = { schema: 1, startedAt: Date.now(), ...sourceInputs(root), configuration: configuration(),
     portability: { portable: process.env["MOM_PORTABLE_BUILD"] === "1", cpuMarch: process.env["MOM_CPU_MARCH"] || "" }};
   const unfinished = read(pending);
   // A failed build retains its invalidation checkpoint and previously verified objects. New
@@ -358,30 +364,27 @@ if (operation === "prepare") {
   if (clean || !prior) {
     fs.rmSync(build, { recursive: true, force: true });
   } else {
-    if (unfinished || !fs.existsSync(path.join(build, "Release/mom.node")) ||
-      (!unfinished && (prior.output !== fileHash(path.join(build, "Release/mom.node")) ||
-        JSON.stringify(prior.links) !== JSON.stringify(linkHashes())))) { removeLinks(); }
+    if (unfinished || !fs.existsSync(addon) || prior.output !== fileHash(addon) ||
+        JSON.stringify(prior.links) !== JSON.stringify(linkHashes())) { visitLinks(fs.unlinkSync); }
     const changed = new Set();
-    for (const name of new Set([ ...Object.keys(prior.files), ...Object.keys(current.files) ])) {
-      if (prior.files[name] !== current.files[name]) { changed.add(path.resolve(name)); }
-    }
-    const external = current.external;
-    for (const name of new Set([ ...Object.keys(prior.external || {}), ...Object.keys(external) ])) {
-      if ((prior.external || {})[name] !== external[name]) { changed.add(name); }
+    for (const key of /** @type {const} */ ([ "files", "external" ])) {
+      const before = prior[key] || {}, after = current[key] || {};
+      for (const name of new Set([ ...Object.keys(before), ...Object.keys(after) ])) {
+        if (before[name] !== after[name]) { changed.add(key === "files" ? path.resolve(name) : name); }
+      }
     }
     const membershipChanged = Object.keys(prior.files).join("\n") !== Object.keys(current.files).join("\n");
     let invalidated = false;
     const hashes = objectHashes(objects);
     for (const object of objects) {
       const key = path.relative(build, object.name);
-      const expected = prior.objects && prior.objects[key];
-      const altered = JSON.stringify(expected) !== JSON.stringify(hashes[key]);
+      const altered = JSON.stringify(prior.objects?.[key]) !== JSON.stringify(hashes[key]);
       if (membershipChanged || altered || object.deps?.some(name => changed.has(name))) {
         fs.unlinkSync(object.name);
         invalidated = true;
       }
     }
-    if (invalidated) { removeLinks(); }
+    if (invalidated) { visitLinks(fs.unlinkSync); }
     // Adding/removing a source can change gyp's generated graph without editing binding.gyp.
     if (membershipChanged) { fs.rmSync(path.join(build, "Makefile"), { force: true }); }
   }
@@ -390,31 +393,25 @@ if (operation === "prepare") {
   process.stdout.write(clean ? "clean\n" : "incremental\n");
 } else if (operation === "finish") {
   const state = read(pending);
-  if (!state || !fs.existsSync(path.join(build, "Release/mom.node")) ||
-    fs.statSync(path.join(build, "Release/mom.node")).size === 0) { throw new Error("Incomplete Linux build"); }
-  if (JSON.stringify(inputs()) !== JSON.stringify({ files: state.files, graph: state.graph })) {
-    throw new Error("Linux build inputs changed during compilation");
-  }
+  if (!state || !fs.existsSync(addon) || fs.statSync(addon).size === 0) { throw new Error("Incomplete Linux build"); }
+  ensure(JSON.stringify(sourceInputs(root)) === JSON.stringify({ files: state.files, graph: state.graph }),
+    "Linux build inputs changed during compilation");
   if (configuration() !== state.configuration) { throw new Error("Linux toolchain changed during compilation"); }
   const builtObjects = dependencies();
   if (builtObjects.some(object => !object.deps?.length)) { throw new Error("Incomplete Linux dependency graph"); }
-  const currentExternal = externalHashes(builtObjects);
-  for (const [ name, value ] of Object.entries(state.external || {})) {
-    const current = Object.hasOwn(currentExternal, name) ? currentExternal[name] :
-      (fs.existsSync(name) ? fileHash(name) : null);
+  const currentExternal = externalHashes(builtObjects), knownExternal = state.external || {};
+  for (const [ name, value ] of Object.entries(knownExternal)) {
+    const current = Object.hasOwn(currentExternal, name) ? currentExternal[name] : optionalHash(name);
     if (current !== value) { throw new Error("Linux dependency changed during compilation"); }
   }
-  const knownExternal = state.external || {};
   state.external = currentExternal;
   for (const name of Object.keys(state.external)) {
-    if (!(name in knownExternal) && fs.existsSync(name) &&
-      fs.statSync(name).ctimeMs > state.startedAt) {
-      throw new Error("New Linux dependency changed during compilation");
-    }
+    ensure((name in knownExternal) || !fs.existsSync(name) || !(fs.statSync(name).ctimeMs > state.startedAt),
+      "New Linux dependency changed during compilation");
   }
   state.objects = objectHashes(builtObjects);
   state.generated = generatedGraph();
-  state.output = fileHash(path.join(build, "Release/mom.node"));
+  state.output = fileHash(addon);
   state.links = linkHashes();
   pruneOrphans();
   write(receipt, state);

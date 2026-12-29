@@ -3,15 +3,15 @@
 // Build-only maintained Intel/NVIDIA/portable OpenCL graphs for the standalone release.
 // Engineering keeps its addon build; this producer must not discover or execute any device.
 const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process");
-const { checkBuild, fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs,
-  completeBuildInputs } = require("./build-source-inputs");
+const { commandSucceeded, checkBuild, fileHash, nativeSourceInputs, verifySourceInputs, buildFileInputs,
+  completeBuildInputs, runProducerCli } = require("./build-source-inputs");
 const { syclSources, dpcppGpuFlags, dpcppCudaPtxFlags, dpcppUniquePrefixFlags, dpcppSourceFlags, dpcppDeviceLinkFlags,
   pearlhashV4Source, dpcppV4Sources, dpcppSm120aArgs,
   portableOpenclTranslatorFlags, nativeIncludeRoots, pearlhashSource, intelCompileHelpers, gpuGeneratedInputs } = require("./native-gpu-build");
 const { validateDirectory } = require("./check-portable-opencl"), { sdkIdentity } = require("./native-dpcpp-pins"),
   { linuxSysrootFlags, requireLinuxSysroot } = require("./native-linux-sysroot");
-const nativeResources = require("./native-resources"), { isolateGpuObjects } = require("./native-gpu-table"),
-  { compileNativeObjects } = require("./native-object-cache");
+const { isolateGpuObjects } = require("./native-compiler-isolation"),
+  { buildJobs, compileNativeObjects, objectFailure, sourceCompileTimeout } = require("./native-object-cache");
 
 const oneapiMixedFrontendSources = Object.freeze([
   "sycl/beamhash3/beamhash3.cpp", "sycl/c29/c29.cpp", "sycl/c30/c30.cpp", "sycl/etchash/etchash.cpp",
@@ -54,7 +54,7 @@ function queryOneapiCompiler(compiler) {
   if (!stat.isFile() || (stat.mode & 0o111) === 0) { throw new Error("Selected oneAPI compiler must be a regular executable"); }
   const result = spawnSync(compiler, [ "--version" ], { encoding: "utf8", timeout: 10000, maxBuffer: 1 << 20 });
   const text = (result.stdout || "") + (result.stderr || "");
-  if (result.error || result.signal || result.status !== 0 || !text.trim()) {
+  if (!commandSucceeded(result) || !text.trim()) {
     throw new Error("Cannot query selected oneAPI compiler", { cause: result.error });
   }
   if (!/\bIntel\b/i.test(text)) { throw new Error("Selected oneAPI compiler did not identify as Intel"); }
@@ -90,7 +90,7 @@ function oneapiCompilerInputs(admitted, spawn = spawnSync) {
   };
   /** @param {string} name */ const queryHelper = name => {
     const result = spawn(admitted.compiler, [ "-print-prog-name=" + name ], { encoding: "utf8", timeout: 10000, maxBuffer: 1 << 20 });
-    if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string" || result.stdout.length > (1 << 20)) {
+    if (!commandSucceeded(result) || typeof result.stdout !== "string" || result.stdout.length > (1 << 20)) {
       throw new Error("Selected oneAPI helper query failed: " + name, { cause: result.error });
     }
     const selected = result.stdout.trim();
@@ -132,7 +132,7 @@ function dpcppCompileCommands(plan) {
     const compiler = c ? path.join(plan.sdk, "bin/clang") : sourceCompiler(plan.compiler, file, plan.profile, plan.oneapiCompiler);
     const generatedInputs = gpuGeneratedInputs(file, plan.output, false, Boolean(plan.cuda && !plan.images));
     return { command: compiler, args, source: path.join(plan.repo, file), object, depfile, generatedInputs,
-      timeout: 300000, sourceFlags };
+      timeout: sourceCompileTimeout, sourceFlags };
   });
 }
 
@@ -156,10 +156,9 @@ function buildInputs(env, args) {
   const images = env["MOM_AOT_CUDA_IMAGES"];
   if (images !== undefined && profile !== "dpcpp") { throw new Error("MOM_AOT_CUDA_IMAGES is only valid for the dpcpp CUDA profile"); }
   const roots = profile !== "dpcpp" ? args : [ ...args, ...(images !== undefined ? [ images ] : [ env["MOM_AOT_NVRTC_SDK"], env["MOM_AOT_NVRTC_HEADERS"] ]) ];
-  if (args.length !== (profile !== "dpcpp" ? 2 : 3) || !roots.every((root) => typeof root === "string" && path.isAbsolute(root) &&
-      !Array.from(root).some((char) => char.charCodeAt(0) < 32))) {
-    throw new Error("Select absolute SDK and new output roots; dpcpp additionally requires a CUDA SDK and MOM_AOT_CUDA_IMAGES or MOM_AOT_NVRTC_SDK and MOM_AOT_NVRTC_HEADERS");
-  }
+  checkBuild(args.length === (profile !== "dpcpp" ? 2 : 3) && roots.every((root) => typeof root === "string" && path.isAbsolute(root) &&
+    !Array.from(root).some((char) => char.charCodeAt(0) < 32)),
+  "Select absolute SDK and new output roots; dpcpp additionally requires a CUDA SDK and MOM_AOT_CUDA_IMAGES or MOM_AOT_NVRTC_SDK and MOM_AOT_NVRTC_HEADERS");
   if (profile !== "dpcpp") { return { sdk: args[0] || "", output: args[1] || "", cuda: undefined, nvrtc: undefined, headers: undefined }; }
   if (images !== undefined) { return { sdk: args[0] || "", cuda: args[1] || "", output: args[2] || "", images, nvrtc: undefined, headers: undefined }; }
   const [ sdk, cuda, output, nvrtc, headers ] = /** @type {[string, string, string, string, string]} */ (roots);
@@ -242,9 +241,8 @@ function isolateGpuGraph(sdk, output, objects, device, run, profile = "dpcpp") {
   if (imports.status !== 0) { throw new Error("Cannot inspect static device registration imports"); }
   deviceRegistrationImports(imports.stdout);
   const registeredDevice = path.join(output, "device-registration.o");
-  if (run("objcopy", [ ...deviceRegistrationArgs(sections.stdout, profile), device, registeredDevice ], "registration-lifetime").status !== 0) {
-    throw new Error("Cannot preserve static device registration lifetime");
-  }
+  checkBuild(run("objcopy", [ ...deviceRegistrationArgs(sections.stdout, profile), device, registeredDevice ], "registration-lifetime").status === 0,
+    "Cannot preserve static device registration lifetime");
   const hostObjects = [];
   for (const [ index, input ] of objects.entries()) {
     const object = path.join(output, `host-${index}.o`);
@@ -261,10 +259,11 @@ function isolateGpuGraph(sdk, output, objects, device, run, profile = "dpcpp") {
   return { ...receipt, deviceSha256: hash(device), registrationSha256: hash(registeredDevice) };
 }
 
-function main() {
+/** @param {string[]} argv */
+function main(argv) {
   checkBuild(process.platform === "linux" && process.env["MOM_AOT_BUILD_ONLY"] === "1",
     "This build-only DPC++ proof requires Linux and MOM_AOT_BUILD_ONLY=1; no execution is implicit");
-  const { sdk, cuda, output, nvrtc, headers, images } = buildInputs(process.env, process.argv.slice(2));
+  const { sdk, cuda, output, nvrtc, headers, images } = buildInputs(process.env, argv);
   const headerInputs = headers ? require("./native-jit-headers").cudaHeaderInputs(headers).files : {};
   const imageInputs = images ? require("./native-cuda-images").cudaImageInputs(images).files : {};
   const cudaLink = cuda ? cudaDeviceLinkSetup(cuda) : undefined;
@@ -291,11 +290,8 @@ function main() {
   fs.writeFileSync(path.join(output, "compiler-version.log"), version.stdout, { flag: "wx" });
   if (oneapi) { fs.writeFileSync(path.join(output, "oneapi-compiler-version.log"), oneapi.version, { flag: "wx" }); }
   if (headers) { fs.copyFileSync(headers, path.join(output, "nvrtc-headers.inc")); }
-  const fragments = [ "device", "keccak" ].map((name) => ({ name: `kawpow-${name}.inc`,
-    data: fs.readFileSync(path.join(repo, `sycl/kawpow/${name}.inc`)) }));
-  fs.writeFileSync(path.join(output, "kawpow-jit-resources.inc"), nativeResources(fragments), { flag: "wx" });
   const flags = [ ...engineeringFlags, ...translator, ...(cuda ? [ `--cuda-path=${cuda}`, ...dpcppCudaPtxFlags,
-    ...(images ? [ "-DMOM_EMBEDDED_CUDA_IMAGES" ] : nvrtc ? [ "-DMOM_STATIC_NVRTC", "-DMOM_EMBEDDED_NVRTC_HEADERS", "-isystem", path.join(nvrtc, "include") ] : []) ] : [ "-fsycl-targets=spir64" ]), "-DMOM_EMBEDDED_SYCL_JIT",
+    ...(images ? [ "-DMOM_EMBEDDED_CUDA_IMAGES" ] : nvrtc ? [ "-DMOM_STATIC_NVRTC", "-DMOM_EMBEDDED_NVRTC_HEADERS", "-isystem", path.join(nvrtc, "include") ] : []) ] : [ "-fsycl-targets=spir64" ]), "-DMOM_EMBEDDED_SYCL",
   "-fPIC", "-ffunction-sections", "-fdata-sections", "-fno-strict-aliasing", "-I", output, "-I", path.join(repo, "xmrig") ];
   const hash = fileHash;
   const tools = [ "clang", "clang++", "clang-offload-bundler", "sycl-post-link", "llvm-spirv", "clang-offload-wrapper",
@@ -308,10 +304,9 @@ function main() {
   const compileKeyFiles = Object.keys(sdkBefore).filter(file => !Object.hasOwn(headerInputs, file) && !Object.hasOwn(imageInputs, file) && file !== wrapperPath &&
     !Object.hasOwn(cudaLink?.inputs || {}, file) && (!oneapi || file !== oneapi.compiler))
     .map(file => fs.realpathSync(file));
-  if (Object.entries({ ...headerInputs, ...imageInputs, ...(cudaLink?.inputs || {}) }).some(([ file, sha ]) => sdkBefore[file] !== sha) ||
-      headers && fileHash(path.join(output, "nvrtc-headers.inc")) !== headerInputs[headers]) {
-    throw new Error("CUDA compiler inputs changed after admission");
-  }
+  checkBuild(!Object.entries({ ...headerInputs, ...imageInputs, ...(cudaLink?.inputs || {}) }).some(([ file, sha ]) => sdkBefore[file] !== sha) &&
+    (!headers || fileHash(path.join(output, "nvrtc-headers.inc")) === headerInputs[headers]),
+  "CUDA compiler inputs changed after admission");
   fs.writeFileSync(path.join(output, "sdk-inputs-before.json"), JSON.stringify({ version: 1, startedAt, compiler,
     oneapiCompiler: oneapi ? { path: oneapi.compiler, versionSha256: oneapi.versionSha256 } : undefined,
     flags, files: sdkBefore }, null, 2) + "\n", { flag: "wx" });
@@ -333,12 +328,15 @@ function main() {
     ...(images ? { images } : {}),
     ...(cuda ? { cuda } : {}), ...(oneapi ? { oneapiCompiler: oneapi.compiler } : {}) });
   const compiled = compileNativeObjects({ repo, output, namespace: `linux/gpu/dpcpp-${profile}`, commands,
-    includeRoots: [ output, ...nativeIncludeRoots(commands.flatMap(item => item.args), repo, output) ], jobs: 1,
+    includeRoots: [ output, ...nativeIncludeRoots(commands.flatMap(item => item.args), repo, output) ], jobs: buildJobs(/** @type {Record<string, string>} */ (process.env)),
     keyFiles: compileKeyFiles, finalize: true, liveObjects: commands.map(item => item.object) });
   const objectCache = { cacheHits: compiled.cacheHits, cacheMisses: compiled.cacheMisses, cacheRoot: compiled.cacheRoot, ninja: compiled.ninja };
+  /** @type {Parameters<typeof objectFailure>[1]} */
+  const rows = [];
   for (const [ index, file ] of sources.entries()) {
     const command = commands[index], result = compiled.objects[index];
     if (!command || !result) { throw new Error("Native object helper returned an incomplete DPC++ compile batch"); }
+    rows.push({ log: path.join(output, `${index}.log`), result });
     fs.writeFileSync(path.join(output, `${index}.command.json`), JSON.stringify({ command: command.command, args: command.args,
       cacheHit: result.cacheHit, status: result.status, signal: result.signal }) + "\n", { flag: "wx" });
     fs.writeFileSync(path.join(output, `${index}.log`), (result.stdout || "") + (result.stderr || "") + (result.error ? result.error + "\n" : ""));
@@ -353,7 +351,8 @@ function main() {
       scope: "Complete maintained compiler-specific source graph, BUILD ONLY. Device-image/static runtime linking and GPU/mining/performance qualification remain separate gates." }, null, 2) + "\n");
     console.log(`${file}: ${result.status === 0 ? result.cacheHit ? "cached" : "compiled" : "FAILED"}`);
   }
-  if (results.some((result) => result.status !== 0)) { throw new Error("DPC++ source failures retained; see per-source logs and inputs.json"); }
+  const failure = objectFailure("DPC++ source build failed", rows);
+  if (failure) { throw failure; }
   const device = path.join(output, "device-linked.o");
   if (profile === "dpcpp-opencl") { fs.mkdirSync(path.join(output, "device-images")); }
   const v4Results = results.filter((result) => result.file === pearlhashV4Source);
@@ -400,4 +399,4 @@ function main() {
 
 module.exports = { buildInputs, oneapiCompilerPath, admitOneapiCompiler, oneapiCompilerInputs, verifyOneapiCompiler, sourceCompiler, deviceLinkArgs,
   cudaDeviceLinkSetup, dpcppCompileCommands, deviceRegistrationArgs, deviceRegistrationImports };
-if (require.main === module) { try { main(); } catch (error) { console.error(error); process.exitCode = 1; } }
+runProducerCli(require.main === module, undefined, main);

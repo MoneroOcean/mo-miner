@@ -14,7 +14,7 @@ const { appendOutputTail, maxCapturedOutput, reportedRates } = require("./readme
  * iterations: number, jobs: number, max_message_ms: number, max_post_ms: number}} LoopStatsSample */
 /** @typedef {{outputPath: string, label: string, samplesWanted: number, warmupSamples: number,
  * timeoutMs: number, requested: string[], backend: string | undefined,
- * dev?: string | undefined}} BenchmarkOptions */
+ * dev?: string | undefined, executable?: string | undefined}} BenchmarkOptions */
 /** @typedef {{algo: string, status: string, samples: BenchmarkSample[], dev?: string,
  * warmup_samples?: BenchmarkSample[], elapsed_ms?: number, stdout_tail?: string,
  * stderr_tail?: string, loop_stats?: LoopStatsSample[]}} BenchmarkResult */
@@ -48,6 +48,7 @@ function parseOptions(argv, platform = process.platform, arch = process.arch) {
     algos: { type: "string", default: "" },
     backend: { type: "string", default: "" },
     dev: { type: "string" },
+    executable: { type: "string" },
   }});
   const backend = values.backend;
   if (backend) { compilerPolicy.validateBackend(backend); }
@@ -60,16 +61,18 @@ function parseOptions(argv, platform = process.platform, arch = process.arch) {
     requested: values.algos.split(",").map((value) => value.trim()).filter(Boolean),
     backend,
     dev: values.dev,
+    executable: values.executable && path.resolve(values.executable),
   };
 }
 
-/** @param {string[]} args */
-function minerArgs(args) { return [ "mom.js", ...args ]; }
+/** Engineering Mode runs mom.js under this Node; a release check runs the standalone executable.
+ * @param {string[]} args @param {string | undefined} executable @returns {[string, string[]]} */
+function minerCommand(args, executable) { return executable ? [ executable, args ] : [ process.execPath, [ "mom.js", ...args ]]; }
 
-/** @param {number} timeoutMs @returns {Record<string, string>} */
-function discoverGpuJobs(timeoutMs) {
+/** @param {number} timeoutMs @param {string | undefined} executable @returns {Record<string, string>} */
+function discoverGpuJobs(timeoutMs, executable) {
   // Discovery initializes GPU runtimes; graceful-only mode must let it exit naturally.
-  const report = spawnSync(process.execPath, minerArgs([ "algos" ]), {
+  const report = spawnSync(...minerCommand([ "algos" ], executable), {
     encoding: "utf8", env: process.env,
     ...(process.env["MOM_BENCHMARK_GRACEFUL_ONLY"] === "1" ? {} : { timeout: timeoutMs }),
   });
@@ -148,7 +151,7 @@ function benchmark(algo, dev, options) {
     let forceTimer;
     const jobArgs = [ "bench", algo, "--job.dev", dev ];
     if (backend) { jobArgs.push("--job.backend", backend); }
-    const child = spawn(process.execPath, minerArgs(jobArgs), {
+    const child = spawn(...minerCommand(jobArgs, options.executable), {
       env: { ...process.env, MOM_BENCHMARK_CONTROL_STDIN: "1" },
       stdio: [ "pipe", "pipe", "pipe" ], windowsHide: true,
       detached: process.platform !== "win32",
@@ -284,9 +287,9 @@ function benchmark(algo, dev, options) {
 
 /** @param {BenchmarkOptions} options */
 async function main(options) {
-  const { outputPath, label, samplesWanted, warmupSamples, timeoutMs, requested, backend, dev } = options;
+  const { outputPath, label, samplesWanted, warmupSamples, timeoutMs, requested, backend, dev, executable } = options;
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  const jobs = discoverGpuJobs(timeoutMs);
+  const jobs = discoverGpuJobs(timeoutMs, executable);
   if (Object.keys(jobs).length === 0) { throw new Error("algorithms did not report any GPU jobs"); }
   const algos = requested.length ? requested : Object.keys(jobs).sort();
   if (dev) {
@@ -336,4 +339,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { main, parseLoopStats, parseOptions };
+module.exports = { main, parseOptions };

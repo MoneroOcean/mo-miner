@@ -396,8 +396,7 @@ replace_staged_directory() (
 )
 
 dpcpp_payload_ready() {
-  [[ -x /opt/dpcpp/bin/clang++ && -r /opt/dpcpp/lib/libsycl.so.9 &&
-    -r /opt/dpcpp/lib/libsycl-jit.so ]]
+  [[ -x /opt/dpcpp/bin/clang++ && -r /opt/dpcpp/lib/libsycl.so.9 ]]
 }
 
 dpcpp_ready() {
@@ -417,8 +416,7 @@ install_dpcpp() {
     echo "DPC++ archive extraction failed: $archive" >&2
     exit 1
   fi
-  if ! [[ -x $staging/bin/clang++ && -r $staging/lib/libsycl.so.9 &&
-    -r $staging/lib/libsycl-jit.so ]]; then
+  if ! [[ -x $staging/bin/clang++ && -r $staging/lib/libsycl.so.9 ]]; then
     echo "DPC++ staged payload is missing required files: $staging" >&2
     exit 1
   fi

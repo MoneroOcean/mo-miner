@@ -1,22 +1,23 @@
 "use strict";
 
 const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
-const local = require("./build-local-native-sdk"), ci = require("./native-ci-linux-cuda");
-const { auditDpcppCudaInputs } = require("./native-dpcpp-cuda-inputs");
+const local = require("./build-local-native-sdk"), ci = require("./native-dpcpp-cuda-inputs"),
+  { auditDpcppCudaInputs } = ci;
 const { nvrtcSdkInputs } = require("./prepare-native-nvrtc-sdk");
 const { cudaImageInputs } = require("./native-cuda-images");
 const { verifyHeaderRoots } = require("./build-native-cuda-images");
 const { cudaHeaderInputs } = require("./native-jit-headers");
-const { canonicalBuildDirectory, canonicalBuildFile, fileHash, isRecord, readBuildJson, buildFileInputs,
-  safeAbsolutePath, sourceInputs, verifySourceInputs, writeJsonExclusive } = require("./build-source-inputs");
+const { existingEntry, checkBuild, canonicalBuildDirectory, canonicalBuildFile, fileHash, isRecord, readBuildJson,
+  buildFileInputs, bindInputHashes, safeAbsolutePath, sourceInputs, verifySourceInputs,
+  invokeCli, writeJsonExclusive } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
 const repo = fs.realpathSync(path.resolve(__dirname, ".."));
 
 /** Keep the two actual compiler cohorts distinct without introducing CI transport paths.
  * @param {string} workspace */
 function localCudaImagePaths(workspace) {
-  if (!safeAbsolutePath(workspace) || path.resolve(workspace) !== workspace) {
-    throw new Error("Local CUDA image workspace must be canonical and absolute");
-  }
+  ensure(safeAbsolutePath(workspace) && path.resolve(workspace) === workspace,
+    "Local CUDA image workspace must be canonical and absolute");
   return { ...ci.cudaImageOutputs(path.join(workspace, "cuda-images"), path.join(workspace, "cuda-images-handoff")),
     source126: path.join(workspace, "nvrtc-12.6-source"), sdk126: path.join(workspace, "nvrtc-12.6-sdk"),
     linux: { source: path.join(workspace, "nvrtc-13.3-source"), sdkRoot: path.join(workspace, "nvrtc-13.3-sdk") },
@@ -26,7 +27,7 @@ function localCudaImagePaths(workspace) {
 
 function localCudaImageRecipe() {
   return sourceInputs(repo, [], [ "scripts/build-local-native-cuda-images.js", "scripts/build-native-cuda-images.js",
-    "scripts/native-ci-linux-cuda.js", "scripts/native-dpcpp-cuda-inputs.js", "scripts/install-cutlass.sh",
+    "scripts/native-dpcpp-cuda-inputs.js", "scripts/install-cutlass.sh",
     "scripts/prepare-native-nvrtc-sdk.js", "scripts/fetch-native-sdk-sources.js", "scripts/probe-static-nvrtc.js" ]);
 }
 
@@ -34,24 +35,18 @@ function localCudaImageRecipe() {
  * cache additionally rechecks those original compiler/header inputs before reusing the bundle.
  * @param {unknown} rows @param {string} compiler */
 function verifyLocalCudaCompilerInputs(rows, compiler) {
-  if (!Array.isArray(rows) || rows.length !== 2 || rows.map(row => `${row?.major}.${row?.minor}`).sort().join(",") !== "12.6,13.3") {
-    throw new Error("Local CUDA images require the exact 12.6/13.3 compiler matrix");
-  }
-  /** @type {Record<string,string>} */ const inputs = {};
+  ensure(Array.isArray(rows) && rows.length === 2 && rows.map(row => `${row?.major}.${row?.minor}`).sort().join(",") === "12.6,13.3",
+    "Local CUDA images require the exact 12.6/13.3 compiler matrix");
+  /** @type {[string, string][]} */ const entries = [];
   for (const row of rows) {
-    if (!isRecord(row.inputs) ||
-        !Object.keys(row.inputs).length || Object.keys(row.inputs).length > 4096 ||
-        !Object.hasOwn(row.inputs, compiler) || row.inputs[compiler] !== fileHash(compiler)) {
-      throw new Error("CUDA image compiler inputs omit the selected host compiler");
-    }
+    ensure(isRecord(row.inputs) && Object.keys(row.inputs).length && Object.keys(row.inputs).length <= 4096 &&
+      Object.hasOwn(row.inputs, compiler) && row.inputs[compiler] === fileHash(compiler),
+    "CUDA image compiler inputs omit the selected host compiler");
     const current = buildFileInputs(Object.keys(row.inputs));
     if (!isDeepStrictEqual(row.inputs, current)) { throw new Error("Local CUDA compiler or header inputs changed"); }
-    for (const [ file, sha256 ] of Object.entries(current)) {
-      if (inputs[file] && inputs[file] !== sha256) { throw new Error("CUDA compiler cohorts disagree on a shared input"); }
-      inputs[file] = sha256;
-    }
+    entries.push(...Object.entries(current));
   }
-  return inputs;
+  return bindInputHashes(entries, "CUDA compiler cohorts disagree on a shared input: ", "Local CUDA compiler or header inputs changed: ");
 }
 
 /** Rebuild the exact bounded header inventory the producer admitted from its live roots.
@@ -64,10 +59,9 @@ function verifyLocalCudaHeaderRoots(state) {
   for (const pack of [ state.header126, state.header133 ]) {
     const admitted = cudaHeaderInputs(pack).manifest;
     const admittedRoots = admitted.roots;
-    if (!Array.isArray(admittedRoots) || admittedRoots.length !== expectedRoots.size ||
-        admittedRoots.some(root => typeof root !== "string" || !expectedRoots.has(root))) {
-      throw new Error("CUDA image header pack does not bind the current same-run include roots");
-    }
+    ensure(Array.isArray(admittedRoots) && admittedRoots.length === expectedRoots.size &&
+      !admittedRoots.some(root => typeof root !== "string" || !expectedRoots.has(root)),
+    "CUDA image header pack does not bind the current same-run include roots");
     verifyHeaderRoots(admittedRoots, admitted);
   }
 }
@@ -91,13 +85,12 @@ function auditLocalCudaImages(state, compiler) {
     inputs = verifyLocalCudaCompilerInputs(images.manifest["compilers"], compiler),
     noticePlan = ci.cudaNoticeSourcePlan(state, dpcpp, baseline, modern),
     notices = ci.auditCudaNoticeSources(state, dpcpp, images.manifest, noticePlan);
-  if (!isDeepStrictEqual(images.manifest, original.manifest) || !isDeepStrictEqual(result, copyResult) ||
-      result.format !== "mom-cuda-image-build-v1" || result.include !== path.join(state.output, "cuda-images.inc") ||
-      result.sidecar !== result.include + ".json" || result.sourceSha256 !== images.manifest["sourceSha256"] ||
-      !Array.isArray(images.manifest["images"]) || result.plannedImages !== images.manifest["images"].length ||
-      result.compilerVersions?.slice().sort().join(",") !== "12.6,13.3") {
-    throw new Error("Local CUDA image handoff differs from the actual producer result");
-  }
+  ensure(isDeepStrictEqual(images.manifest, original.manifest) && isDeepStrictEqual(result, copyResult) &&
+    result.format === "mom-cuda-image-build-v1" && result.include === path.join(state.output, "cuda-images.inc") &&
+    result.sidecar === result.include + ".json" && result.sourceSha256 === images.manifest["sourceSha256"] &&
+    Array.isArray(images.manifest["images"]) && result.plannedImages === images.manifest["images"].length &&
+    result.compilerVersions?.slice().sort().join(",") === "12.6,13.3",
+  "Local CUDA image handoff differs from the actual producer result");
   const files = [ ...Object.keys(inputs), ...Object.keys(images.files), ...Object.keys(original.files),
     ...Object.keys(baseline.files), ...Object.keys(modern.files), state.result, state.config,
     path.join(state.handoffRoot, "result.json"), state.dpcpp.manifest, notices.manifest,
@@ -114,7 +107,7 @@ function runLocalCudaImageChild(workspace, compiler, dependencies = {}) {
   local.admitWorkspace(workspace, repo);
   const expectedCompiler = fs.realpathSync("/opt/intel/oneapi/compiler/2026.2/bin/icpx");
   if (compiler !== expectedCompiler) { throw new Error("CUDA images require the pinned Intel 2026.2 host compiler"); }
-  const state = localCudaImagePaths(workspace), receipt = fs.lstatSync(state.admission, { throwIfNoEntry: false }),
+  const state = localCudaImagePaths(workspace), receipt = existingEntry(state.admission),
     audit = dependencies.audit || auditLocalCudaImages;
   if (receipt) {
     canonicalBuildFile(state.admission, "CUDA image admission");
@@ -134,19 +127,16 @@ function buildLocalCudaImages(workspace, dependencies = {}) {
   if (process.platform !== "linux" || process.arch !== "x64") { throw new Error("Local CUDA image preparation requires Linux x64"); }
   const { runnerTools: tools, invoke } = local.localStageRunner(dependencies), state = localCudaImagePaths(workspace);
   local.admitWorkspace(workspace, repo);
-  invoke("systemd memory-limit preflight", process.execPath, [ __filename, "--memory-probe" ]);
-  invoke("Local CUDA image producer/admission", process.execPath, [ __filename, "--local-cuda-images", workspace, fs.realpathSync(tools.cxx) ]);
+  local.invokeMemoryProbed(invoke, __filename, "Local CUDA image producer/admission",
+    [ "--local-cuda-images", workspace, fs.realpathSync(tools.cxx) ]);
   return { workspace, handoffRoot: state.handoffRoot, image: path.join(state.handoffRoot, "cuda-images.inc") };
 }
 
-if (require.main === module) {
-  try {
-    const [ command, workspace, compiler, ...extra ] = process.argv.slice(2);
-    if (command === "--memory-probe" && workspace === undefined) { local.verifyCurrentMemoryScope(); } else if (
-      command === "--local-cuda-images" && workspace && compiler && !extra.length
-    ) { runLocalCudaImageChild(workspace, compiler); } else { throw new Error("Internal local CUDA image producer; use the release build frontdoor"); }
-  } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
-}
+invokeCli(require.main === module, ([ command, workspace, compiler, ...extra ]) => {
+  if (command === "--memory-probe" && workspace === undefined) { local.verifyCurrentMemoryScope(); } else if (
+    command === "--local-cuda-images" && workspace && compiler && !extra.length
+  ) { runLocalCudaImageChild(workspace, compiler); } else { throw new Error("Internal local CUDA image producer; use the release build frontdoor"); }
+});
 
 module.exports = { localCudaImagePaths, verifyLocalCudaCompilerInputs,
   verifyLocalCudaHeaderRoots, auditLocalCudaImages, runLocalCudaImageChild, buildLocalCudaImages };

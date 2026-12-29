@@ -2,29 +2,24 @@
 
 // Native CI stage dispatcher used by the workflows: `node scripts/run-native-ci.js stage <name> [...]`.
 const path = require("node:path");
-const { runNode, runNativeCiCli } = require("./native-ci-job");
-const { packState, temp } = require("./native-ci-tar");
-const { buildDpcppCudaInputs, buildLinuxGnuHeaders, buildWindowsGnuHeaders, ciPaths, fetchAcppSource, fetchHermesSource,
+const { runNode, runNativeCiCli, packState, temp } = require("./native-ci-job");
+const { buildDpcppCudaInputs, ciPaths, fetchAcppSource, fetchHermesSource,
   fetchLinuxSources, fetchRocmSources, fetchZstdSource, prepareLinuxSysrootCi, sourcesTarName, verifyIoSource } = require("./native-ci-linux-sources");
-const { buildLinuxLlvmCi, buildLinuxLlvmSdkHandoff, buildLinuxLlvmToolsCi } = require("./native-ci-linux-llvm");
-const { buildHermesSdk, buildIoOpenSsl, buildOpenmpSdk, buildZstdSdk } = require("./native-ci-linux-support");
-const { buildLinuxCudaImages } = require("./native-ci-linux-cuda");
-const { admitLinuxJitRuntimeProof, buildLinuxJitResources, buildLinuxJitSdk } = require("./native-ci-linux-jit");
+const { buildLinuxCudaImages } = require("./native-dpcpp-cuda-inputs");
 const { buildAcppCudaHipSdk, buildRocmComgrSdk, buildRocmHostSdk } = require("./native-ci-linux-rocm");
-const { buildLinuxNativeApplication, buildLinuxNativeComponent, buildLinuxNativeSdkDescriptor } = require("./native-ci-linux-release");
-const { buildWindowsControllerHermesCi, buildWindowsControllerIoCi } = require("./native-ci-windows-controller");
-const { buildWindowsNativeCoreCi } = require("./native-ci-windows-core");
+const { buildHermesSdk, buildIoOpenSsl, buildLinuxDpcppStatic, buildLinuxLlvmCi, buildLinuxLlvmSdkHandoff,
+  buildLinuxLlvmToolsCi, buildLinuxNativeApplication, buildLinuxNativeComponent, buildLinuxNativeSdkDescriptor,
+  buildOpenmpSdk, buildZstdSdk } = require("./native-ci-linux-release");
+const { buildWindowsControllerHermesCi, buildWindowsControllerIoCi, buildWindowsGpuProfileCi,
+  buildWindowsNativeCoreCi } = require("./native-ci-windows-controller");
 const { buildWindowsHostSdkSourcesCi, buildWindowsNativeLlvmDescriptorCi } = require("./native-ci-windows-llvm");
-const { buildWindowsGpuProfileCi } = require("./native-ci-windows-gpu");
 
 /** Stages that take no argument beyond their name; each runs on its own native-job.yml job. */
 const linuxStages = Object.freeze({
   sources: fetchLlvmSources, "linux-sysroot": prepareLinuxSysrootCi, "linux-llvm": buildLinuxLlvmCi,
   "linux-llvm-installed-sdk": buildLinuxLlvmSdkHandoff,
   "linux-llvm-tools": buildLinuxLlvmToolsCi, "acpp-sources": fetchAcppSource, "linux-sources": fetchLinuxSources,
-  "dpcpp-cuda-inputs": buildDpcppCudaInputs, "gnu-headers": buildLinuxGnuHeaders, "windows-gnu-headers": buildWindowsGnuHeaders,
-  "linux-jit": buildLinuxJitSdk, "linux-jit-resources": buildLinuxJitResources,
-  "linux-jit-runtime-admit": admitLinuxJitRuntimeProof, "rocm-sources": fetchRocmSources,
+  "dpcpp-cuda-inputs": buildDpcppCudaInputs, "linux-dpcpp-static": buildLinuxDpcppStatic, "rocm-sources": fetchRocmSources,
   "rocm-comgr-sdk": buildRocmComgrSdk, "rocm-host-sdk": buildRocmHostSdk, "hermes-sources": fetchHermesSource, "hermes-sdk": buildHermesSdk,
   "zstd-sources": fetchZstdSource, "zstd-sdk": buildZstdSdk, "openmp-sdk": buildOpenmpSdk, "acpp-cuda-hip-sdk": buildAcppCudaHipSdk,
   "cuda-images-linux": buildLinuxCudaImages, "linux-sdk-descriptor": buildLinuxNativeSdkDescriptor,
@@ -70,14 +65,13 @@ async function runStage(args) {
 
 module.exports = { runStage };
 
-if (require.main === module) {
-  if (process.argv[2] !== "stage" || process.argv.length < 4) {
+runNativeCiCli(require.main === module, ([ action, ...args ]) => {
+  if (action !== "stage" || !args.length) {
     const stages = [ ...Object.keys(linuxStages),
       "linux-native-component <profile>", "windows-native-core", "windows-host-sdk-sources", "windows-controller-io",
       "windows-controller-hermes", "windows-native-gpu <profile> <config.json> <config-sha256>", "windows-native-llvm21-descriptor <input.json> <sha256>" ];
     console.error("Usage: run-native-ci.js stage " + stages.join("|"));
-    process.exitCode = 1;
-  } else {
-    runNativeCiCli(() => runStage(process.argv.slice(3)));
+    return 1;
   }
-}
+  return runStage(args);
+});

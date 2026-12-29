@@ -81,45 +81,31 @@ function runDev(platform, arch, env, args, spawn = spawnSync) {
     args = args.slice(1);
     if (!args[0]) { throw new Error("--exec requires a command"); }
   } else if (!/^(node(?:\.exe)?|npm(?:\.cmd)?)$/i.test(args[0] || "")) { args = [ "node", "mom.js", ...args ]; }
-  /** @type {string[][]} */
-  const commands = [];
-  let runtimeEnv = env;
-  if (platform === "linux") {
-    if (host) {
-      if (arch !== "x64") { throw new Error("Native Linux development supports x86-64 only"); }
-      runtimeEnv = { ...nativeDevEnvironment(env), MOM_DEV_HOST: "1" };
-    }
-    commands.push([ "bash", path.join(repo, "scripts", host ? "multicompiler-entrypoint.sh" : "dev-container.sh"),
-      ...args ]);
-  } else if (platform === "win32" && arch === "x64") {
-    runtimeEnv = nativeDevEnvironment(env);
-    // Resolve/validate the requested command before a potentially expensive build.
-    const command = windowsDevCommand(args, runtimeEnv);
-    const backend = runtimeEnv["MOM_GPU_BACKEND"] || "intel";
-    commands.push([ "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-      path.join(repo, "scripts", "build-windows-multicompiler.ps1"),
-      "-Backend", backend ]);
-    commands.push(command);
-  } else {
-    throw new Error("Development supports Linux and native Windows x86-64 only");
-  }
-  for (const [ index, invocation ] of commands.entries()) {
-    const [ command, ...commandArgs ] = invocation;
+  /** @param {string[]} invocation @param {NodeJS.ProcessEnv} runtime @param {boolean} [build] */
+  function launch([ command, ...forwarded ], runtime, build = false) {
     if (!command) { throw new Error("Development command is missing"); }
-    const build = platform === "linux" && host || platform === "win32" && index === 0;
-    const result = spawn(command, commandArgs, { cwd: repo,
-      env: build ? normalizeBuildEnvironment(runtimeEnv, platform) :
-        platform === "win32" ? windowsRuntimeEnvironment(runtimeEnv) : runtimeEnv, stdio: "inherit",
+    const result = spawn(command, forwarded, { cwd: repo, stdio: "inherit",
+      env: build ? normalizeBuildEnvironment(runtime, platform) : runtime,
       ...(platform === "win32" && command === "cmd.exe" ? { windowsVerbatimArguments: true } : {}) });
-    if (result.error) {
-      if (build && platform === "win32") {
-        throw new Error(`Cannot start the Windows builder: ${result.error.message}. Install prerequisites with scripts\\install-dev.bat`);
-      }
-      throw result.error;
+    if (result.error && build && platform === "win32") {
+      throw new Error(`Cannot start the Windows builder: ${result.error.message}. Install prerequisites with scripts\\install-dev.bat`);
     }
-    if (result.status !== 0) { return result.status ?? 1; }
+    if (result.error) { throw result.error; }
+    return result.status ?? 1;
   }
-  return 0;
+
+  if (platform === "linux") {
+    if (host && arch !== "x64") { throw new Error("Native Linux development supports x86-64 only"); }
+    const script = host ? "multicompiler-entrypoint.sh" : "dev-container.sh",
+      runtime = host ? { ...nativeDevEnvironment(env), MOM_DEV_HOST: "1" } : env;
+    return launch([ "bash", path.join(repo, "scripts", script), ...args ], runtime, host);
+  }
+  if (platform !== "win32" || arch !== "x64") { throw new Error("Development supports Linux and native Windows x86-64 only"); }
+  // Resolve/validate the requested command before a potentially expensive build.
+  const runtime = nativeDevEnvironment(env), command = windowsDevCommand(args, runtime),
+    status = launch([ "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+      path.join(repo, "scripts", "build-windows-multicompiler.ps1"), "-Backend", runtime["MOM_GPU_BACKEND"] || "intel" ], runtime, true);
+  return status === 0 ? launch(command, windowsRuntimeEnvironment(runtime)) : status;
 }
 
 if (require.main === module) {

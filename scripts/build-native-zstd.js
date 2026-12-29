@@ -3,23 +3,26 @@
 // Produce only the pinned Linux static zstd library; the CLI and upstream build tests are out of scope.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { checkBuild, inventoryRegularFileTree, hasExactBuildFields, hasBuildDirectoryEntries, fileHash, sourceInputs,
-  verifySourceInputs, readBuildJsonSnapshot, isSha256, isRecord, sha256Text, writeJsonExclusive, safeAbsolutePath,
-  regularInputFile, validateNamedTools, runLoggedSdkStage, validJobs, boundedInteger, pinSourceArchive, archiveListing,
-  sameInventory, verifyHashes, buildDescriptor } = require("./build-source-inputs");
+const { buildScopes, hasBuildScope, commandSucceeded, isPlainDirectory, existingEntry, runArchiveCli, checkBuild,
+  inventoryRegularFileTree, hasExactBuildFields, hasBuildDirectoryEntries, fileHash, sourceInputs, verifySourceInputs,
+  readBuildJsonSnapshot, isSha256, isRecord, sha256Text, writeJsonExclusive, safeAbsolutePath, regularInputFile,
+  validateNamedTools, runLoggedSdkStage, validJobs, boundedInteger, pinSourceArchive, archiveListing, sameInventory,
+  bindInputHashes, buildDescriptor } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment"), { isStaticArchive } = require("./native-audit"),
   { requireLinuxSysroot, linuxSysrootRecord, verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
 const repo = path.resolve(__dirname, "..");
-const zstdPin = Object.freeze({ version: "1.5.7", sha256: "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3" });
+const zstd = require("./pins").selectPin("archives", "zstd"), zstdPin = Object.freeze({ version: zstd.version, sha256: zstd.sha256 });
 const sourceBase = "zstd-" + zstdPin.version;
+const sourceMembers = [ sourceBase + "/lib", sourceBase + "/LICENSE", sourceBase + "/COPYING" ];
+const compilerPattern = /^Intel\(R\) oneAPI DPC\+\+\/C\+\+ Compiler 2026\.2(?:\.|\s|$)/;
 const buildArchivePath = "build/static/libzstd.a", installArchivePath = "lib/libzstd.a";
 const sourceLeaves = [ "scripts/build-native-zstd.js", "scripts/build-source-inputs.js", "scripts/build-environment.js", "scripts/native-audit.js",
   "scripts/native-linux-sysroot.js" ];
 const maxArchiveBytes = 16 << 20, maxExpandedBytes = 64 << 20, maxArchiveMembers = 2048,
   maxSourceBytes = 16 << 20, maxSourceFiles = 512, maxLibraryBytes = 16 << 20;
 
-/** @typedef {{ar: string, cc: string, make: string, mkdir: string, tar: string}} ZstdTools */
-/** @typedef {Record<keyof ZstdTools, {path: string, sha256: string}>} ZstdToolReceipt */
+const toolNames = Object.freeze(/** @type {const} */ ([ "ar", "cc", "make", "mkdir", "tar" ]));
+/** @typedef {Record<typeof toolNames[number], {path: string, sha256: string}>} ZstdToolReceipt */
 /** @typedef {{path: string, sha256: string, bytes: number}} ZstdOutput */
 
 const zstdForbidden = /[\s;"'$%&|<>^!`\\\0]/;
@@ -28,11 +31,9 @@ const zstdForbidden = /[\s;"'$%&|<>^!`\\\0]/;
  * @param {unknown} value @returns {value is string} */
 function zstdPath(value) { return safeAbsolutePath(value, zstdForbidden); }
 
-const toolNames = Object.freeze([ "ar", "cc", "make", "mkdir", "tar" ]);
-
-/** @param {unknown} value @returns {ZstdTools} */
+/** @param {unknown} value */
 function validateTools(value) {
-  return /** @type {ZstdTools} */ (validateNamedTools(value, toolNames, "Static zstd SDK needs explicit absolute Linux tools", zstdPath));
+  return validateNamedTools(value, toolNames, "Static zstd SDK needs explicit absolute Linux tools", zstdPath);
 }
 
 /** Pure single-library plan; CPPFLAGS selects the upstream multithreaded static target's source mode.
@@ -42,8 +43,7 @@ function zstdSdkPlan(output, archive, tools, jobs, platform = process.platform) 
     "Static zstd SDK needs Linux, absolute paths and jobs in 1..16");
   const selected = validateTools(tools), source = path.join(output, "source"), build = path.join(output, "build");
   const buildArchive = path.join(output, buildArchivePath), installArchive = path.join(output, installArchivePath);
-  const extractCommand = [ selected["tar"], "-xzf", archive, "-C", source, "--strip-components=1", "--no-same-owner", "--no-same-permissions", "--",
-    sourceBase + "/lib", sourceBase + "/LICENSE", sourceBase + "/COPYING" ];
+  const extractCommand = [ selected["tar"], "-xzf", archive, "-C", source, "--strip-components=1", "--no-same-owner", "--no-same-permissions", "--", ...sourceMembers ];
   const buildCommand = [ selected["make"], "-C", path.join(source, "lib"), "-j", String(jobs), "BUILD_DIR=" + build,
     "CC=" + selected["cc"], "AR=" + selected["ar"], "MKDIR=" + selected["mkdir"] + " -p", "CPPFLAGS=-DZSTD_MULTITHREAD",
     "CFLAGS=-O3 -DNDEBUG -fPIC", buildArchive ];
@@ -82,7 +82,8 @@ function verifyZstdRecipe(/** @type {unknown} */ recipe) {
  * @param {string} listing @param {string} verbose */
 function validateArchive(listing, verbose) {
   const rows = (/** @type {string} */ value) => { const lines = value.split(/\r?\n/); if (lines.at(-1) === "") { lines.pop(); } return lines; };
-  const names = rows(listing), types = rows(verbose), seen = new Set(), links = new Set(), kinds = new Map();
+  const names = rows(listing), types = rows(verbose), kinds = new Map();
+  const links = [ sourceBase + "/tests/cli-tests/bin/unzstd", sourceBase + "/tests/cli-tests/bin/zstdcat" ];
   let extractedFiles = 0, extractedBytes = 0, expandedBytes = 0;
   if (!names.length || names.length > maxArchiveMembers || names.length !== types.length) { throw new Error("Invalid zstd source archive listing"); }
   for (const [ index, name ] of names.entries()) {
@@ -92,35 +93,25 @@ function validateArchive(listing, verbose) {
     const metadata = typeLine.endsWith(suffix) ? typeLine.slice(0, -suffix.length).trim().split(/\s+/) : [];
     const size = Number(metadata[2]);
     checkBuild(name && name.length <= 4096 && !/[\\\0\r\n]/.test(name) && parts[0] === sourceBase && safeParts &&
-      !seen.has(normalized) && [ "-", "d", "l" ].includes(kind) && (parts.length !== 1 || kind === "d") &&
-      metadata.length >= 5 && Number.isSafeInteger(size) && size >= 0 && (kind === "l" || typeLine.endsWith(name)) &&
-      (kind !== "l" || typeLine.endsWith(suffix)), "Unsafe or unexpected zstd source archive member");
-    seen.add(normalized); kinds.set(normalized, kind);
+      !kinds.has(normalized) && [ "-", "d", "l" ].includes(kind) && (parts.length !== 1 || kind === "d") &&
+      metadata.length >= 5 && Number.isSafeInteger(size) && size >= 0, "Unsafe or unexpected zstd source archive member");
+    kinds.set(normalized, kind);
     if (kind === "-" && (expandedBytes += size) > maxExpandedBytes) { throw new Error("Original zstd source archive exceeds its expansion bound"); }
-    if (normalized === sourceBase + "/LICENSE" || normalized === sourceBase + "/COPYING" || normalized === sourceBase + "/lib" ||
-        normalized.startsWith(sourceBase + "/lib/")) {
-      if (kind === "-") { if (++extractedFiles > maxSourceFiles || (extractedBytes += size) > maxSourceBytes) { throw new Error("Selected zstd source exceeds its extraction bounds"); } }
+    if (kind === "-" && (sourceMembers.includes(normalized) || normalized.startsWith(sourceBase + "/lib/"))) {
+      if (++extractedFiles > maxSourceFiles || (extractedBytes += size) > maxSourceBytes) { throw new Error("Selected zstd source exceeds its extraction bounds"); }
     }
-    if (kind === "l") {
-      if (![ sourceBase + "/tests/cli-tests/bin/unzstd", sourceBase + "/tests/cli-tests/bin/zstdcat" ].includes(normalized)) {
-        throw new Error("Unexpected zstd source archive link");
-      }
-      links.add(normalized);
-    }
+    if (kind === "l" && !links.includes(normalized)) { throw new Error("Unexpected zstd source archive link"); }
   }
-  const required = [ sourceBase, sourceBase + "/lib", sourceBase + "/lib/Makefile", sourceBase + "/lib/libzstd.mk",
-    sourceBase + "/lib/zstd.h", sourceBase + "/lib/zstd_errors.h", sourceBase + "/lib/zdict.h", sourceBase + "/LICENSE", sourceBase + "/COPYING" ];
-  if (required.some(name => !seen.has(name)) || links.size !== 2 || kinds.get(sourceBase) !== "d" || kinds.get(sourceBase + "/lib") !== "d" ||
-      [ "LICENSE", "COPYING", "lib/Makefile", "lib/libzstd.mk", "lib/zstd.h", "lib/zstd_errors.h", "lib/zdict.h" ].some(name => kinds.get(sourceBase + "/" + name) !== "-")) {
-    throw new Error("Pinned zstd archive lacks its static library sources or notices");
-  }
+  const requiredFiles = [ "LICENSE", "COPYING", "lib/Makefile", "lib/libzstd.mk", "lib/zstd.h", "lib/zstd_errors.h", "lib/zdict.h" ];
+  checkBuild(kinds.get(sourceBase) === "d" && kinds.get(sourceBase + "/lib") === "d" &&
+    !links.some(name => kinds.get(name) !== "l") && !requiredFiles.some(name => kinds.get(sourceBase + "/" + name) !== "-"),
+  "Pinned zstd archive lacks its static library sources or notices");
   return names.length;
 }
 
 /** Hash the narrow extracted source cohort and reject links, special files, and oversized trees. */
 function sourceInventory(/** @type {string} */ root) {
-  const top = fs.readdirSync(root).sort();
-  if (JSON.stringify(top) !== JSON.stringify([ "COPYING", "LICENSE", "lib" ])) { throw new Error("Static zstd source has unexpected top-level members"); }
+  checkBuild(isDeepStrictEqual(fs.readdirSync(root).sort(), [ "COPYING", "LICENSE", "lib" ]), "Static zstd source has unexpected top-level members");
   return inventoryRegularFileTree(root, { label: "Static zstd source", maxBytes: maxSourceBytes,
     maxFiles: maxSourceFiles, maxEntries: maxSourceFiles * 2, directoryRecords: true });
 }
@@ -147,7 +138,7 @@ function readZstdArchive(/** @type {string} */ root, /** @type {string} */ relat
 
 /** The SDK exposes exactly one public static archive. @param {string} root */
 function readStagedArchive(root) {
-  const directory = path.join(root, "lib"), stat = fs.lstatSync(directory, { throwIfNoEntry: false });
+  const directory = path.join(root, "lib"), stat = existingEntry(directory);
   checkBuild(stat?.isDirectory() && hasBuildDirectoryEntries(directory, [ path.basename(installArchivePath) ]),
     "Static zstd SDK has unexpected staged members");
   return readZstdArchive(root, installArchivePath, "installed archive");
@@ -161,9 +152,8 @@ function verifyZstdOutputs(root, buildOutput, install, expectedArtifacts) {
   const built = readZstdArchive(root, buildArchivePath, "build archive");
   if (built.bytes !== buildOutput.bytes || built.sha256 !== buildOutput.sha256) { throw new Error("Static zstd build archive changed"); }
   const staged = readStagedArchive(root), artifacts = { [staged.path]: staged.sha256 };
-  if (staged.bytes !== install.bytes || staged.sha256 !== install.sha256 || !isDeepStrictEqual(expectedArtifacts, artifacts)) {
-    throw new Error("Static zstd staged membership or bytes changed");
-  }
+  checkBuild(staged.bytes === install.bytes && staged.sha256 === install.sha256 && isDeepStrictEqual(expectedArtifacts, artifacts),
+    "Static zstd staged membership or bytes changed");
   return artifacts;
 }
 
@@ -180,12 +170,12 @@ function buildNativeZstd(archive, output, config, environment = process.env, con
   const configHash = configSha256 || sha256Text(JSON.stringify(config));
   if (!isSha256(configHash)) { throw new Error("Invalid static zstd tool descriptor digest"); }
   const recipe = sourceInputs(repo, [], sourceLeaves), env = nativeSdkEnvironment(environment), sysroot = requireLinuxSysroot(env);
-  for (const key of [ "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKELEVEL", "NMAKEFLAGS", "NMAKE", "AS", "ASFLAGS", "ARFLAGS", "CFLAGS", "CPPFLAGS", "LDFLAGS", "SHELL" ]) { delete env[key]; }
+  for (const key of [ "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKELEVEL", "NMAKEFLAGS", "NMAKE", "AS", "ASFLAGS", "ARFLAGS", "SHELL" ]) { delete env[key]; }
   const tar = tools["tar"], sourceEntries = archiveListing(tar, archive, env, 8 << 20, "Static zstd", validateArchive);
   pins.verify("preflight");
   const versionResult = spawnSync(tools["cc"], [ "--version" ], { env, encoding: "utf8", timeout: 30000, maxBuffer: 16 << 10 });
   const compilerText = (versionResult.stdout || "") + (versionResult.stderr || ""), compilerVersion = compilerText.trim().split(/\r?\n/, 1)[0] || "";
-  if (versionResult.error || versionResult.signal || versionResult.status !== 0 || !/^Intel\(R\) oneAPI DPC\+\+\/C\+\+ Compiler 2026\.2(?:\.|\s|$)/.test(compilerVersion)) {
+  if (!commandSucceeded(versionResult) || !compilerPattern.test(compilerVersion)) {
     throw new Error("Static zstd requires the selected Intel 2026.2 icx compiler", { cause: versionResult.error });
   }
 
@@ -195,7 +185,7 @@ function buildNativeZstd(archive, output, config, environment = process.env, con
     runLoggedSdkStage(command, selectedOutput, env, selectedOutput, stage, "Static zstd", 15 * 60 * 1000);
   runStage(plan.extractCommand, "extract");
   const sourceBefore = sourceInventory(plan.source), buildDirStat = fs.lstatSync(plan.build);
-  if (!buildDirStat.isDirectory() || buildDirStat.isSymbolicLink()) { throw new Error("Static zstd build directory is not a real directory"); }
+  if (!isPlainDirectory(buildDirStat)) { throw new Error("Static zstd build directory is not a real directory"); }
   runStage(plan.buildCommand, "build-static");
   const buildOutput = readZstdArchive(selectedOutput, buildArchivePath, "build archive");
   fs.mkdirSync(path.dirname(plan.installArchive)); fs.copyFileSync(plan.buildArchive, plan.installArchive, fs.constants.COPYFILE_EXCL);
@@ -213,7 +203,7 @@ function buildNativeZstd(archive, output, config, environment = process.env, con
     config: { sha256: configHash }, tools: pins.toolHashes, compiler: { version: compilerVersion }, recipe,
     sysroot: linuxSysrootRecord(sysroot),
     plan: { jobs: plan.jobs, buildCommand: plan.buildCommand, target: plan.buildArchive, staticMode: plan.staticMode },
-    buildOutput, install, artifacts, buildOnly: true, executed: false, publicationQualified: false,
+    buildOutput, install, artifacts, ...buildScopes.buildOnly,
     scope: "Build-only static multithreaded libzstd 1.5.7 archive; no CLI, tests, shared library or release qualification." };
   writeJsonExclusive(path.join(selectedOutput, "result.json"), result);
   const inputs = nativeZstdInputs(selectedOutput);
@@ -226,18 +216,16 @@ function nativeZstdInputs(root) {
   if (!zstdPath(root) || fs.realpathSync(root) !== root) { throw new Error("Select a canonical static zstd SDK root"); }
   const receiptPath = path.join(root, "result.json"), { value: record, sha256: receiptSha256 } = readBuildJsonSnapshot(receiptPath);
   const expectedKeys = [ "archive", "artifacts", "buildOnly", "buildOutput", "compiler", "config", "executed", "install", "plan", "platform", "publicationQualified", "recipe", "scope", "source", "sysroot", "target", "tools", "version", "zstdVersion" ];
-  if (!hasExactBuildFields(record, expectedKeys) ||
-      record.version !== 1 || record.zstdVersion !== zstdPin.version || record.platform !== "linux" || record.target !== "x86_64-linux-gnu" ||
-      record.archive?.sha256 !== zstdPin.sha256 || !zstdPath(record.archive?.path) || !Number.isSafeInteger(record.archive?.bytes) ||
-      record.archive.bytes < 1 || record.archive.bytes > maxArchiveBytes || !Number.isInteger(record.archive?.members) || record.archive.members < 1 ||
-      record.archive.members > maxArchiveMembers || record.buildOnly !== true || record.executed !== false || record.publicationQualified !== false ||
-      !isSha256(record.config?.sha256) || !Number.isInteger(record.source?.files) || record.source.files < 1 || record.source.files > maxSourceFiles ||
-      !Number.isInteger(record.source?.bytes) || record.source.bytes < 1 || record.source.bytes > maxSourceBytes || !isSha256(record.source?.sha256) ||
-      record.source.notices?.LICENSE?.path !== "source/LICENSE" || !isSha256(record.source.notices.LICENSE.sha256) ||
-      record.source.notices?.COPYING?.path !== "source/COPYING" || !isSha256(record.source.notices.COPYING.sha256) ||
-      record.compiler?.version !== undefined && !/^Intel\(R\) oneAPI DPC\+\+\/C\+\+ Compiler 2026\.2(?:\.|\s|$)/.test(record.compiler.version)) {
-    throw new Error("Invalid static zstd SDK receipt");
-  }
+  checkBuild(hasExactBuildFields(record, expectedKeys) &&
+    record.version === 1 && record.zstdVersion === zstdPin.version && record.platform === "linux" && record.target === "x86_64-linux-gnu" &&
+    record.archive?.sha256 === zstdPin.sha256 && zstdPath(record.archive.path) && boundedInteger(record.archive.bytes, 1, maxArchiveBytes) &&
+    boundedInteger(record.archive.members, 1, maxArchiveMembers) && hasBuildScope(record, buildScopes.buildOnly) &&
+    isSha256(record.config?.sha256) && boundedInteger(record.source?.files, 1, maxSourceFiles) &&
+    boundedInteger(record.source.bytes, 1, maxSourceBytes) && isSha256(record.source.sha256) &&
+    record.source.notices?.LICENSE?.path === "source/LICENSE" && isSha256(record.source.notices.LICENSE.sha256) &&
+    record.source.notices?.COPYING?.path === "source/COPYING" && isSha256(record.source.notices.COPYING.sha256) &&
+    (record.compiler?.version === undefined || compilerPattern.test(record.compiler.version)),
+  "Invalid static zstd SDK receipt");
   checkBuild(record.compiler?.version !== undefined && record.plan && validJobs(record.plan.jobs),
     "Static zstd SDK tool receipt is incomplete");
   const tools = verifyZstdTools(record.tools);
@@ -248,40 +236,29 @@ function nativeZstdInputs(root) {
     JSON.stringify(record.plan.buildCommand) === JSON.stringify(plan.buildCommand),
   "Static zstd SDK plan or output identity is invalid");
   const sourceRoot = path.join(root, "source"), source = sourceInventory(sourceRoot);
-  if (source.count !== record.source.files || source.bytes !== record.source.bytes || source.sha256 !== record.source.sha256) {
-    throw new Error("Static zstd source membership or bytes changed");
-  }
+  checkBuild(source.count === record.source.files && source.bytes === record.source.bytes && source.sha256 === record.source.sha256,
+    "Static zstd source membership or bytes changed");
   const notices = nativeZstdNoticeInputs(sourceRoot, record.source.notices);
   const artifacts = verifyZstdOutputs(root, record.buildOutput, record.install, record.artifacts);
   const sourceAfter = sourceInventory(sourceRoot);
   if (sourceAfter.sha256 !== source.sha256) { throw new Error("Static zstd source changed during admission"); }
-  const files = /** @type {Record<string, string>} */ (Object.create(null));
-  const bind = (/** @type {string} */ file, /** @type {string} */ hash) => {
-    if (files[file] !== undefined && files[file] !== hash) { throw new Error("Conflicting static zstd input identity: " + file); }
-    files[file] = hash;
-  };
-  bind(record.archive.path, record.archive.sha256);
-  for (const row of Object.values(tools)) { bind(row.path, row.sha256); }
-  for (const [ relative, hash ] of Object.entries(sourceAfter.files)) { bind(path.join(sourceRoot, relative), hash); }
-  bind(path.join(root, record.buildOutput.path), record.buildOutput.sha256);
-  bind(path.join(root, record.install.path), record.install.sha256);
-  bind(receiptPath, receiptSha256);
-  verifyHashes(files, "Static zstd input changed during admission: ");
+  const files = bindInputHashes([
+    [ record.archive.path, record.archive.sha256 ],
+    ...Object.values(tools).map(row => /** @type {const} */ ([ row.path, row.sha256 ])),
+    ...Object.entries(sourceAfter.files).map(([ relative, hash ]) => /** @type {const} */ ([ path.join(sourceRoot, relative), hash ])),
+    [ path.join(root, record.buildOutput.path), record.buildOutput.sha256 ],
+    [ path.join(root, record.install.path), record.install.sha256 ],
+    [ receiptPath, receiptSha256 ],
+  ], "Conflicting static zstd input identity: ", "Static zstd input changed during admission: ");
   checkBuild(sourceInventory(sourceRoot).sha256 === sourceAfter.sha256 && fileHash(receiptPath) === receiptSha256,
     "Static zstd SDK inputs changed during admission");
   return { archive: path.join(root, installArchivePath), artifacts, files, receipt: receiptPath, receiptSha256,
     notices };
 }
 
-if (require.main === module) {
-  try {
-    const [ archive, output, configFile, ...extra ] = process.argv.slice(2);
-    if (!archive || !output || !configFile || extra.length || !zstdPath(configFile)) { throw new Error("Usage: MOM_AOT_BUILD_ONLY=1 node scripts/build-native-zstd.js /pinned/zstd-1.5.7.tar.gz /new/sdk /absolute/tools.json"); }
-    regularInputFile(configFile, "Static zstd tool descriptor", { checkPath: zstdPath });
-    const { value: config, sha256 } = readBuildJsonSnapshot(configFile);
-    buildNativeZstd(archive, output, config, process.env, sha256);
-  } catch (error) { console.error(error instanceof Error ? error.message : "Static zstd build failed"); process.exitCode = 1; }
-}
+runArchiveCli(require.main === module, "Usage: MOM_AOT_BUILD_ONLY=1 node scripts/build-native-zstd.js /pinned/zstd-1.5.7.tar.gz /new/sdk /absolute/tools.json",
+  "Static zstd build failed", zstdPath, file => regularInputFile(file, "Static zstd tool descriptor", { checkPath: zstdPath }),
+  (archive, output, config, sha256) => buildNativeZstd(archive, output, config, process.env, sha256));
 
 module.exports = { zstdPin, toolNames, zstdSdkPlan, validateArchive, sourceInventory, readStagedArchive, zstdBuildRecipe: () => sourceInputs(repo, [], sourceLeaves),
   verifyZstdArchiveInput, verifyZstdTools, verifyZstdRecipe, verifyZstdOutputs, nativeZstdNoticeInputs, nativeZstdInputs, buildNativeZstd };

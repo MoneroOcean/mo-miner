@@ -189,8 +189,7 @@ function Save-DpcppRuntime(
     Remove-Item Env:MOM_ACPP_DIR, Env:ONEAPI_ROOT -ErrorAction SilentlyContinue
     Remove-Item Env:HIP_PATH, Env:ROCM_PATH -ErrorAction SilentlyContinue
     # The compiler policy puts only this worker directory on PATH. Stage the nightly SYCL runtime,
-    # dynamically loaded UR adapters and their DLL closure here so source-tree tests can run before
-    # package-windows.ps1 creates the final release layout.
+    # dynamically loaded UR adapters and their DLL closure here so source-tree tests can run.
     Copy-MominerOptionalRuntimeFiles -PackageDir $dest
     $entries = @(Get-ChildItem $dest -File | Where-Object { $_.Extension -in @('.dll', '.node') } |
       ForEach-Object { $_.FullName })
@@ -296,10 +295,9 @@ try {
     . (Join-Path $repo 'scripts\install-cutlass.ps1')
     Install-MomCutlass $cutlassRoot
     & "$PSScriptRoot\build-sycl-cuda-win.ps1" -ToolchainDir $DpcppDir -CudaPath $CudaPath -RequireCuda -OutDir 'build\.incremental\sycl-dpcpp-cuda'
-  # DPC++ workers need the runtime DLLs, not a redistributable compiler. package-windows.ps1 copies
-  # its release runtime/adapters from this canonical tree and resolves their transitive closure.
-  # Treating DPC++ like AdaptiveCpp here used to add opt/llc/lld plus every debug adapter/runtime to
-  # the release (hundreds of MiB with no runtime purpose).
+  # DPC++ workers need the runtime DLLs, not a redistributable compiler. Treating DPC++ like
+  # AdaptiveCpp here used to add opt/llc/lld plus every debug adapter/runtime to the worker tree
+  # (hundreds of MiB with no runtime purpose).
     $env:MOM_DPCPP_DIR = $DpcppDir
     Save-Compiler dpcpp -SyclDll 'build\.incremental\sycl-dpcpp-cuda\sycl.dll'
     Save-DpcppRuntime

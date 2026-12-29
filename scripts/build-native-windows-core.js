@@ -3,11 +3,13 @@
 // Build the maintained Windows Core archive through its opt-in GYP target. This lane only
 // stages sources/configures MSVS/builds the archive; it never executes a candidate worker.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { createHash, randomBytes } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
-const { checkBuild, buildFileInputs, fileHash, walk, nativeSourceInputs, verifySourceInputs, readBuildJson,
-  readBuildJsonSnapshot, readBuildText, absolutePath, isRecord, inventoryEntries,
+const { randomBytes } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
+const { buildScopes, isPlainDirectory, isPlainFile, commandSucceeded, existingEntry, checkCommand, runPositionalCli,
+  checkBuild, buildFileInputs, fileHash, walk, nativeSourceInputs, verifySourceInputs, readBuildJson,
+  readBuildJsonSnapshot, readBuildText, absolutePath, isRecord, requireBuildFields, inventoryEntries, sha256Text,
   writeJsonExclusive: writeJson } = require("./build-source-inputs");
-const { gpuDeclarations } = require("./native-gpu-table");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
+const { gpuDeclarations } = require("./native-compiler-isolation");
 
 /** @typedef {{status: number | null, signal: NodeJS.Signals | null, error?: Error | undefined, stdout?: unknown, stderr?: unknown}} ToolResult */
 /** @typedef {(command: string, args: readonly string[], options: import("node:child_process").SpawnSyncOptions) => ToolResult} ToolSpawn */
@@ -25,6 +27,16 @@ function sameNativePath(/** @type {string} */ left, /** @type {string} */ right)
   return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
+/** Recheck directory identity across a traversal when the caller supplies the starting stat.
+ * @param {string} directory @param {string} message @param {fs.Stats} [expected] */
+function requireCanonicalDir(directory, message, expected) {
+  const stat = fs.lstatSync(directory);
+  ensure(isPlainDirectory(stat) &&
+    (!expected || (stat.dev === expected.dev && stat.ino === expected.ino)) &&
+    sameNativePath(fs.realpathSync(directory), path.resolve(directory)), message + directory);
+  return stat;
+}
+
 /** @param {string} file @returns {{cl: string, lib: string, ml64: string, version: string, include: string}} */
 function msvcToolchain(file) {
   const toolDirectory = path.dirname(file), x64 = path.basename(toolDirectory).toLowerCase() === "x64";
@@ -32,7 +44,7 @@ function msvcToolchain(file) {
   const binDirectory = path.dirname(hostDirectory), bin = path.basename(binDirectory).toLowerCase() === "bin";
   const versionDirectory = path.dirname(binDirectory), msvcDirectory = path.dirname(versionDirectory);
   const version = path.basename(versionDirectory), msvc = path.basename(msvcDirectory).toLowerCase() === "msvc";
-  checkBuild(x64 && hostX64 && bin && msvc && /^14(?:\.\d+)+$/.test(version),
+  ensure(x64 && hostX64 && bin && msvc && /^14(?:\.\d+)+$/.test(version),
     "Windows Core dumpbin must be under an MSVC/14.x/bin/HostX64/x64 tool directory");
   const tools = { cl: path.join(toolDirectory, "cl.exe"), lib: path.join(toolDirectory, "lib.exe"), ml64: path.join(toolDirectory, "ml64.exe") };
   for (const [ name, tool ] of Object.entries(tools)) { requireFile(tool, `Windows Core ${name}`); }
@@ -50,14 +62,13 @@ function requireDirectory(/** @type {string} */ directory, /** @type {string} */
 }
 
 /** @typedef {{version: 1, nodeGyp: string, msbuild: string, dumpbin: string, python: string, libuvInclude: string, compiler?: string}} WindowsCoreConfig */
-/** @param {unknown} value @returns {WindowsCoreConfig} */
-function validateWindowsCoreDescriptor(value) {
-  checkBuild(isRecord(value), "Invalid Windows Core descriptor");
-  const config = /** @type {Record<string, unknown>} */ (value);
-  if (config["version"] !== 1) { throw new Error("Invalid Windows Core descriptor"); }
-  const keys = Object.keys(config).sort(), expected = [ ...(Object.hasOwn(config, "compiler") ? [ "compiler" ] : []), "dumpbin", "libuvInclude", "msbuild", "nodeGyp", "python", "version" ];
-  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) { throw new Error("Windows Core descriptor has unknown or missing fields"); }
-  const nodeGyp = config["nodeGyp"], msbuild = config["msbuild"], dumpbin = config["dumpbin"], python = config["python"], libuvInclude = config["libuvInclude"];
+/** @param {unknown} config @returns {WindowsCoreConfig} */
+function validateWindowsCoreDescriptor(config) {
+  if (!isRecord(config) || config["version"] !== 1) { throw new Error("Invalid Windows Core descriptor"); }
+  const fields = [ "dumpbin", "libuvInclude", "msbuild", "nodeGyp", "python", "version" ];
+  if (Object.hasOwn(config, "compiler")) { fields.push("compiler"); }
+  requireBuildFields(config, fields, "Windows Core descriptor");
+  const { nodeGyp, msbuild, dumpbin, python, libuvInclude } = config;
   if (typeof nodeGyp !== "string" || !/\.js$/i.test(nodeGyp)) { throw new Error("Windows Core nodeGyp must name an absolute JS file"); }
   if (typeof msbuild !== "string" || !/\.exe$/i.test(msbuild)) { throw new Error("Windows Core msbuild must name an absolute executable"); }
   if (typeof dumpbin !== "string" || !/\.exe$/i.test(dumpbin)) { throw new Error("Windows Core dumpbin must name an absolute executable"); }
@@ -120,28 +131,29 @@ function corePaths(/** @type {string} */ output) {
     configureLog: path.join(output, "node-gyp-configure.log"), msbuildLog: path.join(output, "msbuild.log"), symbolsLog: path.join(output, "dumpbin-symbols.log") };
 }
 
-/** A single replaceable GYP/MSBuild graph; input identities live in state, never in directory names. */
-/** @param {string} root */
-function windowsCoreCacheRoot(root = repo) {
-  if (!sameNativePath(fs.realpathSync(root), path.resolve(root))) { throw new Error("Windows Core repository root is not canonical"); }
+/** A single replaceable GYP/MSBuild graph; input identities live in state, never in directory names.
+ * @param {string} root @param {boolean} create */
+function resolveWindowsCoreCacheRoot(root, create) {
+  ensure(sameNativePath(fs.realpathSync(root), path.resolve(root)), "Windows Core repository root is not canonical");
   let current = path.resolve(root);
   for (const part of [ "build", "cache", "native-windows-core", "v1" ]) {
     current = path.join(current, part);
-    let stat;
-    try {
-      stat = fs.lstatSync(current);
-    } catch (error) {
-      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") { throw error; }
-      try { fs.mkdirSync(current, { mode: 0o700 }); } catch (mkdirError) {
-        if (!(mkdirError instanceof Error) || !("code" in mkdirError) || mkdirError.code !== "EEXIST") { throw mkdirError; }
+    let stat = existingEntry(current);
+    if (!stat) {
+      if (!create) { return null; }
+      try { fs.mkdirSync(current, { mode: 0o700 }); } catch (error) {
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") { throw error; }
       }
       stat = fs.lstatSync(current);
     }
-    if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error("Windows Core cache path contains a symlink or non-directory: " + current); }
-    if (!sameNativePath(fs.realpathSync(current), current)) { throw new Error("Windows Core cache path is redirected: " + current); }
+    ensure(isPlainDirectory(stat) && sameNativePath(fs.realpathSync(current), current),
+      "Windows Core cache path contains a symlink or non-directory: " + current);
   }
   return current;
 }
+
+/** @param {string} [root] */
+function windowsCoreCacheRoot(root = repo) { return /** @type {string} */ (resolveWindowsCoreCacheRoot(root, true)); }
 
 /** Same-host concurrent builds fail closed; an abandoned lock also requires explicit recovery. */
 function acquireWindowsCoreCacheLock(/** @type {string} */ cacheRoot) {
@@ -149,14 +161,14 @@ function acquireWindowsCoreCacheLock(/** @type {string} */ cacheRoot) {
   try { fs.writeFileSync(lock, JSON.stringify({ token, pid: process.pid, started: Date.now() }), { flag: "wx", mode: 0o600 }); } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "EEXIST") {
       const stat = fs.lstatSync(lock);
-      if (!stat.isFile() || stat.isSymbolicLink()) { throw new Error("Windows Core cache lock is unsafe", { cause: error }); }
+      if (!isPlainFile(stat)) { throw new Error("Windows Core cache lock is unsafe", { cause: error }); }
       throw new Error("Windows Core cache is already locked or has an unresolved owner", { cause: error });
     }
     throw error;
   }
   return () => {
     const stat = fs.lstatSync(lock);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024) { throw new Error("Windows Core cache lock changed ownership"); }
+    if (!isPlainFile(stat) || stat.size > 1024) { throw new Error("Windows Core cache lock changed ownership"); }
     const receipt = readCoreCacheJson(lock, 1024);
     if (receipt.token !== token) { throw new Error("Windows Core cache lock token changed"); }
     fs.unlinkSync(lock);
@@ -166,7 +178,7 @@ function acquireWindowsCoreCacheLock(/** @type {string} */ cacheRoot) {
 /** @param {string} file @param {number} [maximum] */
 function readCoreCacheJson(file, maximum = maxCoreCacheBytes) {
   const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > maximum) { throw new Error("Invalid Windows Core cache receipt: " + file); }
+  if (!isPlainFile(stat) || stat.size < 1 || stat.size > maximum) { throw new Error("Invalid Windows Core cache receipt: " + file); }
   return readBuildJson(file, maximum);
 }
 
@@ -178,7 +190,7 @@ function writeCoreCacheJson(/** @type {string} */ file, /** @type {unknown} */ v
   try {
     try {
       const stat = fs.lstatSync(file);
-      if (!stat.isFile() || stat.isSymbolicLink()) { throw new Error("Windows Core cache receipt was replaced: " + file); }
+      if (!isPlainFile(stat)) { throw new Error("Windows Core cache receipt was replaced: " + file); }
       fs.unlinkSync(file);
     } catch (error) { if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") { throw error; } }
     fs.renameSync(temporary, file);
@@ -192,7 +204,7 @@ function windowsCoreIncludeMembership(roots) {
     if (!path.isAbsolute(input)) { complete = false; continue; }
     try {
       const real = fs.realpathSync(input), rootStat = fs.lstatSync(input);
-      if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || !sameNativePath(real, path.resolve(input))) { complete = false; continue; }
+      if (!isPlainDirectory(rootStat) || !sameNativePath(real, path.resolve(input))) { complete = false; continue; }
       const identity = process.platform === "win32" ? real.toLowerCase() : real;
       if (selectedIdentities.has(identity)) { continue; }
       selectedIdentities.add(identity);
@@ -221,8 +233,7 @@ function windowsCoreIncludeMembership(roots) {
     }
   }
   entries.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-  return { complete, roots: selected.sort(),
-    sha256: createHash("sha256").update(JSON.stringify(entries)).digest("hex") };
+  return { complete, roots: selected.sort(), sha256: sha256Text(JSON.stringify(entries)) };
 }
 
 /** @param {WindowsCoreConfig} config @param {ReturnType<typeof msvcToolchain>} msvc @param {NodeJS.ProcessEnv} environment */
@@ -233,14 +244,13 @@ function windowsCoreIncludeRoots(config, msvc, environment) {
   for (const entry of entries) { if (path.isAbsolute(entry)) { roots.push(entry); } else { complete = false; } }
   const sdk = environment["WindowsSdkDir"], version = (environment["WindowsSDKVersion"] || "").replace(/[\\/]+$/, "");
   if (!sdk || !version || !path.isAbsolute(sdk)) { complete = false; } else {
-    const selected = new Set();
     for (const leaf of [ "ucrt", "shared", "um", "winrt", "cppwinrt" ]) {
       const root = path.join(sdk, "Include", version, leaf);
-      if (fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) { roots.push(root); selected.add(leaf); }
+      if (fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) { roots.push(root); continue; }
+      if ([ "ucrt", "shared", "um" ].includes(leaf)) { complete = false; }
     }
-    if (![ "ucrt", "shared", "um" ].every(leaf => selected.has(leaf))) { complete = false; }
   }
-  const inventory = windowsCoreIncludeMembership([ ...new Set(roots) ]);
+  const inventory = windowsCoreIncludeMembership(roots);
   return { ...inventory, complete: complete && inventory.complete };
 }
 
@@ -297,14 +307,15 @@ function windowsCoreTrackerSnapshot(buildRoot, cacheRoot, plan, environment, req
     windowsCoreTrackerRowsScript(),
     "$snapshot = @{ Complete = $complete; Membership = $script:MomBuildMembership; Toolchain = $toolchain; Inputs = $inputs; Artifacts = $artifacts }",
     "[Console]::Out.WriteLine((ConvertTo-Json -InputObject $snapshot -Compress -Depth 8))" ].join("\n");
-  const result = spawnSync(powershell, [ "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script ],
-    { cwd: repo, env: windowsCoreTrackerEnvironment(environment), encoding: "utf8", timeout: 300000, maxBuffer: 64 << 20, windowsHide: true });
+  const args = [ "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script ];
+  const result = spawnSync(powershell, args, { cwd: repo, env: windowsCoreTrackerEnvironment(environment),
+    encoding: "utf8", timeout: 300000, maxBuffer: 64 << 20, windowsHide: true });
   if (logFile) {
-    const log = JSON.stringify({ command: powershell, args: [ "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script ],
+    const log = JSON.stringify({ command: powershell, args,
       status: result.status, signal: result.signal, error: result.error?.message, stdout: result.stdout || "", stderr: result.stderr || "" }) + "\n";
     fs.writeFileSync(logFile, log, { flag: "wx" });
   }
-  if (result.error || result.signal || result.status !== 0) {
+  if (!commandSucceeded(result)) {
     const detail = String(result.stderr || result.stdout || result.error?.message || "").slice(0, 2048);
     throw new Error("Windows Core MSBuild tracker admission failed (status " + result.status + (detail ? "): " + detail : ")"), { cause: result.error });
   }
@@ -312,27 +323,20 @@ function windowsCoreTrackerSnapshot(buildRoot, cacheRoot, plan, environment, req
   try { snapshot = JSON.parse(result.stdout || ""); } catch (error) {
     throw new Error("Windows Core MSBuild tracker returned invalid UTF-8 JSON: " + String(result.stdout || "").slice(0, 512), { cause: error });
   }
-  if (!snapshot || typeof snapshot !== "object" || typeof snapshot.Complete !== "boolean" || typeof snapshot.Membership !== "string" ||
-      !Array.isArray(snapshot.Inputs) || !Array.isArray(snapshot.Artifacts) || !Array.isArray(snapshot.Toolchain)) {
-    throw new Error("Windows Core MSBuild tracker returned a malformed receipt");
-  }
-  /** @param {unknown} value @returns {Record<string, string>} */ const normalize = value => {
-    const rows = Array.isArray(value) ? value : value ? [ value ] : [], result = /** @type {Record<string, string>} */ ({});
+  ensure(snapshot && typeof snapshot === "object" && typeof snapshot.Complete === "boolean" && typeof snapshot.Membership === "string" &&
+    Array.isArray(snapshot.Inputs) && Array.isArray(snapshot.Artifacts) && Array.isArray(snapshot.Toolchain),
+  "Windows Core MSBuild tracker returned a malformed receipt");
+  /** @param {unknown[]} rows */ const normalize = rows => {
+    const result = /** @type {Record<string, string>} */ ({});
     for (const row of rows) {
-      checkBuild(row && typeof row === "object", "Windows Core tracker returned an invalid file identity");
-      const record = /** @type {Record<string, unknown>} */ (row), selected = record["Path"], hash = record["Hash"];
-      if (typeof selected !== "string" || !path.isAbsolute(selected) || typeof hash !== "string" || !/^[a-f0-9]{64}$/i.test(hash)) {
-        throw new Error("Windows Core tracker returned an invalid file identity");
-      }
-      const file = fs.realpathSync(selected).toLowerCase(), digest = hash.toLowerCase();
+      ensure(isRecord(row) && typeof row["Path"] === "string" && path.isAbsolute(row["Path"]) &&
+        typeof row["Hash"] === "string" && /^[a-f0-9]{64}$/i.test(row["Hash"]),
+      "Windows Core tracker returned an invalid file identity");
+      const file = fs.realpathSync(row["Path"]).toLowerCase(), digest = row["Hash"].toLowerCase();
       if (Object.hasOwn(result, file) && result[file] !== digest) { throw new Error("Windows Core tracker aliases disagree: " + file); }
       result[file] = digest;
     }
-    const ordered = /** @type {Record<string, string>} */ ({});
-    for (const file of Object.keys(result).sort()) {
-      const hash = result[file]; if (hash !== undefined) { ordered[file] = hash; }
-    }
-    return ordered;
+    return Object.fromEntries(Object.entries(result).sort(([ a ], [ b ]) => a < b ? -1 : a > b ? 1 : 0));
   };
   const inputs = normalize(snapshot.Inputs), artifacts = normalize(snapshot.Artifacts), toolchain = normalize(snapshot.Toolchain);
   return { complete: snapshot.Complete, membership: snapshot.Membership, inputs, artifacts, toolchain, powershellSha256: fileHash(powershell) };
@@ -346,7 +350,7 @@ const volatileEnvironment = /^(?:WT_|VSCODE_|SSH_|GITHUB_|RUNNER_|ACTIONS_|TERM|
 function windowsCoreEnvironmentSha256(/** @type {NodeJS.ProcessEnv} */ environment) {
   const normalized = Object.fromEntries(Object.entries(environment).filter(([ key ]) => !volatileEnvironment.test(key))
     .sort(([ a ], [ b ]) => a.localeCompare(b)));
-  return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
+  return sha256Text(JSON.stringify(normalized));
 }
 
 /** @param {ReturnType<typeof nativeSourceInputs>} sourceState @param {string} root */
@@ -354,44 +358,40 @@ function windowsCoreSourceMtimes(sourceState, root) {
   const result = /** @type {Record<string, number>} */ ({});
   for (const relative of Object.keys(sourceState.files).sort()) {
     const file = path.join(root, relative), stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink()) { throw new Error("Windows Core source is not a regular file: " + file); }
+    if (!isPlainFile(stat)) { throw new Error("Windows Core source is not a regular file: " + file); }
     result[relative] = stat.mtimeMs;
   }
   return result;
 }
 
-/** @param {unknown} left @param {unknown} right */
-function cacheJsonEqual(left, right) { return isDeepStrictEqual(left, right); }
-
 /** Keep ordinary newer source edits incremental; every incomplete or non-source drift rebuilds. */
 /** @param {{state?: any, current: any, marker: boolean, projectExists: boolean, archiveValid: boolean, forceRebuild?: boolean}} value */
 function windowsCoreCacheDecision({ state, current, marker, projectExists, archiveValid, forceRebuild = false }) {
   const configure = !state || marker || forceRebuild || !projectExists || state.version !== windowsCoreCacheVersion ||
-    !cacheJsonEqual(state.staticIdentity, current.staticIdentity) || state.projectSha256 !== current.projectSha256;
+    !isDeepStrictEqual(state.staticIdentity, current.staticIdentity) || state.projectSha256 !== current.projectSha256;
   /** @param {string} reason */ const rebuild = reason => ({ configure, target: "Rebuild", reason });
   if (forceRebuild) { return rebuild("explicit cold-build control"); }
   if (configure) { return rebuild(marker ? "interrupted prior build" : "work graph identity changed or absent"); }
   if (!state.incrementalSafe || !current.incrementalSafe) { return rebuild("complete source/SDK dependency inventory is unavailable"); }
   if (!archiveValid || !current.tracker.complete || !state.tracker?.complete) { return rebuild("archive or tracker graph is incomplete"); }
-  if (!cacheJsonEqual(state.tracker.artifacts, current.tracker.artifacts)) { return rebuild("tracked output changed outside MSBuild"); }
-  if (!cacheJsonEqual(state.tracker.toolchain, current.tracker.toolchain)) {
+  if (!isDeepStrictEqual(state.tracker.artifacts, current.tracker.artifacts)) { return rebuild("tracked output changed outside MSBuild"); }
+  if (!isDeepStrictEqual(state.tracker.toolchain, current.tracker.toolchain)) {
     return rebuild("toolchain input changed");
   }
-  if (state.sourceState?.graph && !cacheJsonEqual(state.sourceState.graph, current.sourceState.graph)) { return rebuild("build recipe or graph input changed"); }
+  if (state.sourceState?.graph && !isDeepStrictEqual(state.sourceState.graph, current.sourceState.graph)) { return rebuild("build recipe or graph input changed"); }
   const previousFiles = state.sourceState.files || {}, currentFiles = current.sourceState.files || {};
-  if (!cacheJsonEqual(Object.keys(previousFiles).sort(), Object.keys(currentFiles).sort())) { return rebuild("source/header membership changed"); }
+  if (!isDeepStrictEqual(Object.keys(previousFiles).sort(), Object.keys(currentFiles).sort())) { return rebuild("source/header membership changed"); }
   const changed = Object.keys(currentFiles).filter(file => previousFiles[file] !== currentFiles[file]);
   const dependencyDiff = Object.keys(current.tracker.inputs).filter(file => state.tracker.inputs[file] !== current.tracker.inputs[file]);
-  const removedDependencies = Object.keys(state.tracker.inputs).filter(file => !Object.hasOwn(current.tracker.inputs, file));
-  if (!changed.length && !dependencyDiff.length && !removedDependencies.length) { return { configure: false, target: "Build", reason: "inputs unchanged" }; }
-  if (!changed.length || removedDependencies.length) { return rebuild("untracked or removed dependency changed"); }
-  const changedSources = changed.filter(file => /\.(?:c|cc|cpp|cxx|asm)$/i.test(file));
-  if (changedSources.length !== changed.length) { return rebuild("header or non-source input changed"); }
-  const dependencySet = new Set(Object.keys(state.tracker.inputs));
-  if (changedSources.some(file => !dependencySet.has(path.join(current.repo, file).toLowerCase()))) { return rebuild("changed source is not tracked by MSBuild"); }
-  const changedDependencySources = dependencyDiff.filter(file => changedSources.some(source => path.join(current.repo, source).toLowerCase() === file));
-  if (changedDependencySources.length !== dependencyDiff.length) { return rebuild("tracked header or SDK input changed"); }
-  if (changedSources.some(file => !(current.sourceMtimes[file] > state.lastSuccessMs))) { return rebuild("changed source is backdated"); }
+  const removedDependencies = Object.keys(state.tracker.inputs).some(file => !Object.hasOwn(current.tracker.inputs, file));
+  if (!changed.length && !dependencyDiff.length && !removedDependencies) { return { configure: false, target: "Build", reason: "inputs unchanged" }; }
+  if (!changed.length || removedDependencies) { return rebuild("untracked or removed dependency changed"); }
+  if (changed.some(file => !/\.(?:c|cc|cpp|cxx|asm)$/i.test(file))) { return rebuild("header or non-source input changed"); }
+  const changedPaths = new Set(changed.map(file => path.join(current.repo, file).toLowerCase()));
+  const dependencies = new Set(Object.keys(state.tracker.inputs));
+  if ([ ...changedPaths ].some(file => !dependencies.has(file))) { return rebuild("changed source is not tracked by MSBuild"); }
+  if (dependencyDiff.some(file => !changedPaths.has(file))) { return rebuild("tracked header or SDK input changed"); }
+  if (changed.some(file => !(current.sourceMtimes[file] > state.lastSuccessMs))) { return rebuild("changed source is backdated"); }
   return { configure: false, target: "Build", reason: "tracked source-only edit" };
 }
 
@@ -402,7 +402,7 @@ function windowsCoreCacheDecision({ state, current, marker, projectExists, archi
 function verifyWindowsCoreTrackerInputs(before, after) {
   const generated = new Set([ ...Object.keys(before.artifacts), ...Object.keys(after.artifacts) ]);
   for (const [ file, hash ] of Object.entries(before.inputs)) {
-    checkBuild(generated.has(file) || !Object.hasOwn(after.inputs, file) || after.inputs[file] === hash,
+    ensure(generated.has(file) || !Object.hasOwn(after.inputs, file) || after.inputs[file] === hash,
       "Windows Core compiler dependency changed during compilation: " + file);
   }
 }
@@ -415,26 +415,29 @@ function windowsCoreWorkPlan(/** @type {ReturnType<typeof windowsCorePlan>} */ p
     audit: { ...plan.audit, args: plan.audit.args.map(replace) }};
 }
 
+/** An absent cache input can be rebuilt. Reject links and propagate other read failures. */
+function cacheHash(/** @type {string} */ file, /** @type {string} */ unsafe) {
+  try {
+    const stat = fs.lstatSync(file);
+    if (!isPlainFile(stat)) { throw new Error(unsafe); }
+    return fileHash(file);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") { return null; }
+    throw error;
+  }
+}
+
 /** @param {ReturnType<typeof windowsCorePlan>} plan @param {string} descriptorSha256 @param {string} environmentSha256
  * @param {ReturnType<typeof windowsCoreIncludeRoots>} include @param {ReturnType<typeof windowsCoreTrackerSnapshot>} tracker
  * @param {ReturnType<typeof corePaths>} workPaths */
 function windowsCoreCacheView(plan, descriptorSha256, environmentSha256, include, tracker, workPaths) {
-  const membership = { files: Object.keys(plan.sourceState.files).sort(), graph: Object.keys(plan.sourceState.graph).sort() };
   const gypFiles = Object.fromEntries(Object.entries(plan.sourceState.files).filter(([ file ]) => /\.gypi?$/i.test(file)).sort(([ a ], [ b ]) => a.localeCompare(b)));
-  const sourceMembership = [ ...new Set([ ...membership.files, ...membership.graph ]) ].sort();
   const staticIdentity = { descriptorSha256, recipeHashes: plan.recipeHashes, toolHashes: plan.toolHashes, headerHashes: plan.headerHashes,
     environmentSha256, includeRoots: include.roots, includeMembershipSha256: include.sha256, includeComplete: include.complete,
     toolchainMembership: tracker.membership, toolchainInputs: tracker.toolchain, powershellSha256: tracker.powershellSha256,
-    sourceMembership, graph: plan.sourceState.graph, gypFiles };
-  let projectSha256 = null, archiveSha256 = null;
-  const outputs = /** @type {Array<[string, "project" | "archive"]>} */ ([[ workPaths.project, "project" ], [ workPaths.archive, "archive" ]]);
-  for (const [ file, label ] of outputs) {
-    try {
-      const stat = fs.lstatSync(file);
-      if (!stat.isFile() || stat.isSymbolicLink()) { throw new Error("Windows Core cached " + label + " is unsafe: " + file); }
-      if (label === "project") { projectSha256 = fileHash(file); } else { archiveSha256 = fileHash(file); }
-    } catch (error) { if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") { throw error; } }
-  }
+    sourceMembership: plan.sourceInventory, graph: plan.sourceState.graph, gypFiles };
+  const projectSha256 = cacheHash(workPaths.project, "Windows Core cached project is unsafe: " + workPaths.project);
+  const archiveSha256 = cacheHash(workPaths.archive, "Windows Core cached archive is unsafe: " + workPaths.archive);
   return { repo: plan.root, staticIdentity, sourceState: plan.sourceState, sourceMtimes: windowsCoreSourceMtimes(plan.sourceState, plan.root),
     tracker, projectSha256, archiveSha256,
     incrementalSafe: include.complete && tracker.complete && (!plan.config.compiler || plan.intelConfigs.length > 0) };
@@ -452,27 +455,28 @@ function readWindowsCoreCacheState(/** @type {string} */ file) {
 }
 
 function windowsCoreMarkerPresent(/** @type {string} */ file) {
-  try {
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) { throw new Error("Windows Core in-progress marker is unsafe"); }
-    return true;
-  } catch (error) { if (error instanceof Error && "code" in error && error.code === "ENOENT") { return false; } throw error; }
+  const stat = existingEntry(file);
+  if (!stat) { return false; }
+  ensure(isPlainFile(stat) && stat.size <= 4096, "Windows Core in-progress marker is unsafe");
+  return true;
+}
+
+/** Both read-only reuse and the locked producer must agree on archive validity and cold-build controls.
+ * @param {ReturnType<typeof readWindowsCoreCacheState>} state @param {ReturnType<typeof windowsCoreCacheView>} current
+ * @param {string} archive @param {boolean} marker @param {NodeJS.ProcessEnv} environment */
+function assessCoreCache(state, current, archive, marker, environment) {
+  let archiveValid = false;
+  if (current.archiveSha256 && state?.archiveSha256 === current.archiveSha256) {
+    try { inspectStaticArchive(archive); archiveValid = true; } catch { archiveValid = false; }
+  }
+  const forceRebuild = environment["MOM_FORCE_REBUILD"] === "1" || environment["MOM_NATIVE_CACHE"] === "0";
+  const decision = windowsCoreCacheDecision({ state, current, marker, projectExists: Boolean(current.projectSha256), archiveValid, forceRebuild });
+  return { archiveValid, forceRebuild, decision };
 }
 
 /** Read-only cache root validation for callers considering reuse. Unlike windowsCoreCacheRoot,
  * this never creates any directories. @param {string} root @returns {string | null} */
-function existingWindowsCoreCacheRoot(root) {
-  if (!sameNativePath(fs.realpathSync(root), path.resolve(root))) { throw new Error("Windows Core repository root is not canonical"); }
-  let current = path.resolve(root);
-  for (const part of [ "build", "cache", "native-windows-core", "v1" ]) {
-    current = path.join(current, part);
-    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (!stat) { return null; }
-    checkBuild(stat.isDirectory() && !stat.isSymbolicLink() && sameNativePath(fs.realpathSync(current), current),
-      "Windows Core cache path contains a symlink or non-directory: " + current);
-  }
-  return current;
-}
+function existingWindowsCoreCacheRoot(root) { return resolveWindowsCoreCacheRoot(root, false); }
 
 /** Re-admit the current stable Core cache without changing it. Reuse is allowed only for an
  * unchanged, fully tracked Build state; all other cases remain on the producer's normal path.
@@ -490,36 +494,29 @@ function windowsCoreCurrentCacheAdmission(configFile, prospectiveOutput, environ
   if (fileHash(configFile) !== descriptorSha256) { throw new Error("Windows Core descriptor changed during cache admission"); }
   const plan = windowsCorePlan(config, prospectiveOutput, root), cacheRoot = hooks.cacheRoot || existingWindowsCoreCacheRoot(root);
   if (!cacheRoot) { return { reusable: false, reason: "Core cache is absent", descriptorSha256 }; }
-  const canonicalCacheRoot = path.resolve(cacheRoot), cacheStat = fs.lstatSync(canonicalCacheRoot, { throwIfNoEntry: false });
-  if (!cacheStat?.isDirectory() || cacheStat.isSymbolicLink() || !sameNativePath(fs.realpathSync(canonicalCacheRoot), canonicalCacheRoot)) {
-    throw new Error("Windows Core cache path is redirected or not a directory");
-  }
+  const canonicalCacheRoot = path.resolve(cacheRoot), cacheStat = existingEntry(canonicalCacheRoot);
+  ensure(cacheStat && isPlainDirectory(cacheStat) && sameNativePath(fs.realpathSync(canonicalCacheRoot), canonicalCacheRoot),
+    "Windows Core cache path is redirected or not a directory");
   const statePath = path.join(canonicalCacheRoot, "core-state.json"), markerPath = path.join(canonicalCacheRoot, "build-in-progress.json"),
     lockPath = path.join(canonicalCacheRoot, "build.lock");
-  if (windowsCoreMarkerPresent(markerPath) || fs.lstatSync(lockPath, { throwIfNoEntry: false })) {
+  if (windowsCoreMarkerPresent(markerPath) || existingEntry(lockPath)) {
     return { reusable: false, reason: "Core cache is in progress or locked", descriptorSha256 };
   }
-  const stateStat = fs.lstatSync(statePath, { throwIfNoEntry: false });
+  const stateStat = existingEntry(statePath);
   if (!stateStat) { return { reusable: false, reason: "Core cache state is absent or incomplete", descriptorSha256 }; }
-  if (!stateStat.isFile() || stateStat.isSymbolicLink() || stateStat.nlink !== 1 || stateStat.size < 1 || stateStat.size > maxCoreCacheBytes) {
-    throw new Error("Windows Core cache state is unsafe or excessive");
-  }
+  ensure(isPlainFile(stateStat) && stateStat.nlink === 1 && stateStat.size >= 1 && stateStat.size <= maxCoreCacheBytes,
+    "Windows Core cache state is unsafe or excessive");
   const stateShaBefore = fileHash(statePath), state = readWindowsCoreCacheState(statePath);
   if (!state) { return { reusable: false, reason: "Core cache state is absent or incomplete", descriptorSha256 }; }
   if (fileHash(statePath) !== stateShaBefore) { return { reusable: false, reason: "Core cache changed during admission", descriptorSha256 }; }
   const environmentCopy = sanitizeBuildEnvironment(environment, config.python, Boolean(config.compiler)),
     environmentSha256 = windowsCoreEnvironmentSha256(environmentCopy), workPaths = corePaths(canonicalCacheRoot),
     include = (hooks.includeRoots || windowsCoreIncludeRoots)(config, plan.msvc, environmentCopy),
-    trackerSnapshot = hooks.trackerSnapshot || ((buildRoot, cache, selected, env, requireComplete) => windowsCoreTrackerSnapshot(buildRoot, cache, selected, env, requireComplete)),
-    tracker = trackerSnapshot(workPaths.build, canonicalCacheRoot, plan, environmentCopy, false),
+    tracker = (hooks.trackerSnapshot || windowsCoreTrackerSnapshot)(
+      workPaths.build, canonicalCacheRoot, plan, environmentCopy, false),
     current = (hooks.cacheView || windowsCoreCacheView)(plan, descriptorSha256, environmentSha256, include, tracker, workPaths);
-  let archiveValid = false;
-  if (current.archiveSha256 && state.archiveSha256 === current.archiveSha256) {
-    try { inspectStaticArchive(workPaths.archive); archiveValid = true; } catch { archiveValid = false; }
-  }
-  const decision = windowsCoreCacheDecision({ state, current, marker: false, projectExists: Boolean(current.projectSha256), archiveValid,
-    forceRebuild: environment["MOM_FORCE_REBUILD"] === "1" || environment["MOM_NATIVE_CACHE"] === "0" });
-  const stateShaAfter = fileHash(statePath), markerAfter = windowsCoreMarkerPresent(markerPath), lockAfter = fs.lstatSync(lockPath, { throwIfNoEntry: false });
+  const { archiveValid, decision } = assessCoreCache(state, current, workPaths.archive, false, environment);
+  const stateShaAfter = fileHash(statePath), markerAfter = windowsCoreMarkerPresent(markerPath), lockAfter = existingEntry(lockPath);
   if (fileHash(configFile) !== descriptorSha256) { throw new Error("Windows Core descriptor changed during cache admission"); }
   if (stateShaBefore !== stateShaAfter || markerAfter || lockAfter) {
     return { reusable: false, reason: "Core cache changed during admission", descriptorSha256 };
@@ -543,22 +540,18 @@ function clearWindowsCoreInProgress(/** @type {string} */ file) {
 /** Rebuilds own only `Release`; validate every descendant before pruning orphaned MSBuild objects. */
 function clearWindowsCoreRelease(/** @type {string} */ buildRoot) {
   const root = path.resolve(buildRoot), rootStat = fs.lstatSync(root);
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || !sameNativePath(fs.realpathSync(root), root)) { throw new Error("Windows Core build root is unsafe"); }
+  if (!isPlainDirectory(rootStat) || !sameNativePath(fs.realpathSync(root), root)) { throw new Error("Windows Core build root is unsafe"); }
   const release = path.join(root, "Release");
-  let releaseStat;
-  try { releaseStat = fs.lstatSync(release); } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") { return; }
-    throw error;
-  }
-  if (!releaseStat.isDirectory() || releaseStat.isSymbolicLink()) { throw new Error("Windows Core Release output is unsafe"); }
+  const releaseStat = existingEntry(release);
+  if (!releaseStat) { return; }
+  if (!isPlainDirectory(releaseStat)) { throw new Error("Windows Core Release output is unsafe"); }
   const pending = [ release ];
   while (pending.length) {
     const directory = pending.pop(); if (!directory) { continue; }
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const child = path.join(directory, entry.name), stat = fs.lstatSync(child), relative = path.relative(root, child);
-      if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep) || stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) {
-        throw new Error("Windows Core Release tree contains an unsafe path: " + child);
-      }
+      ensure(!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep) && !stat.isSymbolicLink() && (stat.isDirectory() || stat.isFile()),
+        "Windows Core Release tree contains an unsafe path: " + child);
       if (stat.isDirectory()) { pending.push(child); }
     }
   }
@@ -601,7 +594,7 @@ function runTool(command, args, cwd, log, spawn = spawnSync, environment = proce
   const fd = fs.openSync(log, "wx");
   try {
     const result = spawn(command, args, { cwd, stdio: [ "ignore", fd, fd ], timeout, env: environment });
-    if (result.error || result.signal || result.status !== 0) { throw new Error(`Windows Core tool failed: ${path.basename(command)}`, { cause: result.error }); }
+    checkCommand(result, () => `Windows Core tool failed: ${path.basename(command)}`);
     return result;
   } finally { fs.closeSync(fd); }
 }
@@ -612,7 +605,7 @@ function runToolText(command, args, cwd, log, spawn = spawnSync, environment = p
   const result = spawn(command, args, { cwd, encoding: "utf8", maxBuffer: maxSymbolBytes, timeout, env: environment });
   const output = [ result.stdout, result.stderr ].filter(value => typeof value === "string").join("");
   fs.writeFileSync(log, output, { flag: "wx" });
-  if (result.error || result.signal || result.status !== 0) { throw new Error(`Windows Core tool failed: ${path.basename(command)}`, { cause: result.error }); }
+  checkCommand(result, () => `Windows Core tool failed: ${path.basename(command)}`);
   if (output.length > maxSymbolBytes) { throw new Error("Windows Core symbol output is excessive"); }
   return output;
 }
@@ -628,32 +621,26 @@ function projectPath(value) {
   return value.replace(/&amp;/gi, "&").replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
-/** @param {string} text @returns {string[]} */
-function projectIncludeDirectories(text) {
-  return projectTagValues(text, "AdditionalIncludeDirectories").flatMap(value => value.split(";").map(projectPath));
-}
-
-function requireProjectValues(/** @type {string} */ text, /** @type {string} */ tag, /** @type {string} */ expected) {
-  const values = projectTagValues(text, tag);
-  checkBuild(values.length && !values.some(value => value.toLowerCase() !== expected.toLowerCase()),
-    `Windows Core project has an unexpected ${tag} value`);
-}
-
 /** @param {string} file @param {string} label @param {string} [libuvInclude] */
 function inspectCoreProject(file, label = "Windows Core project", libuvInclude) {
   const text = readBuildText(file);
-  const requirements = /** @type {Array<[string, string]>} */ ([[ "ConfigurationType", "StaticLibrary" ], [ "PlatformToolset", "v143" ], [ "RuntimeLibrary", "MultiThreaded" ],
-    [ "ExceptionHandling", "Sync" ], [ "LanguageStandard", "stdcpp20" ], [ "WholeProgramOptimization", "false" ]]);
-  for (const [ tag, expected ] of requirements) { requireProjectValues(text, tag, expected); }
+  const requirements = { ConfigurationType: "StaticLibrary", PlatformToolset: "v143", RuntimeLibrary: "MultiThreaded",
+    ExceptionHandling: "Sync", LanguageStandard: "stdcpp20", WholeProgramOptimization: "false" };
+  for (const [ tag, expected ] of Object.entries(requirements)) {
+    const values = projectTagValues(text, tag);
+    ensure(values.length && values.every(value => value.toLowerCase() === expected.toLowerCase()),
+      `Windows Core project has an unexpected ${tag} value`);
+  }
   const sources = [ ...text.matchAll(/<(?:ClCompile|MASM)\s+Include\s*=\s*"[^"]+"/gi) ];
-  checkBuild(sources.length && /\bMOM_NATIVE_RUNTIME\b/.test(text),
+  ensure(sources.length && /\bMOM_NATIVE_RUNTIME\b/.test(text),
     `${label} is not the maintained v143 static Core project`);
   if (forbiddenProject.test(text)) { throw new Error(`${label} contains Node/V8/NAPI/SYCL project or DLL inputs`); }
   if (libuvInclude) {
-    const expected = projectPath(libuvInclude), includes = projectIncludeDirectories(text);
+    const expected = projectPath(libuvInclude), includes = projectTagValues(text, "AdditionalIncludeDirectories")
+      .flatMap(value => value.split(";").map(projectPath));
     if (!includes.includes(expected)) { throw new Error(`${label} does not include the selected libuv SDK path`); }
     const implicitNode = /(?:^|\/)(?:include\/node|deps\/uv\/include|node_root_dir|node_modules\/node(?:$|\/))/i;
-    checkBuild(!includes.some(include => include !== expected && implicitNode.test(include)),
+    ensure(!includes.some(include => include !== expected && implicitNode.test(include)),
       `${label} contains an implicit Node or stale libuv header path`);
   }
   return { bytes: Buffer.byteLength(text), sha256: fileHash(file), objectCount: sources.length };
@@ -665,19 +652,12 @@ function inspectStaticArchive(archive) {
   if (!before?.isFile() || before.size < 9 || before.size > maxArchiveBytes) { throw new Error("Windows Core archive is missing or excessive"); }
   const fd = fs.openSync(archive, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK), header = Buffer.alloc(8);
   try {
-    if (fs.readSync(fd, header, 0, header.length, 0) !== header.length || header.toString("ascii") !== "!<arch>\n") {
-      throw new Error("Windows Core output is not a static archive");
-    }
+    ensure(fs.readSync(fd, header, 0, header.length, 0) === header.length && header.toString("ascii") === "!<arch>\n",
+      "Windows Core output is not a static archive");
     const after = fs.fstatSync(fd);
     if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) { throw new Error("Windows Core archive changed during inspection"); }
   } finally { fs.closeSync(fd); }
   return { bytes: before.size, mtimeMs: before.mtimeMs, ctimeMs: before.ctimeMs };
-}
-
-/** @param {string} symbol @returns {string[]} */
-function matchingGpuSymbols(symbol) {
-  const name = symbol.match(/^(?:__imp_)?\?([A-Za-z_]\w*)@@/)?.[1];
-  return name && gpuApiNames.has(name) ? [ name ] : [];
 }
 
 /** @param {string} symbol @returns {boolean} */
@@ -689,39 +669,40 @@ function isRuntimeSymbol(symbol) {
 /** @param {unknown} value @returns {{undefinedSymbolCount: number, definedSymbolCount: number, gpuUnresolvedReferences: string[], definedGpuReferences: string[], impGpuThunks: string[], forbiddenRuntimeSymbols: string[]}} */
 function parseDumpbinSymbols(value) {
   if (typeof value !== "string" || value.length < 1 || value.length > maxSymbolBytes || value.includes("\0")) { throw new Error("Windows Core symbol output is malformed or excessive"); }
-  const undefinedSymbols = [], definedSymbols = [], impGpuThunks = [], forbiddenRuntimeSymbols = [];
+  let undefinedSymbolCount = 0, definedSymbolCount = 0, forbiddenGpu = false, forbiddenRuntime = false;
+  const unresolved = new Set();
   for (const line of value.split(/\r?\n/)) {
     if (!/\bExternal\b/i.test(line) || !/\b(?:UNDEF|SECT[0-9A-F]+)\b/i.test(line)) { continue; }
-    const separator = line.lastIndexOf("|"), fields = line.trim().split(/\s+/);
     // dumpbin can append a human-readable signature. Admit the actual COFF token only,
     // not words in template types, namespaces, or that optional annotation.
-    const symbol = ((separator >= 0 ? line.slice(separator + 1).trim() : fields[fields.length - 1]) || "").split(/\s/)[0] || "";
+    const separator = line.lastIndexOf("|"), symbol = separator < 0 ? line.trim().split(/\s+/).at(-1) :
+      line.slice(separator + 1).trim().split(/\s/, 1)[0];
     if (!symbol) { continue; }
-    if (/\bUNDEF\b/i.test(line)) { undefinedSymbols.push(symbol); } else { definedSymbols.push(symbol); }
-    if (symbol.startsWith("__imp_") && matchingGpuSymbols(symbol).length) { impGpuThunks.push(symbol); }
-    if (isRuntimeSymbol(symbol)) { forbiddenRuntimeSymbols.push(symbol); }
+    const isUndefined = /\bUNDEF\b/i.test(line), name = symbol.match(/^(?:__imp_)?\?([A-Za-z_]\w*)@@/)?.[1];
+    if (isUndefined) { undefinedSymbolCount++; } else { definedSymbolCount++; }
+    if (name && gpuApiNames.has(name)) {
+      if (isUndefined) { unresolved.add(name); }
+      if (!isUndefined || symbol.startsWith("__imp_")) { forbiddenGpu = true; }
+    }
+    forbiddenRuntime ||= isRuntimeSymbol(symbol);
   }
-  const unresolved = [ ...new Set(undefinedSymbols.flatMap(matchingGpuSymbols)) ].sort();
-  const defined = [ ...new Set(definedSymbols.flatMap(matchingGpuSymbols)) ].sort();
-  const imp = [ ...new Set(impGpuThunks) ].sort(), runtime = [ ...new Set(forbiddenRuntimeSymbols) ].sort();
-  if (gpuReferences.some(name => !unresolved.includes(name))) { throw new Error("Windows Core archive does not retain real GPU unresolved references"); }
-  if (defined.length || imp.length) { throw new Error("Windows Core symbols define or import a GPU API"); }
-  if (runtime.length) { throw new Error("Windows Core symbols contain Node/V8/NAPI references"); }
-  return { undefinedSymbolCount: undefinedSymbols.length, definedSymbolCount: definedSymbols.length, gpuUnresolvedReferences: unresolved,
-    definedGpuReferences: defined, impGpuThunks: imp, forbiddenRuntimeSymbols: runtime };
+  // Defer failures to preserve diagnostic priority. Successful receipts always have empty violation lists.
+  ensure(!gpuReferences.some(name => !unresolved.has(name)), "Windows Core archive does not retain real GPU unresolved references");
+  if (forbiddenGpu) { throw new Error("Windows Core symbols define or import a GPU API"); }
+  if (forbiddenRuntime) { throw new Error("Windows Core symbols contain Node/V8/NAPI references"); }
+  return { undefinedSymbolCount, definedSymbolCount, gpuUnresolvedReferences: [ ...unresolved ].sort(),
+    definedGpuReferences: [], impGpuThunks: [], forbiddenRuntimeSymbols: []};
 }
 
 function parseDumpbinArchive(/** @type {unknown} */ value, /** @type {number} */ expectedObjectCount) {
-  if (typeof value !== "string" || value.length < 1 || value.length > maxSymbolBytes || value.includes("\0") ||
-      !Number.isSafeInteger(expectedObjectCount) || expectedObjectCount < 1) {
-    throw new Error("Windows Core archive audit is malformed or missing its project object count");
-  }
+  ensure(typeof value === "string" && value.length >= 1 && value.length <= maxSymbolBytes && !value.includes("\0") &&
+    Number.isSafeInteger(expectedObjectCount) && expectedObjectCount >= 1,
+  "Windows Core archive audit is malformed or missing its project object count");
   const coffTableCount = (value.match(/^COFF SYMBOL TABLE\s*$/gim) || []).length;
   const machines = [ ...value.matchAll(/^\s*([0-9a-f]+)\s+machine\s+\(([^)\r\n]+)\)\s*$/gim) ];
   const x64MachineCount = machines.filter(match => (match[1] || "").toLowerCase() === "8664" && (match[2] || "").toLowerCase() === "x64").length;
-  if (coffTableCount !== expectedObjectCount || machines.length !== expectedObjectCount || x64MachineCount !== expectedObjectCount) {
-    throw new Error(`Windows Core archive object/machine count mismatch: project=${expectedObjectCount}, coff=${coffTableCount}, machine=${machines.length}, x64=${x64MachineCount}`);
-  }
+  ensure(coffTableCount === expectedObjectCount && machines.length === expectedObjectCount && x64MachineCount === expectedObjectCount,
+    `Windows Core archive object/machine count mismatch: project=${expectedObjectCount}, coff=${coffTableCount}, machine=${machines.length}, x64=${x64MachineCount}`);
   const defaultlibDirectives = value.split(/\r?\n/).filter(line => /^\s*\/DEFAULTLIB\s*:/i.test(line));
   const forbiddenDefaultlibs = defaultlibDirectives.filter(line => /(?:node|v8|sycl)/i.test(line));
   if (forbiddenDefaultlibs.length) { throw new Error("Windows Core archive contains Node/V8/SYCL defaultlib directives"); }
@@ -748,17 +729,11 @@ function verifyHashes(before, after, label) { if (JSON.stringify(before) !== JSO
 /** @typedef {{directories: string[], files: Record<string, string>}} CoreSourceTree */
 /** @param {string} directory @returns {CoreSourceTree} */
 function coreSourceTreeSnapshot(directory) {
-  const root = fs.lstatSync(directory);
-  if (!root.isDirectory() || root.isSymbolicLink() || !sameNativePath(fs.realpathSync(directory), path.resolve(directory))) {
-    throw new Error("Windows Core source tree is redirected or is not a real directory: " + directory);
-  }
+  requireCanonicalDir(directory, "Windows Core source tree is redirected or is not a real directory: ");
   /** @type {string[]} */ const directories = [];
   /** @type {Record<string, string>} */ const files = {};
   /** @param {string} current @param {string} relative */ const visit = (current, relative) => {
-    const parent = fs.lstatSync(current);
-    if (!parent.isDirectory() || parent.isSymbolicLink() || !sameNativePath(fs.realpathSync(current), path.resolve(current))) {
-      throw new Error("Windows Core source tree contains a redirected directory: " + current);
-    }
+    const parent = requireCanonicalDir(current, "Windows Core source tree contains a redirected directory: ");
     if (relative) { directories.push(relative); }
     for (const entry of inventoryEntries(current)) {
       if (!entry.name || entry.name === "." || entry.name === ".." || /[\\/:\0]/.test(entry.name)) {
@@ -770,13 +745,12 @@ function coreSourceTreeSnapshot(directory) {
       if (stat.isDirectory()) { visit(child, childRelative); continue; }
       if (!stat.isFile() || stat.nlink !== 1) { throw new Error("Windows Core source tree contains a non-regular or hard-linked file: " + child); }
       const digest = fileHash(child), after = fs.lstatSync(child);
-      if (!after.isFile() || after.isSymbolicLink() || after.nlink !== 1 || after.dev !== stat.dev || after.ino !== stat.ino) {
-        throw new Error("Windows Core source file changed while checking its tree: " + child);
-      }
+      ensure(isPlainFile(after) && after.nlink === 1 && after.dev === stat.dev && after.ino === stat.ino,
+        "Windows Core source file changed while checking its tree: " + child);
       files[childRelative] = digest;
     }
     const after = fs.lstatSync(current);
-    checkBuild(after.isDirectory() && !after.isSymbolicLink() && after.dev === parent.dev && after.ino === parent.ino,
+    ensure(isPlainDirectory(after) && after.dev === parent.dev && after.ino === parent.ino,
       "Windows Core source directory changed while checking its tree: " + current);
   };
   visit(directory, ""); directories.sort();
@@ -785,22 +759,17 @@ function coreSourceTreeSnapshot(directory) {
 
 function removeVerifiedCoreSourceCopy(/** @type {string} */ directory, /** @type {CoreSourceTree} */ expected) {
   const owner = path.dirname(directory), ownerStat = fs.lstatSync(owner);
-  if (!junctionNames.includes(path.basename(directory)) || !ownerStat.isDirectory() || ownerStat.isSymbolicLink() || !sameNativePath(fs.realpathSync(owner), path.resolve(owner))) {
-    throw new Error("Windows Core restored source copy is outside its canonical staging root: " + directory);
-  }
+  ensure(junctionNames.includes(path.basename(directory)) && isPlainDirectory(ownerStat) && sameNativePath(fs.realpathSync(owner), path.resolve(owner)),
+    "Windows Core restored source copy is outside its canonical staging root: " + directory);
   const before = fs.lstatSync(directory), current = coreSourceTreeSnapshot(directory), after = fs.lstatSync(directory);
-  if (!isDeepStrictEqual(current, expected) || !before.isDirectory() || before.isSymbolicLink() || after.dev !== before.dev || after.ino !== before.ino ||
+  if (!isDeepStrictEqual(current, expected) || !isPlainDirectory(before) || after.dev !== before.dev || after.ino !== before.ino ||
       !sameNativePath(fs.realpathSync(directory), path.resolve(directory))) { throw new Error("Windows Core restored source copy changed before recovery: " + directory); }
   const expectedDirectories = new Set(expected.directories), removedDirectories = new Set(), removedFiles = new Set();
   /** @param {string} currentDirectory @param {string} relative */ const removeTree = (currentDirectory, relative) => {
-    const start = fs.lstatSync(currentDirectory);
-    if (!start.isDirectory() || start.isSymbolicLink() || !sameNativePath(fs.realpathSync(currentDirectory), path.resolve(currentDirectory))) {
-      throw new Error("Windows Core restored source directory changed during recovery: " + currentDirectory);
-    }
-    const entries = fs.readdirSync(currentDirectory, { withFileTypes: true }), opened = fs.lstatSync(currentDirectory);
-    if (!opened.isDirectory() || opened.dev !== start.dev || opened.ino !== start.ino || !sameNativePath(fs.realpathSync(currentDirectory), path.resolve(currentDirectory))) {
-      throw new Error("Windows Core restored source directory changed during recovery: " + currentDirectory);
-    }
+    const changed = "Windows Core restored source directory changed during recovery: ";
+    const start = requireCanonicalDir(currentDirectory, changed);
+    const entries = fs.readdirSync(currentDirectory, { withFileTypes: true });
+    requireCanonicalDir(currentDirectory, changed, start);
     for (const entry of entries) {
       if (!entry.name || entry.name === "." || entry.name === ".." || /[\\/:\0]/.test(entry.name)) { throw new Error("Unsafe restored source name: " + entry.name); }
       const child = path.join(currentDirectory, entry.name), childRelative = relative ? relative + "/" + entry.name : entry.name;
@@ -810,40 +779,33 @@ function removeVerifiedCoreSourceCopy(/** @type {string} */ directory, /** @type
         if (!expectedDirectories.has(childRelative)) { throw new Error("Restored source acquired a directory: " + child); }
         removeTree(child, childRelative);
         const after = fs.lstatSync(child);
-        if (!after.isDirectory() || after.isSymbolicLink() || after.dev !== stat.dev || after.ino !== stat.ino) { throw new Error("Restored source directory changed during removal: " + child); }
+        if (!isPlainDirectory(after) || after.dev !== stat.dev || after.ino !== stat.ino) { throw new Error("Restored source directory changed during removal: " + child); }
         fs.rmdirSync(child); removedDirectories.add(childRelative); continue;
       }
-      if (!stat.isFile() || stat.nlink !== 1 || !Object.hasOwn(expected.files, childRelative) || fileHash(child) !== expected.files[childRelative]) {
-        throw new Error("Restored source acquired or changed a file: " + child);
-      }
+      ensure(stat.isFile() && stat.nlink === 1 && Object.hasOwn(expected.files, childRelative) && fileHash(child) === expected.files[childRelative],
+        "Restored source acquired or changed a file: " + child);
       const after = fs.lstatSync(child);
-      if (!after.isFile() || after.isSymbolicLink() || after.nlink !== 1 || after.dev !== stat.dev || after.ino !== stat.ino) { throw new Error("Restored source file changed during removal: " + child); }
+      if (!isPlainFile(after) || after.nlink !== 1 || after.dev !== stat.dev || after.ino !== stat.ino) { throw new Error("Restored source file changed during removal: " + child); }
       fs.unlinkSync(child); removedFiles.add(childRelative);
     }
-    const finish = fs.lstatSync(currentDirectory);
-    if (!finish.isDirectory() || finish.isSymbolicLink() || finish.dev !== start.dev || finish.ino !== start.ino ||
-        !sameNativePath(fs.realpathSync(currentDirectory), path.resolve(currentDirectory))) { throw new Error("Restored source directory changed during removal: " + currentDirectory); }
+    requireCanonicalDir(currentDirectory, "Restored source directory changed during removal: ", start);
   };
   removeTree(directory, "");
-  if (removedDirectories.size !== expected.directories.length || removedFiles.size !== Object.keys(expected.files).length) {
-    throw new Error("Restored source membership changed during removal: " + directory);
-  }
+  ensure(removedDirectories.size === expected.directories.length && removedFiles.size === Object.keys(expected.files).length,
+    "Restored source membership changed during removal: " + directory);
   fs.rmdirSync(directory);
 }
 
 /** @param {ReturnType<typeof windowsCorePlan>} plan @param {{junctions: Record<string, string>}} staged */
 function verifyCoreSourceJunctions(plan, staged) {
   for (const directory of [ path.dirname(plan.paths.source), plan.paths.source ]) {
-    const stat = fs.lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !sameNativePath(fs.realpathSync(directory), path.resolve(directory))) {
-      throw new Error("Windows Core source staging root was redirected: " + directory);
-    }
+    requireCanonicalDir(directory, "Windows Core source staging root was redirected: ");
   }
   for (const name of junctionNames) {
     const destination = path.join(plan.paths.source, name), expected = path.join(plan.root, name), target = staged.junctions[name];
     if (typeof target !== "string" || !sameNativePath(target, expected)) { throw new Error("Windows Core staged junction plan changed: " + destination); }
     const stat = fs.lstatSync(destination);
-    checkBuild(stat.isSymbolicLink() && sameNativePath(fs.realpathSync(destination), fs.realpathSync(expected)),
+    ensure(stat.isSymbolicLink() && sameNativePath(fs.realpathSync(destination), fs.realpathSync(expected)),
       "Windows Core staged source junction changed: " + destination);
   }
 }
@@ -853,30 +815,21 @@ function cleanupCoreSourceJunctions(plan, staged) {
   const sourceParent = path.dirname(plan.paths.source);
   if (!sameNativePath(plan.paths.source, path.join(plan.output, "source"))) { throw new Error("Windows Core source staging path changed: " + plan.paths.source); }
   for (const directory of [ sourceParent, plan.paths.source ]) {
-    const stat = fs.lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !sameNativePath(fs.realpathSync(directory), path.resolve(directory))) {
-      throw new Error("Windows Core source staging root was redirected: " + directory);
-    }
+    requireCanonicalDir(directory, "Windows Core source staging root was redirected: ");
   }
   const remove = [];
   for (const name of Object.keys(staged.junctions)) {
     const destination = path.join(plan.paths.source, name), expected = path.join(plan.root, name), target = staged.junctions[name];
     if (!junctionNames.includes(name) || typeof target !== "string" || !sameNativePath(target, expected)) { throw new Error("Windows Core staged junction cleanup plan changed: " + destination); }
-    let stat;
-    try { stat = fs.lstatSync(destination); } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "ENOENT") { continue; }
-      throw error;
-    }
-    checkBuild(stat.isSymbolicLink() && sameNativePath(fs.realpathSync(destination), fs.realpathSync(expected)),
+    const stat = existingEntry(destination);
+    if (!stat) { continue; }
+    ensure(stat.isSymbolicLink() && sameNativePath(fs.realpathSync(destination), fs.realpathSync(expected)),
       "Windows Core refusing to remove a changed source junction: " + destination);
     remove.push({ destination, expected: fs.realpathSync(expected), dev: stat.dev, ino: stat.ino });
   }
   for (const entry of remove) {
     for (const directory of [ sourceParent, plan.paths.source ]) {
-      const stat = fs.lstatSync(directory);
-      if (!stat.isDirectory() || stat.isSymbolicLink() || !sameNativePath(fs.realpathSync(directory), path.resolve(directory))) {
-        throw new Error("Windows Core source staging root changed during cleanup: " + directory);
-      }
+      requireCanonicalDir(directory, "Windows Core source staging root changed during cleanup: ");
     }
     const stat = fs.lstatSync(entry.destination);
     if (!stat.isSymbolicLink() || stat.dev !== entry.dev || stat.ino !== entry.ino || !sameNativePath(fs.realpathSync(entry.destination), entry.expected)) {
@@ -891,17 +844,13 @@ function stageSourceTree(/** @type {ReturnType<typeof windowsCorePlan>} */ plan)
     try { fs.mkdirSync(directory, { recursive: true, mode: 0o700 }); } catch (error) {
       if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") { throw error; }
     }
-    const stat = fs.lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || !sameNativePath(fs.realpathSync(directory), directory)) { throw new Error("Windows Core work directory is redirected: " + directory); }
+    requireCanonicalDir(directory, "Windows Core work directory is redirected: ");
   }
   /** @type {Array<{name: string, destination: string, target: string, present?: boolean, recovery?: CoreSourceTree}>} */
   const junctions = [];
   for (const name of junctionNames) {
     const destination = path.join(plan.paths.source, name), target = path.join(plan.root, name);
-    const targetStat = fs.lstatSync(target);
-    if (!targetStat.isDirectory() || targetStat.isSymbolicLink() || !sameNativePath(fs.realpathSync(target), path.resolve(target))) {
-      throw new Error("Maintained Windows Core source is redirected or is not a real directory: " + target);
-    }
+    requireCanonicalDir(target, "Maintained Windows Core source is redirected or is not a real directory: ");
     try {
       const stat = fs.lstatSync(destination);
       if (stat.isSymbolicLink()) {
@@ -927,12 +876,7 @@ function stageSourceTree(/** @type {ReturnType<typeof windowsCorePlan>} */ plan)
       if (!fs.existsSync(entry.destination)) { fs.symlinkSync(entry.target, entry.destination, "junction"); known[entry.name] = entry.target; }
     }
     const maintainedBinding = path.join(plan.root, "binding.gyp"), expectedHash = fileHash(maintainedBinding);
-    let stagedHash = null;
-    try {
-      const stat = fs.lstatSync(plan.paths.binding);
-      if (!stat.isFile() || stat.isSymbolicLink()) { throw new Error("Windows Core staged binding.gyp is unsafe"); }
-      stagedHash = fileHash(plan.paths.binding);
-    } catch (error) { if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") { throw error; } }
+    const stagedHash = cacheHash(plan.paths.binding, "Windows Core staged binding.gyp is unsafe");
     if (stagedHash !== expectedHash) {
       const temp = plan.paths.binding + ".tmp-" + randomBytes(8).toString("hex");
       fs.copyFileSync(maintainedBinding, temp, fs.constants.COPYFILE_EXCL);
@@ -958,7 +902,7 @@ function stageSourceTree(/** @type {ReturnType<typeof windowsCorePlan>} */ plan)
 function validatePortableEnvironment(/** @type {NodeJS.ProcessEnv} */ environment) {
   for (const key of Object.keys(environment)) {
     const normalized = key.toUpperCase();
-    checkBuild(!forbiddenCompilerEnvironment.has(normalized) || !environment[key],
+    ensure(!forbiddenCompilerEnvironment.has(normalized) || !environment[key],
       `Windows Core portable build rejects inherited ${key}`);
   }
 }
@@ -981,12 +925,12 @@ function sanitizeBuildEnvironment(environment, python, intel = false) {
 
 /** @param {string} configFile @param {string} output @param {NodeJS.ProcessEnv} [environment] @param {{spawn?: ToolSpawn}} [hooks] */
 function buildNativeWindowsCore(configFile, output, environment = process.env, hooks = {}) {
-  checkBuild(process.platform === "win32" && environment["MOM_AOT_BUILD_ONLY"] === "1",
+  ensure(process.platform === "win32" && environment["MOM_AOT_BUILD_ONLY"] === "1",
     "Windows Core build requires Windows and MOM_AOT_BUILD_ONLY=1; no execution is implicit");
   validatePortableEnvironment(environment);
   requireFile(configFile, "Windows Core descriptor");
   const { value, sha256: descriptorSha256 } = readBuildJsonSnapshot(configFile), config = validateWindowsCoreDescriptor(value);
-  checkBuild(fileHash(configFile) === descriptorSha256, "Windows Core descriptor changed during admission");
+  ensure(fileHash(configFile) === descriptorSha256, "Windows Core descriptor changed during admission");
   const plan = windowsCorePlan(config, output, repo), cacheRoot = windowsCoreCacheRoot(repo), releaseLock = acquireWindowsCoreCacheLock(cacheRoot);
   /** @type {ReturnType<typeof stageSourceTree> | null} */ let staged = null;
   let cleanupPlan = plan;
@@ -1010,16 +954,12 @@ function buildNativeWindowsCore(configFile, output, environment = process.env, h
     const trackerBefore = windowsCoreTrackerSnapshot(workPlan.paths.build, cacheRoot, plan, environmentCopy, false,
       path.join(plan.output, "msbuild-tracker.before.json"));
     const current = windowsCoreCacheView(plan, descriptorSha256, environmentSha256, includeBefore, trackerBefore, workPlan.paths);
-    let archiveValid = false;
-    if (current.archiveSha256 && state?.archiveSha256 === current.archiveSha256) {
-      try { inspectStaticArchive(workPlan.paths.archive); archiveValid = true; } catch { archiveValid = false; }
-    }
-    const forceRebuild = environment["MOM_FORCE_REBUILD"] === "1" || environment["MOM_NATIVE_CACHE"] === "0";
-    const decision = windowsCoreCacheDecision({ state, current, marker, projectExists: Boolean(current.projectSha256), archiveValid, forceRebuild });
+    const { forceRebuild, decision } = assessCoreCache(state, current, workPlan.paths.archive, marker, environment);
     markWindowsCoreInProgress(markerPath);
 
+    const build = { ...workPlan.build, args: [ ...workPlan.build.args, "/t:" + decision.target ]};
     writeJson(path.join(plan.output, "plan.json"), { target, sourceInventory: plan.sourceInventory, compiler: plan.compiler,
-      configure: workPlan.configure, build: { ...workPlan.build, args: [ ...workPlan.build.args, "/t:" + decision.target ]}, audit: workPlan.audit,
+      configure: workPlan.configure, build, audit: workPlan.audit,
       paths: plan.paths, workRoot: cacheRoot, incremental: decision });
     writeJson(path.join(plan.output, "source-hashes.before.json"), plan.sourceState); writeJson(path.join(plan.output, "tool-hashes.before.json"), plan.toolHashes);
     writeJson(path.join(plan.output, "header-hashes.before.json"), plan.headerHashes); writeJson(path.join(plan.output, "recipe-hashes.before.json"), plan.recipeHashes);
@@ -1027,19 +967,19 @@ function buildNativeWindowsCore(configFile, output, environment = process.env, h
     const spawn = hooks.spawn || spawnSync;
     const compiler = plan.compiler ? { path: plan.compiler.command, ...intelCoreCompilerVersion(runToolText(plan.compiler.command,
       plan.compiler.args, workPlan.paths.source, path.join(plan.output, "compiler-version.log"), spawn, environmentCopy, 30000)) } : null;
-    let configured = false;
-    if (decision.configure) {
-      runTool(workPlan.configure.command, workPlan.configure.args, workPlan.paths.source, path.join(plan.output, "node-gyp-configure.log"), spawn, environmentCopy, 300000);
-      configured = true;
+    const configured = decision.configure;
+    if (configured) {
+      runTool(workPlan.configure.command, workPlan.configure.args, workPlan.paths.source,
+        plan.paths.configureLog, spawn, environmentCopy, 300000);
     }
     const project = inspectCoreProject(workPlan.paths.project, "Windows Core project", plan.config.libuvInclude);
     writeJson(path.join(plan.output, "project-audit.json"), project);
     if (decision.target === "Rebuild") { clearWindowsCoreRelease(workPlan.paths.build); }
-    const build = { ...workPlan.build, args: [ ...workPlan.build.args, "/t:" + decision.target ]};
     verifyCoreSourceJunctions(workPlan, staged);
-    runTool(build.command, build.args, workPlan.paths.source, path.join(plan.output, "msbuild.log"), spawn, environmentCopy, 900000);
+    runTool(build.command, build.args, workPlan.paths.source, plan.paths.msbuildLog, spawn, environmentCopy, 900000);
     verifyCoreSourceJunctions(workPlan, staged);
-    const artifact = inspectCoreArchive(workPlan.paths.archive, plan.config.dumpbin, workPlan.paths.source, path.join(plan.output, "dumpbin-symbols.log"), project.objectCount, spawn, environmentCopy);
+    const artifact = inspectCoreArchive(workPlan.paths.archive, plan.config.dumpbin, workPlan.paths.source,
+      plan.paths.symbolsLog, project.objectCount, spawn, environmentCopy);
     const sourceAfter = nativeSourceInputs(repo, "cpu"); verifySourceInputs(plan.sourceState, sourceAfter, "Windows Core");
     // The public artifact and audit are fresh even when MSBuild reused its stable object graph.
     fs.copyFileSync(artifact.path, plan.paths.exportedArchive, fs.constants.COPYFILE_EXCL);
@@ -1051,10 +991,9 @@ function buildNativeWindowsCore(configFile, output, environment = process.env, h
     const includeAfter = windowsCoreIncludeRoots(config, plan.msvc, environmentCopy);
     const trackerAfter = windowsCoreTrackerSnapshot(workPlan.paths.build, cacheRoot, plan, environmentCopy, false,
       path.join(plan.output, "msbuild-tracker.after.json"));
-    if (!isDeepStrictEqual(includeBefore, includeAfter) || trackerBefore.membership !== trackerAfter.membership ||
-        trackerBefore.powershellSha256 !== trackerAfter.powershellSha256 || !isDeepStrictEqual(trackerBefore.toolchain, trackerAfter.toolchain)) {
-      throw new Error("Windows Core SDK/toolchain inputs changed during compilation");
-    }
+    ensure(isDeepStrictEqual(includeBefore, includeAfter) && trackerBefore.membership === trackerAfter.membership &&
+      trackerBefore.powershellSha256 === trackerAfter.powershellSha256 && isDeepStrictEqual(trackerBefore.toolchain, trackerAfter.toolchain),
+    "Windows Core SDK/toolchain inputs changed during compilation");
     verifyWindowsCoreTrackerInputs(trackerBefore, trackerAfter);
     writeJson(path.join(plan.output, "source-hashes.after.json"), sourceAfter); writeJson(path.join(plan.output, "tool-hashes.after.json"), toolAfter);
     writeJson(path.join(plan.output, "header-hashes.after.json"), headerAfter); writeJson(path.join(plan.output, "recipe-hashes.after.json"), recipeAfter);
@@ -1076,7 +1015,8 @@ function buildNativeWindowsCore(configFile, output, environment = process.env, h
       objectSha256: artifact.sha256, objects: [ artifact.path ], archive: artifact, sourceState: sourceAfter, sourceInventory: plan.sourceInventory,
       recipeHashes: recipeAfter, toolHashes: toolAfter, headerHashes: headerAfter, descriptorSha256,
       commands: [ ...(plan.compiler ? [ plan.compiler ] : []), ...(configured ? [ workPlan.configure ] : []), build, workPlan.audit ], staged: stagedReceipt, incremental,
-      buildOnly: true, executed: false, publicationQualified: false, scope: "Maintained Windows mom_native_core static archive with unresolved GPU API references; no Node/V8/NAPI/SYCL project dependency or candidate execution" };
+      ...buildScopes.buildOnly,
+      scope: "Maintained Windows mom_native_core static archive with unresolved GPU API references; no Node/V8/NAPI/SYCL project dependency or candidate execution" };
     writeJson(path.join(plan.output, "inputs.json"), receipt);
     clearWindowsCoreInProgress(markerPath);
     return receipt;
@@ -1091,13 +1031,8 @@ function buildNativeWindowsCore(configFile, output, environment = process.env, h
   }
 }
 
-if (require.main === module) {
-  try {
-    const [ configFile, output, ...extra ] = process.argv.slice(2);
-    if (!configFile || !output || extra.length) { throw new Error("Usage: node scripts/build-native-windows-core.js /absolute/descriptor.json /new/absolute/output"); }
-    buildNativeWindowsCore(configFile, output);
-  } catch (error) { console.error(error instanceof Error ? error.message : "Windows Core build failed"); process.exitCode = 1; }
-}
+runPositionalCli(require.main === module, 2, "Usage: node scripts/build-native-windows-core.js /absolute/descriptor.json /new/absolute/output",
+  "Windows Core build failed", (configFile, output) => buildNativeWindowsCore(configFile, output));
 
 module.exports = { absolutePath, validateWindowsCoreDescriptor, intelCoreCompilerVersion, validatePortableEnvironment, sanitizeBuildEnvironment, windowsCorePlan,
   windowsCoreCacheRoot, acquireWindowsCoreCacheLock, windowsCoreIncludeMembership, windowsCoreIncludeRoots, windowsCoreEnvironmentSha256, windowsCoreCacheDecision,

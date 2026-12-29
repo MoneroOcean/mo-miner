@@ -5,9 +5,10 @@
 const fs = require("node:fs"), path = require("node:path"), { spawn } = require("node:child_process");
 const { Transform } = require("node:stream"), { pipeline } = require("node:stream/promises");
 const { createHash } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
-const { checkBuild, hasExactBuildFields, fileHash, readBuildText, sourceInputs, isSha256, isRecord, sha256Text,
-  writeJsonExclusive, safeAbsolutePath, canonicalBuildDirectory, regularFileSnapshot, verifyFileSnapshot,
-  freezeDirectoryTree, boundedInteger, archiveTools, archiveDestination } = require("./build-source-inputs");
+const { isPlainDirectory, checkBuild, hasExactBuildFields, fileHash, scriptIdentity, readBuildText, sourceInputs,
+  isSha256, isRecord, sha256Text, writeJsonExclusive, safeAbsolutePath, canonicalBuildDirectory, regularFileSnapshot,
+  verifyFileSnapshot, freezeDirectoryTree, boundedInteger, archiveTools,
+  runProducerCli, archiveDestination } = require("./build-source-inputs");
 const { verifyNvrtcArchives, nvrtcArchiveCatalog, nvrtcSourceRecipe } = require("./fetch-native-sdk-sources");
 const { nvrtcCohortInfo } = require("./probe-static-nvrtc");
 
@@ -220,10 +221,9 @@ function snapshotPaths(paths) {
 function assertSnapshots(/** @type {ReturnType<typeof snapshotPaths>} */ snapshots, /** @type {string} */ label) {
   for (const { file, stat } of snapshots) {
     const after = fs.lstatSync(file, { bigint: true });
-    if (stat.dev !== after.dev || stat.ino !== after.ino || stat.mode !== after.mode || stat.size !== after.size ||
-        stat.nlink !== after.nlink || stat.mtimeNs !== after.mtimeNs || stat.ctimeNs !== after.ctimeNs) {
-      throw new Error("NVRTC SDK " + label + " metadata changed during admission: " + file);
-    }
+    checkBuild(stat.dev === after.dev && stat.ino === after.ino && stat.mode === after.mode && stat.size === after.size &&
+      stat.nlink === after.nlink && stat.mtimeNs === after.mtimeNs && stat.ctimeNs === after.ctimeNs,
+    "NVRTC SDK " + label + " metadata changed during admission: " + file);
   }
 }
 
@@ -269,7 +269,7 @@ async function prepareNvrtcSdk(platform, sourceDirectory, output, dependencies =
   const acquisition = verifyAcquisition(platform, sourceDirectory, dependencies.hashes, archiveRecipe, cohort);
   const sourceReceiptPath = path.join(sourceDirectory, "fetch.json"), sourceReceiptSha256 = fileHash(sourceReceiptPath);
   const source = { directory: sourceDirectory, receipt: acquisition, receiptSha256: sourceReceiptSha256 };
-  const recipeFor = dependencies.recipe || nvrtcSdkRecipe, recipe = recipeFor(), recipeJson = JSON.stringify(recipe), producerSha256 = fileHash(__filename);
+  const recipeFor = dependencies.recipe || nvrtcSdkRecipe, recipe = recipeFor(), recipeJson = JSON.stringify(recipe), producerSha256 = scriptIdentity(__filename);
   const kind = platform === "linux" ? "tar" : "unzip", tool = findTool(kind),
     toolInfo = identity(tool, kind, "archive tool"), catalog = nvrtcArchiveCatalog(platform, dependencies.hashes,
       cohort);
@@ -302,9 +302,8 @@ async function prepareNvrtcSdk(platform, sourceDirectory, output, dependencies =
     files[row.output] = { kind: "file", bytes: result.bytes, sha256: result.sha256,
       source: { archive: sourceMember.archive, member: sourceMember.member }};
   }
-  if (!isDeepStrictEqual(recipeFor(), recipe) || fileHash(__filename) !== producerSha256 || fileHash(tool) !== toolInfo.sha256) {
-    throw new Error("NVRTC SDK producer, tool, or recipe changed during assembly");
-  }
+  checkBuild(isDeepStrictEqual(recipeFor(), recipe) && scriptIdentity(__filename) === producerSha256 && fileHash(tool) === toolInfo.sha256,
+    "NVRTC SDK producer, tool, or recipe changed during assembly");
   const acquisitionAfter = verifyAcquisition(platform, sourceDirectory, dependencies.hashes, archiveRecipe, cohort);
   checkBuild(isDeepStrictEqual(acquisitionAfter, acquisition) && fileHash(sourceReceiptPath) === sourceReceiptSha256,
     "NVRTC SDK original acquisition changed during assembly");
@@ -333,13 +332,12 @@ function admitNvrtcSdk(platform, output, dependencies = {}) {
   if (!isSdkReceipt(saved.value)) { throw new Error("NVRTC SDK receipt has an invalid schema"); }
   const receipt = saved.value, recipeFor = dependencies.recipe || nvrtcSdkRecipe, recipe = recipeFor(),
     recipeHash = sha256Text(JSON.stringify(recipe));
-  if (receipt.version !== 1 || receipt.target !== "nvrtc-sdk-" + cohort || receipt.platform !== platform || receipt.cohort !== cohort ||
-      receipt.vendorVersion !== pin.version || receipt.status !== "PASS" || receipt.networked !== false ||
-      receipt.buildOnly !== true || receipt.compiled !== false || receipt.sourceRebuilt !== false || receipt.vendorPrebuilt !== true ||
-      receipt.publicationQualified !== false || receipt.redistributionQualified !== false || receipt.output !== directory) {
-    throw new Error("NVRTC SDK receipt is not a valid offline vendor-prebuilt assembly");
-  }
-  if (!hasExactBuildFields(receipt.recipe, [ "sha256", "files" ]) || receipt.producerSha256 !== fileHash(__filename) || receipt.recipe?.sha256 !== recipeHash ||
+  checkBuild(receipt.version === 1 && receipt.target === "nvrtc-sdk-" + cohort && receipt.platform === platform && receipt.cohort === cohort &&
+    receipt.vendorVersion === pin.version && receipt.status === "PASS" && receipt.networked === false &&
+    receipt.buildOnly === true && receipt.compiled === false && receipt.sourceRebuilt === false && receipt.vendorPrebuilt === true &&
+    receipt.publicationQualified === false && receipt.redistributionQualified === false && receipt.output === directory,
+  "NVRTC SDK receipt is not a valid offline vendor-prebuilt assembly");
+  if (!hasExactBuildFields(receipt.recipe, [ "sha256", "files" ]) || receipt.producerSha256 !== scriptIdentity(__filename) || receipt.recipe?.sha256 !== recipeHash ||
       !isDeepStrictEqual(receipt.recipe.files, recipe.graph)) { throw new Error("NVRTC SDK receipt has stale producer recipe provenance"); }
   const toolKind = platform === "linux" ? "tar" : "unzip",
     actualTool = identity(findTool(toolKind), toolKind, "archive tool");
@@ -353,18 +351,17 @@ function admitNvrtcSdk(platform, output, dependencies = {}) {
   const sourceReceiptPath = path.join(sourceDirectory, "fetch.json"), sourceArchives = Object.values(nvrtcArchiveCatalog(platform, dependencies.hashes, cohort))
       .map(row => path.join(sourceDirectory, row.fileName)), sourceSnapshots = snapshotPaths([ sourceDirectory, sourceReceiptPath, ...sourceArchives ]);
   const acquisition = verifyAcquisition(platform, sourceDirectory, dependencies.hashes, dependencies.archiveRecipe || nvrtcSourceRecipe, cohort);
-  if (!isDeepStrictEqual(acquisition, sourceReceipt) || fileHash(path.join(sourceDirectory, "fetch.json")) !== receipt.source.receiptSha256) {
-    throw new Error("NVRTC SDK receipt no longer matches its original acquisition");
-  }
+  checkBuild(isDeepStrictEqual(acquisition, sourceReceipt) && fileHash(path.join(sourceDirectory, "fetch.json")) === receipt.source.receiptSha256,
+    "NVRTC SDK receipt no longer matches its original acquisition");
   const expectedFiles = plan.map(row => row.output).sort(), /** @type {string[]} */ actualFiles = [], expectedDirs = new Set([ "" ]);
   for (const row of plan) { const parts = row.output.split("/"); for (let i = 1; i < parts.length; i++) { expectedDirs.add(parts.slice(0, i).join("/")); } }
   const expectedNames = new Set([ ...expectedFiles, "sdk.json" ]);
   function visit(/** @type {string} */ parent, /** @type {string} */ relative) {
     const stat = fs.lstatSync(parent);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o222) !== 0) { throw new Error("NVRTC SDK directory is not read-only: " + parent); }
+    if (!isPlainDirectory(stat) || (stat.mode & 0o222) !== 0) { throw new Error("NVRTC SDK directory is not read-only: " + parent); }
     for (const name of fs.readdirSync(parent)) {
       const childRelative = relative ? relative + "/" + name : name, child = path.join(parent, name), childStat = fs.lstatSync(child);
-      if (childStat.isDirectory() && !childStat.isSymbolicLink()) {
+      if (isPlainDirectory(childStat)) {
         if (!expectedDirs.has(childRelative)) { throw new Error("NVRTC SDK has an unexpected directory: " + childRelative); }
         visit(child, childRelative);
       } else {
@@ -418,32 +415,28 @@ function nvrtcSdkInputs(platform, output, dependencies = {}) {
   files[sourceReceiptFile] = receipt.source.receiptSha256;
   for (const archive of Object.values(receipt.source.receipt.archives)) { files[archive.path] = archive.sha256; }
   files[receipt.tool.path] = receipt.tool.sha256;
-  // The admission routine compares this receipt cohort to the canonical four repo-relative inputs.
-  for (const [ relative, hash ] of Object.entries(receipt.recipe.files)) { files[path.resolve(repo, ...relative.split("/"))] = hash; }
+  // Admission bound the receipt's recipe identity to the current recipe; consumers recheck these files by their bytes.
+  for (const relative of Object.keys(receipt.recipe.files)) { const file = path.resolve(repo, ...relative.split("/")); files[file] = fileHash(file); }
   for (const [ file, hash ] of Object.entries(files)) {
     if (!isSha256(hash) || fileHash(file) !== hash) { throw new Error("NVRTC SDK input changed during final admission: " + file); }
   }
   return { receipt, receiptFile, receiptSha256, files };
 }
 
-if (require.main === module) {
-  (async () => {
-    try {
-      const [ target, first, second, ...extra ] = process.argv.slice(2), prepare = target === "linux" || target === "windows" || target === "linux-12.6",
-        verify = target === "verify-linux" || target === "verify-windows" || target === "verify-linux-12.6",
-        platform = /** @type {Platform} */ (target === "windows" || target === "verify-windows" ? "windows" : "linux"),
-        cohort = /** @type {NvrtcCohort} */ (target?.endsWith("linux-12.6") ? "linux-12.6" : platform);
-      if (prepare && first && second && !extra.length) {
-        const receipt = await prepareNvrtcSdk(platform, first, second, { cohort });
-        console.log(`[native-sdk] Assembled offline vendor-prebuilt NVRTC ${cohort} SDK at ${receipt.output}; no rebuild or redistribution qualification.`);
-      } else if (verify && first && second === undefined) {
-        admitNvrtcSdk(platform, first, { cohort });
-        console.log(`[native-sdk] Verified offline vendor-prebuilt NVRTC ${cohort} SDK and output receipt; no rebuild or redistribution qualification.`);
-      } else {
-        throw new Error("Usage: prepare-native-nvrtc-sdk.js linux|linux-12.6|windows /verified/vendor-input /new/sdk-output | verify-linux|verify-linux-12.6|verify-windows /sdk-output");
-      }
-    } catch (error) { console.error(error); process.exitCode = 1; }
-  })();
-}
+runProducerCli(require.main === module, undefined, async ([ target, first, second, ...extra ]) => {
+  const prepare = target === "linux" || target === "windows" || target === "linux-12.6",
+    verify = target === "verify-linux" || target === "verify-windows" || target === "verify-linux-12.6",
+    platform = /** @type {Platform} */ (target === "windows" || target === "verify-windows" ? "windows" : "linux"),
+    cohort = /** @type {NvrtcCohort} */ (target?.endsWith("linux-12.6") ? "linux-12.6" : platform);
+  if (prepare && first && second && !extra.length) {
+    const receipt = await prepareNvrtcSdk(platform, first, second, { cohort });
+    console.log(`[native-sdk] Assembled offline vendor-prebuilt NVRTC ${cohort} SDK at ${receipt.output}; no rebuild or redistribution qualification.`);
+  } else if (verify && first && second === undefined) {
+    admitNvrtcSdk(platform, first, { cohort });
+    console.log(`[native-sdk] Verified offline vendor-prebuilt NVRTC ${cohort} SDK and output receipt; no rebuild or redistribution qualification.`);
+  } else {
+    throw new Error("Usage: prepare-native-nvrtc-sdk.js linux|linux-12.6|windows /verified/vendor-input /new/sdk-output | verify-linux|verify-linux-12.6|verify-windows /sdk-output");
+  }
+});
 
 module.exports = { prepareNvrtcSdk, admitNvrtcSdk, nvrtcSdkInputs, nvrtcSdkRecipe, memberPlan, streamMember };

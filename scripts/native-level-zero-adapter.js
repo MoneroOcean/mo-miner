@@ -2,17 +2,16 @@
 
 // Build-time namespace isolation for the original V2 adapter, sharing the existing compiler
 // isolation primitive. No driver shims, copied API registry, GPU discovery or execution.
-const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"),
-  { isolateCompilerObject } = require("./native-compiler-isolation"), { fileHash,
+const fs = require("node:fs"), path = require("node:path"),
+  { isolateCompilerObject } = require("./native-compiler-isolation"), { checkCommand, spawnLoggedPhase, runPositionalCli, checkBuild, fileHash,
     verifyHashes } = require("./build-source-inputs");
 const { isStaticArchive } = require("./native-audit");
 
 /** @param {string} archive @param {string} compiler @param {string} headers @param {string} output */
 function isolateLevelZeroAdapter(archive, compiler, headers, output) {
-  if (process.platform !== "linux" || process.env["MOM_AOT_BUILD_ONLY"] !== "1" ||
-      ![ archive, compiler, headers, output ].every(path.isAbsolute) || !isStaticArchive(archive)) {
-    throw new Error("Static Level Zero isolation requires Linux, MOM_AOT_BUILD_ONLY=1 and explicit archive/compiler/header/output paths");
-  }
+  checkBuild(process.platform === "linux" && process.env["MOM_AOT_BUILD_ONLY"] === "1" &&
+    [ archive, compiler, headers, output ].every(path.isAbsolute) && isStaticArchive(archive),
+  "Static Level Zero isolation requires Linux, MOM_AOT_BUILD_ONLY=1 and explicit archive/compiler/header/output paths");
   fs.mkdirSync(output, { recursive: true });
   const attempt = fs.mkdtempSync(path.join(output, "attempt-")), repo = path.resolve(__dirname, ".."),
     factory = path.join(repo, "tests/native/dpcpp-static/level-zero-v2-factory.cpp");
@@ -21,11 +20,8 @@ function isolateLevelZeroAdapter(archive, compiler, headers, output) {
   function run(/** @type {string} */ command, /** @type {string[]} */ args, /** @type {string} */ label) {
     fs.writeFileSync(path.join(attempt, label + ".command.json"), JSON.stringify({ command, args }) + "\n",
       { flag: "wx" });
-    const fd = fs.openSync(path.join(attempt, label + ".log"), "wx");
-    try {
-      const result = spawnSync(command, args, { stdio: [ "ignore", fd, fd ]});
-      if (result.error || result.signal || result.status !== 0) { throw new Error("Static Level Zero stage failed: " + label, { cause: result.error }); }
-    } finally { fs.closeSync(fd); }
+    const result = spawnLoggedPhase(path.join(attempt, label + ".log"), command, args);
+    checkCommand(result, "Static Level Zero stage failed: " + label);
   }
   const bridge = path.join(attempt, "factory.o"), raw = path.join(attempt, "adapter-raw.o");
   run(compiler, [ "-std=c++17", "-O2", "-fPIC", "-ffunction-sections", "-fdata-sections", "-isystem", headers, "-c", factory, "-o", bridge ], "factory");
@@ -39,12 +35,7 @@ function isolateLevelZeroAdapter(archive, compiler, headers, output) {
   fs.copyFileSync(isolated.object, pending, fs.constants.COPYFILE_EXCL); fs.renameSync(pending, path.join(output, "adapter.o"));
   return isolated;
 }
-if (require.main === module) {
-  try {
-    const [ archive, compiler, headers, output, ...extra ] = process.argv.slice(2);
-    if (!archive || !compiler || !headers || !output || extra.length) { throw new Error("Usage: native-level-zero-adapter.js /archive.a /clang++ /UR/include /new-output"); }
-    isolateLevelZeroAdapter(archive, compiler, headers, output);
-  } catch (error) { console.error(error instanceof Error ? error.message : "Level Zero isolation failed"); process.exitCode = 1; }
-}
+runPositionalCli(require.main === module, 4, "Usage: native-level-zero-adapter.js /archive.a /clang++ /UR/include /new-output",
+  "Level Zero isolation failed", isolateLevelZeroAdapter);
 
 module.exports = { isolateLevelZeroAdapter };

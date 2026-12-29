@@ -133,8 +133,7 @@ source_fingerprint() {
     awk '{print $1}'
 }
 
-# These backends use open-source DPC++ instead of oneAPI. KawPow's NVIDIA JIT also needs
-# the CUDA tools, and generic OpenCL uses the system ICD dispatcher to see all vendors.
+# Use open-source DPC++ for these backends and the system ICD dispatcher for generic OpenCL.
 use_worker_toolchain() {
   case "$backend" in
     nvidia|opencl|intel_igpu)
@@ -187,6 +186,13 @@ case "${MOM_REUSE_BUILT_WORKER:-0}" in
     exit 2
     ;;
 esac
+
+# Bootstrap missing dependencies from the lockfile (never rewriting it): the build reads its recipe scripts
+# with acorn (scripts/build-source-inputs.js), and npm commands need the rest. Ordinary miner commands with
+# acorn present pay no package-registry check.
+if [ ! -f node_modules/acorn/package.json ] || { [ "${1:-}" = npm ] && ! npm ls --depth=0 --silent >/dev/null 2>&1; }; then
+  npm ci --ignore-scripts --no-audit --no-fund
+fi
 
 # node-gyp unconditionally uses a top-level build/ directory. Keep it as a scratch workspace while
 # compiling. The resting tree keeps platform outputs and every reusable compiler cache together
@@ -320,9 +326,4 @@ chown --reference="$PWD" build
 export MOM_NATIVE_DIR="$PWD/build/lin/Release"
 export MOM_NATIVE_PATH="$MOM_NATIVE_DIR/$default/mom.node"
 export MOM_NATIVE_PATH_LAUNCHER_DEFAULT="$MOM_NATIVE_PATH"
-# Bootstrap missing dependencies for npm commands from the lockfile (never rewriting it), without
-# making ordinary miner/build commands pay for a package-registry check.
-if [ "${1:-}" = npm ] && ! npm ls --depth=0 --silent >/dev/null 2>&1; then
-  npm ci --ignore-scripts --no-audit --no-fund
-fi
 exec "$@"

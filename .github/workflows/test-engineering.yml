@@ -32,7 +32,6 @@ jobs:
 
       - uses: ./.github/actions/setup
         with:
-          npm: true
           dev: base,node,oneapi,dpcpp
 
       - run: sudo pwsh -NoProfile -File scripts/ci/retry.ps1 -- bash scripts/install-opencl-cpu.sh
@@ -99,8 +98,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup
-        with:
-          npm: true
 
       - shell: pwsh
         run: '& scripts/ci/retry.ps1 -- pwsh -NoProfile -File scripts/install-dev.ps1 -Component "base,node,opencl-cpu" -Jobs 4'

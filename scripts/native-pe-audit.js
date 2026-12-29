@@ -1,8 +1,150 @@
 "use strict";
 
-const fs = require("node:fs"), { createHash } = require("node:crypto");
-const { nativePePages } = require("./native-pe-pages");
-const { elfRangeHash: fileRangeHash } = require("./native-elf");
+const fs = require("node:fs"), { createHash } = require("node:crypto"), { spawnSync } = require("node:child_process"),
+  { isDeepStrictEqual } = require("node:util"),
+  { commandSucceeded, checkCommand, checkBuild, hashFileRange, fileHash } = require("./build-source-inputs");
+
+// Release bytes and audits use the host's packaged binutils, never whatever PATH resolves first.
+const readelfTool = "/usr/bin/readelf", stripTool = "/usr/bin/strip";
+
+/** Identify one packaged binutils program for the release receipt. @param {string} tool */
+function binutilsIdentity(tool) {
+  const canonical = fs.realpathSync(tool), result = spawnSync(tool, [ "--version" ], { encoding: "utf8", timeout: 30000, maxBuffer: 1 << 20 });
+  const version = result.stdout?.split("\n")[0]?.trim() || "";
+  if (!commandSucceeded(result) || !version) { throw new Error("Cannot identify binutils tool: " + tool, { cause: result.error }); }
+  return { path: canonical, sha256: fileHash(canonical), version };
+}
+
+/** Build tooling only: inspect bounded binutils metadata, never execute the candidate. */
+function elfReport(/** @type {string} */ file, /** @type {string} */ flag) {
+  const result = spawnSync(readelfTool, [ "--wide", flag, file ],
+    { encoding: "utf8", timeout: 30000, maxBuffer: 1 << 20 });
+  checkCommand(result, "Cannot inspect native ELF: " + flag);
+  return result.stdout;
+}
+
+/** Hash one finite regular-file range with bounded storage, including non-ALLOC GPU images. */
+function elfRangeHash(/** @type {string} */ file, /** @type {number} */ offset, /** @type {number} */ size) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    const before = fs.fstatSync(fd, { bigint: true });
+    if (!before.isFile() || !Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size < 0 ||
+        BigInt(offset) + BigInt(size) > before.size) { throw new Error("Invalid native ELF payload range"); }
+    const sha256 = hashFileRange(fd, offset, size, Buffer.allocUnsafe(64 << 10), "Truncated native ELF payload");
+    const after = fs.fstatSync(fd, { bigint: true });
+    if (after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) { throw new Error("Native ELF changed during payload audit"); }
+    return sha256;
+  } finally { fs.closeSync(fd); }
+}
+
+/** Parse only wide ELF64 section metadata; changed binutils syntax fails closed. Section data
+ * stays on disk. Symbol tables may disappear, but images, JIT resources and unwind data may not.
+ * @param {string} text @param {(offset: number, size: number) => string} hash */
+function elfSections(text, hash) {
+  if (Buffer.byteLength(text) > (1 << 20)) { throw new Error("Excessive native ELF metadata"); }
+  const rows = [], names = new Set();
+  for (const line of text.split("\n").filter(line => /^\s*\[\s*[1-9][0-9]*\]/.test(line))) {
+    const match = line.match(/^\s*\[\s*\d+\]\s+(\S+)\s+(\S+)\s+([a-f0-9]+)\s+([a-f0-9]+)\s+([a-f0-9]+)\s+([a-f0-9]+)\s+([A-Za-z]*)\s+(\d+)\s+(\d+)\s+(\d+)\s*$/i);
+    if (!match || rows.length >= 4096) { throw new Error("Unrecognized native ELF section metadata"); }
+    const [ , section = "", type = "", address = "", offset = "", size = "", entry = "", flags = "", link = "", info = "", align = "" ] = match;
+    if ([ address, offset, size, entry ].some(value => !Number.isSafeInteger(parseInt(value, 16)))) { throw new Error("Excessive native ELF section range"); }
+    if (names.has(section)) { throw new Error("Duplicate native ELF section"); }
+    names.add(section);
+    rows.push({ section, type, address, offset, size, entry, flags, link, info, align,
+      sha256: type === "NOBITS" ? null : hash(parseInt(offset || "", 16), parseInt(size || "", 16)) });
+  }
+  if (!rows.length) { throw new Error("Missing native ELF sections"); }
+  return rows;
+}
+
+/** Snapshot independently of strip; retain raw metadata in the build receipt and reject a changing input. Every
+ * application/runtime payload participates, not just ALLOC sections. @param {string} file */
+function nativeElf(file) {
+  const sha256 = fileHash(file), programHeaders = elfReport(file, "--program-headers");
+  const sections = elfSections(elfReport(file, "--sections"), (offset, size) => elfRangeHash(file, offset, size));
+  if (fileHash(file) !== sha256) { throw new Error("Native ELF changed during inspection"); }
+  return { sha256, bytes: fs.statSync(file).size, programHeaders, sections };
+}
+
+/** GNU strip moves nonloaded sections/NOBITS and normalizes ELF64 constructor metadata.
+ * Admit only those metadata changes; all remaining bytes, addresses and permissions must match.
+ * @param {ReturnType<typeof nativeElf>} before @param {ReturnType<typeof nativeElf>} after */
+function verifyNativeStrip(before, after) {
+  const symbols = [ ".symtab", ".strtab", ".shstrtab" ];
+  const canonical = (/** @type {typeof before.sections} */ rows) => rows.filter(row => !symbols.includes(row.section)).map(row => {
+    // LLD can inherit PROGBITS from legacy .ctors collected by our .init_array script.
+    // BFD strip restores INIT_ARRAY; loader tags and every pointer byte must still match.
+    const type = row.section === ".init_array" && row.type === "PROGBITS" ? "INIT_ARRAY" : row.type;
+    let entry = row.entry;
+    if ([ "INIT_ARRAY", "FINI_ARRAY" ].includes(type || "")) {
+      if (![ "00", "08" ].includes(entry || "") || parseInt(row.size || "", 16) % 8) { throw new Error("Unrecognized native ELF pointer-array metadata"); }
+      entry = "08";
+    }
+    return { ...row, type, entry, offset: type === "NOBITS" || !row.flags?.includes("A") ? null : row.offset };
+  });
+  checkBuild(before.programHeaders === after.programHeaders && isDeepStrictEqual(canonical(before.sections), canonical(after.sections)),
+    "Strip changed native runtime/image payloads or loaded layout");
+}
+
+const page = 4096, magic = [ 0x504d4f4d, 0x34393050, 1 ];
+
+/** Parse only the x64 executable layout supported by the pre-CRT protection guard. Unknown
+ * layouts fail before any file mutation, rather than guessing a writable/executable mapping.
+ * @param {Buffer} header @param {number} fileSize */
+function nativePePages(header, fileSize) {
+  const fail = () => { throw new Error("Unsupported native PE page layout"); };
+  if (!Buffer.isBuffer(header) || header.length !== page || !Number.isSafeInteger(fileSize) || fileSize < page || fileSize > 0x7fffffff || header.readUInt16LE(0) !== 0x5a4d) { return fail(); }
+  const pe = header.readUInt32LE(0x3c), optional = pe + 24;
+  if (pe < 64 || optional + 240 > page || header.readUInt32LE(pe) !== 0x4550 || header.readUInt16LE(pe + 4) !== 0x8664 ||
+      header.readUInt16LE(pe + 20) !== 240 || (header.readUInt16LE(pe + 22) & 0x2000) || header.readUInt16LE(optional) !== 0x20b) { return fail(); }
+  const count = header.readUInt16LE(pe + 6), table = optional + 240, imageSize = header.readUInt32LE(optional + 56),
+    fileAlignment = header.readUInt32LE(optional + 36), headerSize = header.readUInt32LE(optional + 60), mitigations = header.readUInt16LE(optional + 70);
+  if (!count || count > 64 || table + count * 40 > page || header.readUInt32LE(optional + 32) !== page ||
+      ![ 512, 1024, 2048, 4096 ].includes(fileAlignment) || headerSize < table + count * 40 || headerSize > page || headerSize % fileAlignment ||
+      imageSize < page || imageSize > 0x7fffffff || imageSize % page ||
+      (mitigations & 0x160) !== 0x160) { return fail(); } // High-entropy ASLR, dynamic base and NX stay enabled.
+  const sections = []; let previous = page, rawEnd = headerSize, mapOffset = -1;
+  for (let index = 0; index < count; index++) {
+    const at = table + index * 40, name = header.subarray(at, at + 8).toString("ascii").replace(/\0+$/, ""),
+      rva = header.readUInt32LE(at + 12), rawSize = header.readUInt32LE(at + 16), offset = header.readUInt32LE(at + 20), flags = header.readUInt32LE(at + 36),
+      size = Math.ceil(Math.max(header.readUInt32LE(at + 8), rawSize) / page) * page;
+    if (!name || name.includes("\0") || rva < previous || rva % page || !size || rva > imageSize || size > imageSize - rva ||
+        (!(flags & 0x40000000) && (flags & 0xa0000000)) || ((flags & 0xa0000000) >>> 0) === 0xa0000000 ||
+        (rawSize && (offset < rawEnd || offset % fileAlignment || rawSize % fileAlignment || offset > fileSize || rawSize > fileSize - offset))) { return fail(); }
+    if (name === ".mompp") {
+      if (mapOffset !== -1 || size !== page || rawSize !== page || !(flags & 0x40000000) || (flags & 0xa0000000)) { return fail(); }
+      mapOffset = offset;
+    }
+    previous = rva + size; if (rawSize) { rawEnd = offset + rawSize; }
+    sections.push({ rva, size, flags });
+  }
+  if (mapOffset < 0 || previous !== imageSize) { return fail(); }
+  return { imageSize, mapOffset, mitigations, sections };
+}
+
+/** Fill the linked guard's one reserved read-only page. No executable instructions, relocation,
+ * import or application payload is rewritten. A sealed/corrupted slot is never overwritten.
+ * @param {string} file */
+function sealNativePePages(file) {
+  const fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+  try {
+    const before = fs.fstatSync(fd, { bigint: true });
+    if (!before.isFile()) { throw new Error("Native PE page map requires a regular executable"); }
+    const header = Buffer.alloc(page);
+    if (fs.readSync(fd, header, 0, page, 0) !== page) { throw new Error("Truncated native PE page header"); }
+    const layout = nativePePages(header, Number(before.size)), map = Buffer.alloc(page);
+    if (fs.readSync(fd, map, 0, page, layout.mapOffset) !== page || magic.some((value, i) => map.readUInt32LE(i * 4) !== value) ||
+        map.subarray(12).some(value => value !== 0)) { throw new Error("Native PE page map is missing, corrupted or already sealed"); }
+    const current = fs.fstatSync(fd, { bigint: true });
+    if (current.size !== before.size || current.mtimeNs !== before.mtimeNs || current.ctimeNs !== before.ctimeNs) { throw new Error("Native PE changed before sealing"); }
+    map.writeUInt32LE(layout.sections.length, 12); map.writeUInt32LE(layout.imageSize, 16);
+    layout.sections.forEach((section, index) => [ section.rva, section.size, section.flags ].forEach((value, field) => map.writeUInt32LE(value, 32 + index * 12 + field * 4)));
+    if (fs.writeSync(fd, map, 0, page, layout.mapOffset) !== page) { throw new Error("Incomplete native PE page map write"); }
+    fs.fsyncSync(fd);
+    return layout;
+  } finally { fs.closeSync(fd); }
+}
+
 
 /** @typedef {{rva: number, bytes: number}} MetadataRange */
 /** Open only the supported native PE shape. Keep metadata reads bounded and leave large
@@ -159,8 +301,8 @@ function auditNativePePayload(original, restored) {
       for (const cut of cuts) { if (cut.begin > cursor) { pieces.push([ cursor, cut.begin ]); } cursor = Math.max(cursor, cut.end); }
       if (cursor < size) { pieces.push([ cursor, size ]); }
       const checks = pieces.map(([ begin = 0, end = 0 ]) => {
-        const hash = fileRangeHash(original, section.offset + begin, end - begin);
-        if (fileRangeHash(restored, second.offset + begin, end - begin) !== hash) { throw new Error("Restored native PE code/resource payload differs"); }
+        const hash = elfRangeHash(original, section.offset + begin, end - begin);
+        if (elfRangeHash(restored, second.offset + begin, end - begin) !== hash) { throw new Error("Restored native PE code/resource payload differs"); }
         return { rva: section.rva + begin, bytes: end - begin, sha256: hash };
       });
       return { rva: section.rva, checks };
@@ -184,4 +326,5 @@ function verifyNativePeMap(file) {
   } finally { fs.closeSync(image.fd); }
 }
 
-module.exports = { auditNativePePayload, verifyNativePeMap };
+module.exports = { readelfTool, stripTool, binutilsIdentity, elfReport, elfRangeHash, elfSections, nativeElf,
+  verifyNativeStrip, nativePePages, sealNativePePages, auditNativePePayload, verifyNativePeMap };

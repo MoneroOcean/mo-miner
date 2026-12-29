@@ -34,9 +34,7 @@ function cacheKey(name, environment = process.env) {
 
 module.exports = { cacheKey };
 
-if (require.main === module) {
-  runNativeCiCli(() => {
-    if (process.argv.length !== 3) { throw new Error("Usage: cache.js <name>"); }
-    appendWorkflowOutputs(process.env, cacheKey(process.argv[2] || ""));
-  });
-}
+runNativeCiCli(require.main === module, args => {
+  if (args.length !== 1) { throw new Error("Usage: cache.js <name>"); }
+  appendWorkflowOutputs(process.env, cacheKey(args[0] || ""));
+});

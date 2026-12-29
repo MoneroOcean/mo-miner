@@ -3,32 +3,31 @@
 // Build the pinned ROCr and CLR/HIP static runtime with an explicitly selected host
 // compiler. ROCr also builds its embedded OpenCL image kernels; this producer never initializes a GPU.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { checkBuild, hasExactBuildFields, buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs,
-  buildFileInputs, completeBuildInputs, readBuildJson, readBuildText, nativeBuildJobs, validJobs, verifyHashes,
-  boundedArray } = require("./build-source-inputs");
-const { sdkStage, selectHostCompilers, sdkHostEnvironment, verifyCompilerEnvironment, hostCompilerEvidence } = require("./build-native-sycl-sdk");
+const { buildScopes, isPlainFile, commandSucceeded, existingEntry, runProducerCli, checkBuild, hasExactBuildFields,
+  buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs, buildFileInputs, completeBuildInputs, readBuildJson,
+  readBuildText, nativeBuildJobs, validJobs, verifyHashes, canonicalBuildDirectory, cmakeTargets,
+  requireLinuxBuild, containsBuildPath, verifyCMakeCache, cmakeCompileDepfiles, writeJsonExclusive } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
+const { sdkStage, cmakeCompilerPath: literalPath, selectHostCompilers, sdkHostEnvironment, verifyCompilerEnvironment,
+  hostCompilerEvidence } = require("./build-native-sycl-sdk");
 const { absolutePath } = require("./build-native-release");
 const { isStaticArchive } = require("./native-audit");
-const { comgrSdkInputs } = require("./native-comgr-inputs");
+const { comgrSdkInputs } = require("./build-native-comgr-sdk");
 const { sdkSourceFiles, verifySdkExport } = require("./prepare-native-sdk-sources");
 const { rocmInputs } = require("./native-sycl-inputs");
 const { linuxSysrootPackages, requireLinuxSysroot, linuxSysrootRecord } = require("./native-linux-sysroot");
 const { libdrmPin, nativeLibdrmInputs } = require("./build-native-libdrm");
 
-const pins = Object.freeze({
-  clr: "5b591b2ff64aac4c1c08be879b0d5f89fd713d50", hip: "993b610351d78993091c0057fcf67636169b7467",
-  rocr: "4e4d7abeb786e903ac2a46815ae2565de331cbd4",
-});
+const { selectPin } = require("./pins"), cppHeaderParser = selectPin("archives", "cppHeaderParser");
+const pins = Object.freeze({ clr: selectPin("git", "clr").revision, hip: selectPin("git", "hip").revision, rocr: selectPin("git", "rocr").revision });
 const archiveNames = Object.freeze({ amdhip64: "libamdhip64.a", hiprtc: "libhiprtc.a",
   hsa: "libhsa-runtime64.a", hsakmt: "libhsakmt-staticdrm.a" });
 const hsakmtInstallArchiveName = "libhsakmt.a", repo = path.resolve(__dirname, "..");
 const recipeFiles = Object.freeze([ "scripts/build-native-rocm-host-runtime.js", "scripts/build-native-sycl-sdk.js", "scripts/build-native-comgr-sdk.js",
-  "scripts/native-comgr-inputs.js", "scripts/prepare-native-sdk-sources.js", "scripts/build-native-release.js", "scripts/build-source-inputs.js",
+  "scripts/prepare-native-sdk-sources.js", "scripts/build-native-release.js", "scripts/build-source-inputs.js",
   "scripts/build-environment.js", "scripts/native-audit.js", "scripts/native-sycl-inputs.js", "scripts/native-hcf.js",
   "scripts/native-linux-sysroot.js", "scripts/build-native-libdrm.js" ]);
 const configKeys = [ "comgrReceipt", "dependencies", "hostCompilers", "libdrm", "pkgConfigDir", "sources", "tools", "version" ];
-const sourceKeys = [ "clr", "hip", "rocr" ], toolKeys = [ "ar", "cmake", "dpkgQuery", "git", "llvmObjcopy", "ninja", "perl", "pkgConfig", "python3", "ranlib", "tar", "xxd" ];
-const dependencyKeys = [ "drm", "drmAmdgpu", "elf", "numa" ];
 const xxdPin = Object.freeze({ path: "/usr/bin/xxd", package: "xxd", packageVersion: "2:9.1.0016-1ubuntu7.22",
   version: "xxd 2023-10-25 by Juergen Weigert et al." });
 const hipPchScript = "hipamd/src/hip_embed_pch.sh";
@@ -40,8 +39,8 @@ const pythonPin = Object.freeze({ executable: "/usr/bin/python3.12", version: "3
   packageSha256: "1b2436c131e71bfb0d395f6ab1f5f3a6c491d23233e776c026fba4fcf3570d60",
   modulePath: "/usr/local/lib/python3.12/dist-packages/CppHeaderParser/CppHeaderParser.py",
   moduleSha256: "b09cb7802c4860468987272feea715395b45d0d3ad1b0747450a8880f141a9bd",
-  sourceUrl: "https://files.pythonhosted.org/packages/3c/ba/d8d168a4b54cae66eaf13d1d9197ca9349c94653815e061f79e7eed86c01/CppHeaderParser-2.7.4.tar.gz",
-  sourceSha256: "382b30416d95b0a5e8502b214810dcac2a56432917e2651447d3abe253e3cc42", sourceBytes: 54445,
+  sourceUrl: cppHeaderParser.url, sourceSha256: cppHeaderParser.sha256,
+  sourceBytes: cppHeaderParser.bytes,
   plyVersion: "3.11", plyPackageVersion: "3.11-6", plyInitPath: "/usr/lib/python3/dist-packages/ply/__init__.py",
   plyLexPath: "/usr/lib/python3/dist-packages/ply/lex.py" });
 const packageNames = Object.freeze({ elf: "libelf.a", drm: "libdrm.a", drmAmdgpu: "libdrm_amdgpu.a",
@@ -51,14 +50,23 @@ const packageOwners = Object.freeze({ elf: "libelf-dev", drm: "libdrm", drmAmdgp
 // Header-only GL/EGL/X11 declarations for CLR's always-compiled GL interop; staged privately so the build
 // never adds the host /usr/include (and its newer glibc headers) to a compile line.
 const glHeaderDirectories = Object.freeze([ "EGL", "GL", "KHR", "X11" ]);
-/** @type {Array<keyof RocmSourcePaths>} */ const sourceNames = [ "clr", "hip", "rocr" ];
-/** @type {Array<keyof RocmDependencyPaths>} */ const dependencyFileNames = [ "drm", "drmAmdgpu", "elf", "numa" ];
-/** @type {Array<keyof RocmTools>} */ const toolNames = [ "ar", "cmake", "dpkgQuery", "git", "ninja", "perl", "pkgConfig", "python3", "ranlib", "tar", "xxd" ];
-/** @type {Array<keyof typeof archiveNames>} */ const runtimeArchiveNames = [ "amdhip64", "hiprtc", "hsa", "hsakmt" ];
+const sourceNames = /** @type {Array<keyof typeof pins>} */ (Object.keys(pins));
+const dependencyFileNames = /** @type {Array<keyof typeof packageNames>} */ (Object.keys(packageNames).sort());
+const runtimeArchiveNames = /** @type {Array<keyof typeof archiveNames>} */ (Object.keys(archiveNames));
+// llvmObjcopy is queried separately with the ROCm assembler.
+const toolNames = /** @type {const} */ ([ "ar", "cmake", "dpkgQuery", "git", "ninja", "perl", "pkgConfig", "python3", "ranlib", "tar", "xxd" ]);
+const toolKeys = /** @type {const} */ ([ ...toolNames, "llvmObjcopy" ]);
 
-/** CMake values are argv, not shell text; reject characters with list or variable semantics.
- * @param {unknown} value @returns {value is string} */
-function literalPath(value) { return absolutePath(value) && !/[;"$\\]/.test(value); }
+/** Patch only the exact exported upstream file, never a source checkout.
+ * @param {string} root @param {"clr" | "rocr"} component @param {string} target @param {string} sourceSha256
+ * @param {string} label @param {(source: string) => string} patch */
+function patchExport(root, component, target, sourceSha256, label, patch) {
+  const file = path.join(root, target), stat = existingEntry(file);
+  ensure(stat && isPlainFile(stat) && fileHash(file) === sourceSha256,
+    "Pinned exported " + label + " changed; refusing source patch");
+  fs.writeFileSync(file, patch(fs.readFileSync(file, "utf8")));
+  return { path: "source/" + component + "/" + target, sourceSha256, patchedSha256: fileHash(file) };
+}
 
 /** Keep the actual HIP PCH scratch directory unique while giving Clang a stable stdin filename.
  * @param {string} source @returns {string} */
@@ -73,14 +81,9 @@ function useStableHipPchStdin(source) {
   return patched;
 }
 
-/** Patch only the exact exported upstream helper; never repair a source checkout. */
 function patchExportedHipPchScript(/** @type {string} */ sourceRoot) {
-  const file = path.join(sourceRoot, hipPchScript), stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  checkBuild(stat?.isFile() && !stat.isSymbolicLink() && fileHash(file) === hipPchScriptSha256,
-    "Pinned exported HIP PCH helper changed; refusing source patch");
-  const source = fs.readFileSync(file, "utf8"), patched = useStableHipPchStdin(source);
-  fs.writeFileSync(file, patched);
-  return { path: "source/clr/" + hipPchScript, sourceSha256: hipPchScriptSha256, patchedSha256: fileHash(file), preprocessorInput: "stdin" };
+  return { ...patchExport(sourceRoot, "clr", hipPchScript, hipPchScriptSha256, "HIP PCH helper", useStableHipPchStdin),
+    preprocessorInput: "stdin" };
 }
 
 function useExplicitRocrDeviceLibPath(/** @type {string} */ source) {
@@ -90,15 +93,9 @@ function useExplicitRocrDeviceLibPath(/** @type {string} */ source) {
   return source.replace(original, replacement);
 }
 
-/** Patch only the exact exported upstream image-kernel command; the path comes from the admitted
- * source-built COMGR device-library receipt, never a host ROCm search. @param {string} sourceRoot */
-function patchExportedRocrDeviceLibPath(sourceRoot) {
-  const file = path.join(sourceRoot, rocrBlitCmake), stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  checkBuild(stat?.isFile() && !stat.isSymbolicLink() && fileHash(file) === rocrBlitCmakeSha256,
-    "Pinned exported ROCr image-kernel CMake source changed; refusing source patch");
-  const source = fs.readFileSync(file, "utf8"), patched = useExplicitRocrDeviceLibPath(source);
-  fs.writeFileSync(file, patched);
-  return { path: "source/rocr/" + rocrBlitCmake, sourceSha256: rocrBlitCmakeSha256, patchedSha256: fileHash(file),
+/** The path comes from the admitted COMGR device-library receipt, never a host ROCm search. */
+function patchExportedRocrDeviceLibPath(/** @type {string} */ sourceRoot) {
+  return { ...patchExport(sourceRoot, "rocr", rocrBlitCmake, rocrBlitCmakeSha256, "ROCr image-kernel CMake source", useExplicitRocrDeviceLibPath),
     option: "--rocm-device-lib-path", cacheVariable: "MOM_ROCM_DEVICE_LIBS_PATH" };
 }
 
@@ -107,47 +104,38 @@ function useCoalescedRocrAsyncEvents(/** @type {string} */ source) {
   const compact = `    HsaEvent** end = std::unique(&hsa_events[0], &hsa_events[0] + unique_evts);
     unique_evts = uint32_t(end - &hsa_events[0]);
 `;
-  checkBuild(source.split(slot).length === 2 && source.split(compact).length === 2,
+  ensure(source.split(slot).length === 2 && source.split(compact).length === 2,
     "Unexpected ROCr wait list construction");
   return source.replace(slot, `      // Keep the event and its KFD age in the same slot on every retry.
       if (unique_evts && hsa_events[unique_evts - 1] == hsa_event) return true;
 ` + slot).replace(compact, "");
 }
 
-/** Coalesce adjacent shared AQL events before indexing the KFD age array.
- * Patching the private export keeps the pinned input tree untouched. @param {string} sourceRoot */
-function patchExportedRocrAsyncEvents(sourceRoot) {
-  const target = "runtime/hsa-runtime/core/runtime/runtime.cpp", file = path.join(sourceRoot, target);
-  const sourceSha256 = "1fb1c41e0cb42853573bc9a2345c2ee7b020a011cdde83974591c39c84658fbc";
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  checkBuild(stat?.isFile() && !stat.isSymbolicLink() && fileHash(file) === sourceSha256,
-    "Pinned exported ROCr async event loop changed; refusing source patch");
-  const source = fs.readFileSync(file, "utf8"), patched = useCoalescedRocrAsyncEvents(source);
-  fs.writeFileSync(file, patched);
-  return { path: "source/rocr/" + target, sourceSha256, patchedSha256: fileHash(file) };
+/** Coalesce adjacent shared AQL events before indexing the KFD age array. */
+function patchExportedRocrAsyncEvents(/** @type {string} */ sourceRoot) {
+  return patchExport(sourceRoot, "rocr", "runtime/hsa-runtime/core/runtime/runtime.cpp",
+    "1fb1c41e0cb42853573bc9a2345c2ee7b020a011cdde83974591c39c84658fbc", "ROCr async event loop", useCoalescedRocrAsyncEvents);
 }
 
 function validateConfig(/** @type {unknown} */ input) {
   const c = /** @type {RocmHostConfig | null} */ (input);
-  if (!c || c.version !== 1 || !hasExactBuildFields(c, configKeys) ||
-      !hasExactBuildFields(c.sources, sourceKeys) || !hasExactBuildFields(c.tools, toolKeys) ||
-      !hasExactBuildFields(c.dependencies, dependencyKeys) || !hasExactBuildFields(c.hostCompilers, [ "cc", "cxx" ]) ||
-      c.tools.python3 !== pythonPin.executable || c.tools.xxd !== xxdPin.path ||
-      ![ c.comgrReceipt, c.libdrm, c.pkgConfigDir, ...Object.values(c.sources), ...Object.values(c.tools),
-        ...Object.values(c.dependencies), ...Object.values(c.hostCompilers) ].every(literalPath)) {
-    throw new Error("ROCm host runtime needs exact pinned roots, tool paths, static OS archives and a COMGR receipt");
-  }
+  ensure(c && c.version === 1 && hasExactBuildFields(c, configKeys) &&
+    hasExactBuildFields(c.sources, sourceNames) && hasExactBuildFields(c.tools, toolKeys) &&
+    hasExactBuildFields(c.dependencies, dependencyFileNames) && hasExactBuildFields(c.hostCompilers, [ "cc", "cxx" ]) &&
+    c.tools.python3 === pythonPin.executable && c.tools.xxd === xxdPin.path &&
+    [ c.comgrReceipt, c.libdrm, c.pkgConfigDir, ...Object.values(c.sources), ...Object.values(c.tools),
+      ...Object.values(c.dependencies), ...Object.values(c.hostCompilers) ].every(literalPath),
+  "ROCm host runtime needs exact pinned roots, tool paths, static OS archives and a COMGR receipt");
   return /** @type {RocmHostConfig} */ (c);
 }
 
-/** @typedef {{clr: string, hip: string, rocr: string}} RocmSourcePaths */
-/** @typedef {{ar: string, cmake: string, dpkgQuery: string, git: string, llvmObjcopy: string, ninja: string, perl: string, pkgConfig: string, python3: string, ranlib: string, tar: string, xxd: string}} RocmTools */
-/** @typedef {{drm: string, drmAmdgpu: string, elf: string, numa: string}} RocmDependencyPaths */
+/** @typedef {Record<keyof typeof pins, string>} RocmSourcePaths */
+/** @typedef {Record<typeof toolKeys[number], string>} RocmTools */
+/** @typedef {Record<keyof typeof packageNames, string>} RocmDependencyPaths */
 /** @typedef {{version: number, sources: RocmSourcePaths, tools: RocmTools, hostCompilers: {cc: string, cxx: string},
  * dependencies: RocmDependencyPaths, libdrm: string, pkgConfigDir: string, comgrReceipt: string}} RocmHostConfig */
 /** @typedef {{llvm?: string, comgrPackage?: string, device?: string}} RocmSdkRoots */
 /** @typedef {{name: "rocr" | "clr", cache: string, database: string, depfiles: string[], commandCount: number}} ConfiguredBuild */
-/** @typedef {{path: string, bytes: number, sha256: string}} ArchiveEvidence */
 /** @typedef {{home: string, tmp: string, cleanup: () => void}} PrivateBuildDirectories */
 
 /** One literal build plan; host compilers and original ROCm assembly tools remain distinct. The glibc sysroot supplies
@@ -155,15 +143,13 @@ function validateConfig(/** @type {unknown} */ input) {
  * @param {number} jobs @param {RocmSdkRoots} [sdkRoots] @param {{root: string, toolchain: string}} [sysroot] */
 function rocmHostPlan(input, output, jobs, sdkRoots = /** @type {RocmSdkRoots} */ ({}), sysroot = { root: "<SYSROOT>", toolchain: "<SYSROOT-TOOLCHAIN>" }) {
   const c = validateConfig(input);
-  checkBuild(literalPath(output) && validJobs(jobs),
-    "Native ROCm host runtime needs a literal output and jobs in 1..16");
+  ensure(literalPath(output) && validJobs(jobs), "Native ROCm host runtime needs a literal output and jobs in 1..16");
   const llvm = sdkRoots.llvm || "<COMGR-LLVM>", comgrPackage = sdkRoots.comgrPackage || "<COMGR-PACKAGE>",
     device = sdkRoots.device || "<COMGR-DEVICE-LIBS>", deviceLibPath = path.join(device, "amdgcn/bitcode");
-  if ((!literalPath(llvm) && llvm !== "<COMGR-LLVM>") || (!literalPath(comgrPackage) && comgrPackage !== "<COMGR-PACKAGE>") ||
-      (!literalPath(device) && device !== "<COMGR-DEVICE-LIBS>") ||
-      Boolean(sdkRoots.llvm) !== Boolean(sdkRoots.comgrPackage) || Boolean(sdkRoots.llvm) !== Boolean(sdkRoots.device)) {
-    throw new Error("ROCm host runtime needs literal selected COMGR LLVM, package and device-library roots");
-  }
+  ensure((literalPath(llvm) || llvm === "<COMGR-LLVM>") && (literalPath(comgrPackage) || comgrPackage === "<COMGR-PACKAGE>") &&
+    (literalPath(device) || device === "<COMGR-DEVICE-LIBS>") &&
+    Boolean(sdkRoots.llvm) === Boolean(sdkRoots.comgrPackage) && Boolean(sdkRoots.llvm) === Boolean(sdkRoots.device),
+  "ROCm host runtime needs literal selected COMGR LLVM, package and device-library roots");
   const hostCompilers = selectHostCompilers("", c.hostCompilers), sources = c.sources, tools = c.tools;
   const imageLlvmRoot = path.dirname(path.dirname(tools.llvmObjcopy));
   const imageLlvmPackage = path.join(imageLlvmRoot, "lib/cmake/llvm");
@@ -202,12 +188,11 @@ function rocmHostPlan(input, output, jobs, sdkRoots = /** @type {RocmSdkRoots} *
     "-DPKG_CONFIG_EXECUTABLE=" + tools.pkgConfig, "-DLIBELF_INCLUDE_DIRS=" + systemInclude,
     "-DLIBELF_LIBRARIES=" + c.dependencies.elf, "-DNUMA=" + c.dependencies.numa,
     "-DNUMA_LIBRARIES=" + c.dependencies.numa ];
-  const rocrBuild = [ tools.cmake, "--build", build.rocr, "--parallel", String(jobs), "--target", "hsa-runtime64_static", "hsakmt", "hsakmt-staticdrm", "--", "-d", "keepdepfile" ];
-  const rocrInstallBinary = [ tools.cmake, "--install", build.rocr, "--prefix", rocrInstall, "--component", "binary" ];
-  const rocrInstallDev = [ tools.cmake, "--install", build.rocr, "--prefix", rocrInstall, "--component", "dev" ];
+  const rocrBuild = cmakeTargets(tools.cmake, build.rocr, jobs, "hsa-runtime64_static", "hsakmt", "hsakmt-staticdrm", "--", "-d", "keepdepfile");
+  const rocrInstallCommand = [ tools.cmake, "--install", build.rocr, "--prefix", rocrInstall, "--component" ];
   const clrConfigure = [ tools.cmake, "-S", source.clr, "-B", build.clr, ...common, "-DCMAKE_CXX_FLAGS=" + clrCxxFlags,
     "-DCMAKE_INSTALL_PREFIX=" + sdk, "-DCMAKE_PREFIX_PATH=" + cmakePrefixPath, "-DROCM_INSTALL_PATH=" + rocrInstall,
-    "-DLLVM_DIR=" + path.join(llvm, "lib/cmake/llvm"), "-DClang_DIR=" + path.join(llvm, "lib/cmake/clang"),
+    "-DLLVM_DIR=" + path.join(llvm, "lib/cmake/llvm"), "-DClang_DIR=" + clangPackage,
     "-DLLD_DIR=" + path.join(llvm, "lib/cmake/lld"),
     "-DCLR_BUILD_HIP=ON", "-DCLR_BUILD_OCL=OFF", "-DHIP_PLATFORM=amd", "-DBUILD_SHARED_LIBS=OFF",
     "-DHIP_COMMON_DIR=" + source.hip, "-DHIPCC_BIN_DIR=", "-DROCCLR_PATH=" + path.join(source.clr, "rocclr"),
@@ -220,19 +205,21 @@ function rocmHostPlan(input, output, jobs, sdkRoots = /** @type {RocmSdkRoots} *
     "-DOPENGL_INCLUDE_DIR=" + glHeaderInclude, "-DOPENGL_EGL_INCLUDE_DIR=" + glHeaderInclude, "-DOPENGL_GLX_INCLUDE_DIR=" + glHeaderInclude,
     "-DOPENGL_opengl_LIBRARY=/usr/lib/x86_64-linux-gnu/libOpenGL.so", "-DOPENGL_glx_LIBRARY=/usr/lib/x86_64-linux-gnu/libGLX.so",
     "-DCMAKE_DISABLE_FIND_PACKAGE_ROCM=ON" ];
-  const clrBuild = [ tools.cmake, "--build", build.clr, "--parallel", String(jobs), "--target", "amdhip64", "hiprtc", "--", "-d", "keepdepfile" ];
-  const clrInstallBinary = [ tools.cmake, "--install", build.clr, "--prefix", sdk, "--component", "binary" ];
-  const clrInstallDev = [ tools.cmake, "--install", build.clr, "--prefix", sdk, "--component", "dev" ];
+  const clrBuild = cmakeTargets(tools.cmake, build.clr, jobs, "amdhip64", "hiprtc", "--", "-d", "keepdepfile");
+  const clrInstallCommand = [ tools.cmake, "--install", build.clr, "--prefix", sdk, "--component" ];
   return { sources, tools, hostCompilers, source, build, rocrInstall, sdk, comgrHeaderInclude, comgrHeader, clrCxxFlags, glHeaderInclude,
     llvm, comgrPackage, comgrPrefix, cmakePrefixPath, device, deviceLibPath,
     imageLlvmRoot, imageLlvmPackage, clangPackage, jobs, dependencies: c.dependencies, pkgConfigDir: c.pkgConfigDir,
-    commands: { rocrConfigure, rocrBuild, rocrInstallBinary, rocrInstallDev, clrConfigure, clrBuild, clrInstallBinary, clrInstallDev }};
+    commands: {
+      rocrConfigure, rocrBuild, rocrInstallBinary: [ ...rocrInstallCommand, "binary" ], rocrInstallDev: [ ...rocrInstallCommand, "dev" ],
+      clrConfigure, clrBuild, clrInstallBinary: [ ...clrInstallCommand, "binary" ], clrInstallDev: [ ...clrInstallCommand, "dev" ],
+    }};
 }
 
 /** Require a canonical regular path before CMake or a package query can observe it.
  * @param {string} file @param {string} label @param {boolean} [executable] */
 function regularPath(file, label, executable = false) {
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  const stat = existingEntry(file);
   if (!stat?.isFile() || fs.realpathSync(file) !== file || (executable && !(stat.mode & 0o111))) {
     throw new Error("ROCm " + label + " must be a canonical regular" + (executable ? " executable" : " file") + ": " + file);
   }
@@ -240,8 +227,7 @@ function regularPath(file, label, executable = false) {
 }
 
 function realDirectory(/** @type {string} */ directory, /** @type {string} */ label) {
-  const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
-  if (!stat?.isDirectory() || fs.realpathSync(directory) !== directory) { throw new Error("ROCm " + label + " must be a canonical directory: " + directory); }
+  canonicalBuildDirectory(directory, "ROCm " + label);
   return directory;
 }
 
@@ -254,9 +240,9 @@ function privateBuildDirectories(parent) {
     const home = path.join(root, "home"), tmp = path.join(root, "tmp");
     fs.mkdirSync(home, { mode: 0o700 }); fs.mkdirSync(tmp, { mode: 0o700 });
     return { home, tmp, cleanup() {
-      const stat = fs.lstatSync(root, { throwIfNoEntry: false });
+      const stat = existingEntry(root);
       if (!stat) { return; }
-      checkBuild(stat.isDirectory() && fs.realpathSync(root) === root && path.dirname(root) === parent,
+      ensure(stat.isDirectory() && fs.realpathSync(root) === root && path.dirname(root) === parent,
         "ROCm private preflight directory changed before cleanup: " + root);
       fs.rmSync(root, { recursive: true });
     } };
@@ -285,11 +271,10 @@ function hostEnvironment(environment, config, plan, output, llvm, temporary) {
     if (/^(?:CPATH|C_INCLUDE_PATH|CPLUS_INCLUDE_PATH|OBJC_INCLUDE_PATH|LIBRARY_PATH|PKG_CONFIG_PATH|PKG_CONFIG_LIBDIR|PKG_CONFIG_SYSROOT_DIR)$/i.test(key) ||
         /^XDG_/.test(key)) { delete env[key]; }
   }
-  const directories = [ ...Object.values(plan.hostCompilers).map(file => path.dirname(file)),
-    path.dirname(config.tools.cmake), path.dirname(config.tools.ninja), path.dirname(config.tools.git), path.dirname(config.tools.tar),
-    path.dirname(config.tools.pkgConfig), path.dirname(config.tools.python3), path.dirname(config.tools.dpkgQuery), path.dirname(config.tools.ar), path.dirname(config.tools.ranlib),
-    path.dirname(config.tools.perl), path.dirname(config.tools.xxd), path.join(llvm, "bin") ];
-  env["PATH"] = [ ...new Set([ ...directories, "/usr/bin", "/bin" ]) ].join(path.delimiter);
+  const { tools } = config;
+  const directories = [ ...Object.values(plan.hostCompilers), tools.cmake, tools.ninja, tools.git, tools.tar, tools.pkgConfig,
+    tools.python3, tools.dpkgQuery, tools.ar, tools.ranlib, tools.perl, tools.xxd ].map(file => path.dirname(file));
+  env["PATH"] = [ ...new Set([ ...directories, path.join(llvm, "bin"), "/usr/bin", "/bin" ]) ].join(path.delimiter);
   env["PKG_CONFIG_LIBDIR"] = config.pkgConfigDir;
   env["PKG_CONFIG_PATH"] = "";
   env["HOME"] = temporary?.home || path.join(output, "private-home");
@@ -304,7 +289,7 @@ function hostEnvironment(environment, config, plan, output, llvm, temporary) {
 function query(command, args, env, label, maximum = 1 << 20, includeStderr = false) {
   const result = spawnSync(command, args, { env, encoding: "utf8", timeout: 30000, maxBuffer: maximum });
   const output = typeof result.stdout === "string" ? result.stdout + (includeStderr ? result.stderr || "" : "") : result.stdout;
-  if (result.error || result.signal || result.status !== 0 || typeof output !== "string" || output.length > maximum) {
+  if (!commandSucceeded(result) || typeof output !== "string" || output.length > maximum) {
     throw new Error("ROCm host runtime input query failed: " + label + (result.stderr ? ": " + result.stderr.slice(0, 2048) : ""), { cause: result.error });
   }
   return output;
@@ -316,17 +301,15 @@ function parsePackageOrigin(file, ownersText, statusText, sha256, expectedPackag
   const owners = ownersText.trimEnd().split(/\r?\n/);
   if (owners.length !== 1 || !owners[0]) { throw new Error("Static ROCm dependency must have exactly one OS package owner: " + file); }
   const match = owners[0]?.match(/^(.+?):\s+(.+)$/), packageId = match?.[1], ownedPath = match?.[2];
-  if (!packageId || ownedPath !== file || !/^[A-Za-z0-9.+-]+(?::[A-Za-z0-9_-]+)?$/.test(packageId) ||
-      !/^[A-Za-z0-9.+-]+$/.test(expectedPackage) || packageId.split(":")[0] !== expectedPackage) {
-    throw new Error("Static ROCm dependency package ownership is ambiguous: " + file);
-  }
+  ensure(packageId && ownedPath === file && /^[A-Za-z0-9.+-]+(?::[A-Za-z0-9_-]+)?$/.test(packageId) &&
+    /^[A-Za-z0-9.+-]+$/.test(expectedPackage) && packageId.split(":")[0] === expectedPackage,
+  "Static ROCm dependency package ownership is ambiguous: " + file);
   const row = statusText.trimEnd().split("\t"), name = row[0], architecture = row[1];
   const expectedId = packageId.includes(":") ? name + ":" + architecture : name;
-  if (row.length !== 4 || name !== expectedPackage || expectedId !== packageId ||
-      (!packageId.includes(":") && ![ "all", "amd64" ].includes(architecture || "")) || !row[2] || !row[3]?.trim().startsWith("ii") ||
-      !/^[a-f0-9]{64}$/.test(sha256)) {
-    throw new Error("Static ROCm dependency package is not installed: " + packageId);
-  }
+  ensure(row.length === 4 && name === expectedPackage && expectedId === packageId &&
+    (packageId.includes(":") || [ "all", "amd64" ].includes(architecture || "")) && row[2] && row[3]?.trim().startsWith("ii") &&
+    /^[a-f0-9]{64}$/.test(sha256),
+  "Static ROCm dependency package is not installed: " + packageId);
   return { path: file, sha256, package: name || "", architecture: architecture || "", version: row[2] || "", status: row[3]?.trim() || "" };
 }
 
@@ -388,13 +371,13 @@ function pythonBuildInput(interpreter, env, dpkgQuery) {
     parserPath: found.parser.path, parserSha256: found.parser.sha256,
     plyVersion: found.plyVersion, plyInitPath: found.plyInit.path, plyLexPath: found.plyLex.path };
   for (const [ name, value ] of Object.entries(expected)) {
-    checkBuild(Reflect.get(observed, name) === value, "ROCm Python profiling-header input changed: " + name);
+    ensure(Reflect.get(observed, name) === value, "ROCm Python profiling-header input changed: " + name);
   }
   const files = [ found.executable, found.package.path, found.parser.path, found.plyInit.path, found.plyLex.path ];
   for (const file of files) { regularPath(file, "Python profiling-header input", file === interpreter); }
   const plyOrigins = [ packageOrigin(found.plyInit.path, env, dpkgQuery, "python3-ply"),
     packageOrigin(found.plyLex.path, env, dpkgQuery, "python3-ply") ];
-  checkBuild(!plyOrigins.some(origin => origin.version !== pythonPin.plyPackageVersion),
+  ensure(!plyOrigins.some(origin => origin.version !== pythonPin.plyPackageVersion),
     "ROCm PLY package version changed");
   return { interpreter: { path: found.executable, version: found.version, sha256: fileHash(interpreter) },
     parser: { name: "CppHeaderParser", version: found.parserVersion, packagePath: found.package.path, packageSha256: found.package.sha256,
@@ -407,27 +390,16 @@ function pythonBuildInput(interpreter, env, dpkgQuery) {
 /** CMake 3.20+ writes an output path for every compilation database row. Each preserved Ninja depfile must belong to
  * this build and have the matching object output. @param {string} build @param {unknown} entries */
 function compileDepfiles(build, entries) {
-  checkBuild(absolutePath(build) && boundedArray(entries, 8, 20000), "Invalid ROCm compile database");
-  const files = /** @type {unknown[]} */ (entries).map(row => {
-    if (!row || typeof row !== "object" || Array.isArray(row)) { throw new Error("Invalid ROCm compile output path"); }
-    const directory = Reflect.get(row, "directory"), output = Reflect.get(row, "output");
-    checkBuild(directory === build && typeof output === "string" && !/[\\\r\n\0]/.test(output) &&
-      !output.split(/[\\/]/).some((part) => part === "." || part === "..") && output.endsWith(".o"),
-    "Invalid ROCm compile output path");
-    const object = path.isAbsolute(output) ? path.normalize(output) : path.resolve(build, output);
-    const relative = path.relative(build, object);
-    checkBuild(relative && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep),
-      "ROCm compile output leaves its build tree");
-    return object + ".d";
+  return cmakeCompileDepfiles(build, entries, 8, 20000, {
+    graph: "Invalid ROCm compile database", path: "Invalid ROCm compile output path",
+    leaves: "ROCm compile output leaves its build tree", duplicate: "Duplicate ROCm compile dependency outputs",
   });
-  if (new Set(files).size !== files.length) { throw new Error("Duplicate ROCm compile dependency outputs"); }
-  return files;
 }
 
 /** @param {string} file @param {string} build @param {ReturnType<typeof rocmHostPlan>["hostCompilers"]} compilers */
 function readCompileDatabase(file, build, compilers) {
-  const maximum = 32 << 20, stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  checkBuild(stat?.isFile() && fs.realpathSync(file) === file && stat.size >= 2 && stat.size <= maximum,
+  const maximum = 32 << 20, stat = existingEntry(file);
+  ensure(stat?.isFile() && fs.realpathSync(file) === file && stat.size >= 2 && stat.size <= maximum,
     "Missing or excessive ROCm compile database: " + file);
   const entries = /** @type {unknown} */ (readBuildJson(file, maximum));
   const depfiles = compileDepfiles(build, entries);
@@ -435,7 +407,7 @@ function readCompileDatabase(file, build, compilers) {
     if (!row || typeof row !== "object" || Array.isArray(row)) { throw new Error("Invalid ROCm compiler command"); }
     const commandText = Reflect.get(row, "command");
     if (typeof commandText !== "string" || commandText.length > (1 << 20)) { throw new Error("Invalid ROCm compiler command"); }
-    checkBuild(!/(?:^|\s)-D\s*(?:COMGR_DYN_DLL|ROCR_DYN_DLL)(?:=\S+)?(?:\s|$)/.test(commandText),
+    ensure(!/(?:^|\s)-D\s*(?:COMGR_DYN_DLL|ROCR_DYN_DLL)(?:=\S+)?(?:\s|$)/.test(commandText),
       "ROCm host runtime must not compile dynamic DLL lookup shims");
     const command = commandText.match(/^"([^"\r\n]+)"|^(\S+)/)?.slice(1).find(Boolean);
     if (![ compilers.cc, compilers.cxx ].includes(command || "")) { throw new Error("ROCm host source was not compiled by the selected Intel compiler"); }
@@ -443,28 +415,32 @@ function readCompileDatabase(file, build, compilers) {
   return { entries: /** @type {Array<{directory: string, output: string, command: string}>} */ (entries), depfiles };
 }
 
-function requireCache(/** @type {string} */ cacheFile, /** @type {string} */ name, /** @type {string} */ value) {
-  const cache = readBuildText(cacheFile, 8 << 20),
-    rows = [ ...cache.matchAll(new RegExp(`^${name}:[^=]+=(.*)$`, "gm")) ];
-  if (rows.length !== 1 || rows[0]?.[1] !== value) { throw new Error("ROCm CMake selected an unexpected " + name); }
+/** Keep the exact component keys on each set of receipt records.
+ * @template {string} K @template V @param {readonly K[]} names @param {(name: K) => V} read */
+function recordsByName(names, read) {
+  return /** @type {Record<K, V>} */ (Object.fromEntries(names.map(name => [ name, read(name) ])));
+}
+
+function archiveEvidence(/** @type {string} */ file) {
+  return { path: file, bytes: fs.statSync(file).size, sha256: fileHash(file) };
 }
 
 /** Build only a new private prefix. The caller enforces the memory, CPU, offline and UID envelope. *
  * @param {unknown} input @param {string} output @param {NodeJS.ProcessEnv} [environment] @param {string} [configFile] */
 function buildRocmHostRuntime(input, output, environment = process.env, configFile) {
-  checkBuild(process.platform === "linux" && process.arch === "x64" && environment["MOM_AOT_BUILD_ONLY"] === "1",
-    "Native ROCm host runtime compilation requires Linux x64 and MOM_AOT_BUILD_ONLY=1");
+  requireLinuxBuild(environment, "Native ROCm host runtime compilation");
   const c = validateConfig(input);
-  checkBuild(literalPath(output) && !fs.lstatSync(output, { throwIfNoEntry: false }) &&
+  ensure(literalPath(output) && !existingEntry(output) &&
     fs.statSync(path.dirname(output), { throwIfNoEntry: false })?.isDirectory(),
   "Select a new ROCm host runtime output; existing evidence is never overwritten");
   realDirectory(path.dirname(output), "output parent");
   const destination = path.join(fs.realpathSync(path.dirname(output)), path.basename(output));
   if (configFile !== undefined) { regularPath(configFile, "config"); }
-  const configuredRoots = [ ...Object.values(c.sources), ...Object.values(c.tools).map(file => path.dirname(file)),
+  const inputRoots = [ ...Object.values(c.sources), ...Object.values(c.tools).map(file => path.dirname(file)),
     ...Object.values(c.dependencies).map(file => path.dirname(file)), c.pkgConfigDir, path.dirname(c.hostCompilers.cc),
-    path.dirname(c.hostCompilers.cxx), path.dirname(c.comgrReceipt), ...(configFile ? [ configFile ] : []), repo ];
-  checkBuild(!configuredRoots.some(inputPath => buildPathsOverlap(inputPath, destination)),
+    path.dirname(c.hostCompilers.cxx) ];
+  const configuredRoots = [ ...inputRoots, path.dirname(c.comgrReceipt), ...(configFile ? [ configFile ] : []), repo ];
+  ensure(!configuredRoots.some(inputPath => buildPathsOverlap(inputPath, destination)),
     "ROCm output or source roots overlap a configured input");
   for (const source of Object.values(c.sources)) { realDirectory(source, "source root"); }
   realDirectory(c.pkgConfigDir, "pkg-config directory");
@@ -474,96 +450,87 @@ function buildRocmHostRuntime(input, output, environment = process.env, configFi
   }
   regularPath(c.comgrReceipt, "COMGR receipt");
   const sysroot = requireLinuxSysroot(sdkHostEnvironment(environment, c.hostCompilers)), libdrm = nativeLibdrmInputs(c.libdrm);
-  if (c.dependencies.drm !== libdrm.drm || c.dependencies.drmAmdgpu !== libdrm.drmAmdgpu || c.pkgConfigDir !== libdrm.pkgConfigDir ||
-      c.dependencies.elf !== path.join(sysroot.root, "usr/lib/x86_64-linux-gnu", packageNames.elf) ||
-      c.dependencies.numa !== path.join(sysroot.root, "usr/lib/x86_64-linux-gnu", packageNames.numa)) {
-    throw new Error("ROCm static OS inputs must be the sysroot libelf/libnuma and the source-built libdrm SDK");
-  }
+  ensure(c.dependencies.drm === libdrm.drm && c.dependencies.drmAmdgpu === libdrm.drmAmdgpu && c.pkgConfigDir === libdrm.pkgConfigDir &&
+    c.dependencies.elf === path.join(sysroot.root, "usr/lib/x86_64-linux-gnu", packageNames.elf) &&
+    c.dependencies.numa === path.join(sysroot.root, "usr/lib/x86_64-linux-gnu", packageNames.numa),
+  "ROCm static OS inputs must be the sysroot libelf/libnuma and the source-built libdrm SDK");
   const comgr = comgrSdkInputs(c.comgrReceipt), llvm = comgr.roots.llvm;
   const comgrPackage = path.join(path.dirname(comgr.archive), "lib/cmake/amd_comgr");
   const plan = rocmHostPlan(c, destination, nativeBuildJobs(environment),
     { llvm, comgrPackage, device: comgr.roots.device }, { root: sysroot.root, toolchain: sysroot.toolchain });
-  const protectedRoots = [ ...Object.values(c.sources), ...Object.values(c.tools).map(file => path.dirname(file)),
-    ...Object.values(c.dependencies).map(file => path.dirname(file)), c.pkgConfigDir,
-    path.dirname(c.hostCompilers.cc), path.dirname(c.hostCompilers.cxx), path.dirname(comgr.receipt),
+  const protectedRoots = [ ...inputRoots, path.dirname(comgr.receipt),
     comgr.roots.llvm, comgr.roots.lld, comgr.roots.device, plan.imageLlvmPackage, repo ].map(file => fs.realpathSync(file));
-  if (protectedRoots.some(inputPath => buildPathsOverlap(inputPath, destination)) ||
-      Object.values(c.sources).some((root, index, rows) => rows.slice(index + 1).some(other => buildPathsOverlap(root, other)))) {
-    throw new Error("ROCm output or source roots overlap a canonical input");
-  }
+  ensure(!protectedRoots.some(inputPath => buildPathsOverlap(inputPath, destination)) &&
+    !Object.values(c.sources).some((root, index, rows) => rows.slice(index + 1).some(other => buildPathsOverlap(root, other))),
+  "ROCm output or source roots overlap a canonical input");
   realDirectory(plan.deviceLibPath, "admitted COMGR device-library bitcode directory");
   for (const file of Object.values(c.dependencies)) { if (!isStaticArchive(file)) { throw new Error("ROCm OS input is not a regular static archive: " + file); } }
   return withPrivateBuildDirectories(path.dirname(destination), temporary =>
-    buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environment, configFile, comgr, llvm, plan, temporary,
+    buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environment, configFile, comgr, plan, temporary,
       { sysroot: linuxSysrootRecord(sysroot),
         libdrm: { receipt: libdrm.receipt, receiptSha256: libdrm.receiptSha256 }}));
 }
 
 /** @param {RocmHostConfig} c @param {string} destination @param {NodeJS.ProcessEnv} environment @param {string | undefined} configFile
- * @param {ReturnType<typeof comgrSdkInputs>} comgr @param {string} llvm @param {ReturnType<typeof rocmHostPlan>} plan
+ * @param {ReturnType<typeof comgrSdkInputs>} comgr @param {ReturnType<typeof rocmHostPlan>} plan
  * @param {PrivateBuildDirectories} temporary
  * @param {{sysroot: ReturnType<typeof linuxSysrootRecord>, libdrm: {receipt: string, receiptSha256: string}}} producers */
-function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environment, configFile, comgr, llvm, plan, temporary, producers) {
-  const comgrPackage = path.join(path.dirname(comgr.archive), "lib/cmake/amd_comgr");
+function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environment, configFile, comgr, plan, temporary, producers) {
+  const { llvm, comgrPackage } = plan;
   const env = hostEnvironment(environment, c, plan, destination, llvm, temporary);
   verifyCompilerEnvironment(plan.hostCompilers, env);
   const python = pythonBuildInput(c.tools.python3, env, c.tools.dpkgQuery);
-  /** @type {Record<keyof RocmSourcePaths, string>} */ const sourceTrees = { clr: "", hip: "", rocr: "" };
-
-  for (const name of sourceNames) {
+  const sourceTrees = recordsByName(sourceNames, name => {
     const revision = pins[name], root = c.sources[name];
     if (query(c.tools.git, [ "--no-optional-locks", "-C", root, "rev-parse", revision + "^{commit}" ], env, name + " revision").trim() !== revision) {
       throw new Error("ROCm source is not at its pinned " + name + " commit");
     }
     const tree = query(c.tools.git, [ "-c", "core.attributesFile=/dev/null", "--no-optional-locks", "-C", root,
       "ls-tree", "-rz", "--full-tree", revision ], env, name + " source tree", 64 << 20);
-    checkBuild(!tree.split("\0").some(entry => /^(?:120000 blob|160000 commit) /.test(entry)),
+    ensure(!tree.split("\0").some(entry => /^(?:120000 blob|160000 commit) /.test(entry)),
       "Pinned ROCm sources must not contain symlinks or unpinned submodules: " + name);
-    sourceTrees[name] = tree;
-  }
+    return tree;
+  });
   const llvmVersion = query(path.join(llvm, "bin/llvm-config"), [ "--version" ], env, "LLVM version").trim();
   if (llvmVersion !== "21.1.8") { throw new Error("ROCm host runtime must use the matching COMGR LLVM 21.1.8 tools"); }
   const rocmClangAlias = path.join(llvm, "bin/clang"), rocmClang = path.join(llvm, "bin/clang-21"), rocmObjcopy = c.tools.llvmObjcopy;
-  const clangAlias = fs.lstatSync(rocmClangAlias, { throwIfNoEntry: false });
-  if (!clangAlias?.isSymbolicLink() || fs.readlinkSync(rocmClangAlias) !== "clang-21" || fs.realpathSync(rocmClangAlias) !== rocmClang) {
-    throw new Error("COMGR LLVM clang alias must resolve only to the adjacent clang-21 binary");
-  }
+  const clangAlias = existingEntry(rocmClangAlias);
+  ensure(clangAlias?.isSymbolicLink() && fs.readlinkSync(rocmClangAlias) === "clang-21" && fs.realpathSync(rocmClangAlias) === rocmClang,
+    "COMGR LLVM clang alias must resolve only to the adjacent clang-21 binary");
   regularPath(rocmClang, "ROCm assembler", true); regularPath(rocmObjcopy, "ROCm objcopy", true);
   const comgrPackageFiles = [ "amd_comgr-config.cmake", "amd_comgr-config-version.cmake", "amd_comgr-targets.cmake" ].map(name => path.join(comgrPackage, name));
   for (const file of comgrPackageFiles) { regularPath(file, "COMGR package input"); }
   realDirectory(plan.imageLlvmRoot, "image LLVM root");
   realDirectory(plan.imageLlvmPackage, "image LLVM CMake package input");
-  const hipPchTools = Object.fromEntries([ "clang", "llvm-mc" ].map(name => {
-    const file = path.join(plan.imageLlvmRoot, "bin", name), realpath = fs.realpathSync(file), relative = path.relative(plan.imageLlvmRoot, realpath);
+  const hipPchTools = recordsByName([ "clang", "llvm-mc" ], name => {
+    const file = path.join(plan.imageLlvmRoot, "bin", name), realpath = fs.realpathSync(file);
     regularPath(realpath, "HIP PCH tool", true);
-    checkBuild(relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative),
+    ensure(containsBuildPath(plan.imageLlvmRoot, realpath),
       "HIP PCH tool escaped the selected image LLVM root: " + name);
     const version = query(file, [ "--version" ], env, "HIP PCH LLVM tool version").trim();
     if (!/\b21\.1\.8\b/.test(version)) { throw new Error("HIP PCH tools must match LLVM 21.1.8: " + name); }
     const stat = fs.lstatSync(file);
-    return [ name, { path: file, realpath, linkTarget: stat.isSymbolicLink() ? fs.readlinkSync(file) : null,
-      sha256: fileHash(realpath), version }];
-  }));
+    return { path: file, realpath, linkTarget: stat.isSymbolicLink() ? fs.readlinkSync(file) : null,
+      sha256: fileHash(realpath), version };
+  });
   const packageTrees = [ "llvm", "clang", "lld", "amd_comgr" ].map(name => {
     const root = name === "amd_comgr" ? comgrPackage : path.join(llvm, "lib/cmake", name);
     realDirectory(root, "CMake package input"); return { root, files: sdkSourceFiles(root) };
   });
   packageTrees.push({ root: plan.imageLlvmPackage, files: sdkSourceFiles(plan.imageLlvmPackage) });
-  const osOrigins = /** @type {Record<keyof RocmDependencyPaths, ReturnType<typeof staticInputOrigin>>} */ (
-    Object.fromEntries(dependencyFileNames.map(name => [ name, staticInputOrigin(name, c.dependencies[name]) ])));
+  const osOrigins = recordsByName(dependencyFileNames, name => staticInputOrigin(name, c.dependencies[name]));
   const glHeaders = glHeaderInputs(), xxdOrigin = packageOrigin(c.tools.xxd, env, c.tools.dpkgQuery, xxdPin.package);
   if (xxdOrigin.version !== xxdPin.packageVersion) { throw new Error("ROCm xxd package version changed"); }
-  const pkgFiles = [ "libdrm.pc", "libdrm_amdgpu.pc" ].map(name => path.join(c.pkgConfigDir, name));
+  const pkgLibraries = /** @type {const} */ ({ libdrm: "drm", libdrm_amdgpu: "drmAmdgpu" });
+  const pkgFiles = Object.keys(pkgLibraries).map(name => path.join(c.pkgConfigDir, name + ".pc"));
   for (const file of pkgFiles) { regularPath(file, "libdrm pkg-config input"); }
-  const pkgDirectories = /** @type {Record<string, string>} */ (Object.fromEntries([ "libdrm", "libdrm_amdgpu" ].map(name => [ name,
-    query(c.tools.pkgConfig, [ "--variable=pcfiledir", name ], env, name + " pkg-config directory").trim() ])));
+  const pkgDirectories = recordsByName(Object.keys(pkgLibraries), name =>
+    query(c.tools.pkgConfig, [ "--variable=pcfiledir", name ], env, name + " pkg-config directory").trim());
   if (Object.values(pkgDirectories).some(directory => directory !== c.pkgConfigDir)) { throw new Error("pkg-config selected an unadmitted libdrm package directory"); }
-  /** @type {Array<[string, keyof RocmDependencyPaths]>} */ const pkgLibraries = [[ "libdrm", "drm" ], [ "libdrm_amdgpu", "drmAmdgpu" ]];
-  for (const [ name, archiveKey ] of pkgLibraries) {
+  for (const [ name, archiveKey ] of Object.entries(pkgLibraries)) {
     const directory = query(c.tools.pkgConfig, [ "--variable=libdir", name ], env, name + " library directory").trim();
-    if (!path.isAbsolute(directory) || path.resolve(directory, packageNames[archiveKey]) !== c.dependencies[archiveKey]) {
-      throw new Error("pkg-config library directory does not identify the admitted OS archive: " + name);
-    }
+    ensure(path.isAbsolute(directory) && path.resolve(directory, packageNames[archiveKey]) === c.dependencies[archiveKey],
+      "pkg-config library directory does not identify the admitted OS archive: " + name);
   }
   /** @type {Record<string, string>} */ const toolVersions = {};
   for (const name of toolNames) {
@@ -574,13 +541,12 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
   for (const [ name, file ] of rocmTools) {
     toolVersions[file] = query(file, [ "--version" ], env, name + " version").trim();
   }
-  if (![ rocmClang, rocmObjcopy ].every(file => /(?:clang version|LLVM version)\s+21\.1\.8\b/.test(toolVersions[file] || ""))) {
-    throw new Error("ROCm assembler and objcopy must match the admitted LLVM 21.1.8 toolchain");
-  }
+  ensure([ rocmClang, rocmObjcopy ].every(file => /(?:clang version|LLVM version)\s+21\.1\.8\b/.test(toolVersions[file] || "")),
+    "ROCm assembler and objcopy must match the admitted LLVM 21.1.8 toolchain");
   if (toolVersions[c.tools.python3] !== "Python " + pythonPin.version) { throw new Error("ROCm host runtime must use the pinned Python interpreter"); }
-  checkBuild(toolVersions[c.tools.xxd] === xxdPin.version, "ROCm host runtime must use the pinned xxd tool");
+  ensure(toolVersions[c.tools.xxd] === xxdPin.version, "ROCm host runtime must use the pinned xxd tool");
   const compiler = hostCompilerEvidence(plan.hostCompilers, (command, args, name) => query(command, args, env, name));
-  checkBuild(Object.values(compiler.versions).every(version => /Intel\(R\).*2026\.2/.test(version)),
+  ensure(Object.values(compiler.versions).every(version => /Intel\(R\).*2026\.2/.test(version)),
     "ROCm host runtime requires the selected Intel oneAPI 2026.2 C and C++ compilers");
   const comgrHeaderSha256 = comgr.files[comgr.header];
   if (!comgrHeaderSha256 || fileHash(comgr.header) !== comgrHeaderSha256) { throw new Error("Selected COMGR header is missing from its verified input receipt"); }
@@ -593,10 +559,9 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
     ...Object.values(c.dependencies) ]);
   const sdkInputs = { ...buildFileInputs([ ...inputFiles ]), ...compiler.inputs,
     ...Object.fromEntries(packageTrees.flatMap(tree => Object.entries(tree.files).map(([ name, hash ]) => [ path.join(tree.root, name), hash ]))) };
-  checkBuild(!fs.lstatSync(destination, { throwIfNoEntry: false }),
-    "Select a new ROCm host runtime output; existing evidence is never overwritten");
+  ensure(!existingEntry(destination), "Select a new ROCm host runtime output; existing evidence is never overwritten");
   fs.mkdirSync(destination); fs.mkdirSync(path.join(destination, "source"));
-  fs.mkdirSync(path.join(destination, "source/clr")); fs.mkdirSync(path.join(destination, "source/hip")); fs.mkdirSync(path.join(destination, "source/rocr"));
+  for (const directory of Object.values(plan.source)) { fs.mkdirSync(directory); }
   fs.mkdirSync(path.join(destination, "private-home")); fs.mkdirSync(path.join(destination, "tmp"));
   env["HOME"] = path.join(destination, "private-home"); env["TMPDIR"] = path.join(destination, "tmp");
   temporary.cleanup();
@@ -610,31 +575,25 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
     const copy = path.join(plan.glHeaderInclude, path.relative("/usr/include", file));
     fs.mkdirSync(path.dirname(copy), { recursive: true });
     fs.copyFileSync(file, copy, fs.constants.COPYFILE_EXCL);
-    checkBuild(fileHash(copy) === sha256, "Private GL header overlay differs from its host source: " + file);
+    ensure(fileHash(copy) === sha256, "Private GL header overlay differs from its host source: " + file);
   }
   /** @param {string[]} command @param {string} name */
   function stage(command, name) { console.log("[rocm-host] " + name); sdkStage(command, path.join(destination, name + ".log"), env); }
-  /** @type {{path: string, sourceSha256: string, patchedSha256: string, preprocessorInput: string} | undefined} */
-  let hipPchSourcePatch;
-  /** @type {{path: string, sourceSha256: string, patchedSha256: string, option: string, cacheVariable: string} | undefined} */
-  let rocrDeviceLibPatch;
-  for (const name of sourceNames) {
-    const revision = pins[name], sourceArchive = path.join(destination, "source-" + name + ".tar"), root = c.sources[name];
+  const archivePath = (/** @type {string} */ name) => path.join(destination, "source-" + name + ".tar");
+  function exportSource(/** @type {keyof RocmSourcePaths} */ name) {
+    const revision = pins[name], sourceArchive = archivePath(name), root = c.sources[name], snapshot = plan.source[name];
     stage([ c.tools.git, "-c", "core.attributesFile=/dev/null", "--no-optional-locks", "-C", root, "archive", "--format=tar",
       "--output=" + sourceArchive, revision ], name + "-archive");
     if (fs.statSync(sourceArchive).size > (512 << 20)) { throw new Error("Pinned ROCm source archive exceeds bounds: " + name); }
-    stage([ c.tools.tar, "--extract", "--file", sourceArchive, "--directory", path.join(destination, "source", name), "--no-same-owner", "--no-same-permissions" ], name + "-extract");
-    const files = sdkSourceFiles(path.join(destination, "source", name));
-    verifySdkExport(path.join(destination, "source", name), files, sourceTrees[name] || "");
-    if (name === "clr") { hipPchSourcePatch = patchExportedHipPchScript(path.join(destination, "source", name)); }
-    if (name === "rocr") {
-      rocrDeviceLibPatch = patchExportedRocrDeviceLibPath(path.join(destination, "source", name));
-    }
+    stage([ c.tools.tar, "--extract", "--file", sourceArchive, "--directory", snapshot, "--no-same-owner", "--no-same-permissions" ], name + "-extract");
+    verifySdkExport(snapshot, sdkSourceFiles(snapshot), sourceTrees[name] || "");
+    return snapshot;
   }
-  if (!hipPchSourcePatch) { throw new Error("Pinned CLR export did not apply the HIP PCH path mapping"); }
-  if (!rocrDeviceLibPatch) { throw new Error("Pinned ROCr export did not bind image kernels to admitted device libraries"); }
+  const hipPchSourcePatch = patchExportedHipPchScript(exportSource("clr"));
+  exportSource("hip");
+  const rocrDeviceLibPatch = patchExportedRocrDeviceLibPath(exportSource("rocr"));
   const rocrAsyncEventsPatch = patchExportedRocrAsyncEvents(plan.source.rocr);
-  const before = { pins, sourceRoots: c.sources, sourceTrees: Object.fromEntries(Object.entries(pins).map(([ name, revision ]) => [ name, revision ])),
+  const before = { pins, sourceRoots: c.sources, sourceTrees: { ...pins },
     comgrReceipt: c.comgrReceipt, comgr: { archive: comgr.archive, llvmVersion, roots: comgr.roots }, rocrDeviceLibPath: plan.deviceLibPath,
     rocrDeviceLibPatch, rocrAsyncEventsPatch, comgrHeaderOverlay, glHeaderInclude: plan.glHeaderInclude, ...producers,
     hipPchTools,
@@ -642,20 +601,16 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
       objcopy: { path: rocmObjcopy, sha256: fileHash(rocmObjcopy) }}, hostCompilers: plan.hostCompilers,
     hostCompilerInputs: compiler.inputs, compilerVersions: compiler.versions, toolVersions, toolOrigins: { xxd: xxdOrigin }, python, osOrigins,
     pkgConfigDir: c.pkgConfigDir, pkgFiles, packageTrees, sdkInputs, recipe, commands: plan.commands };
-  /** @type {Record<keyof RocmSourcePaths, ArchiveEvidence>} */ const sourceArchives = { clr: { path: "", bytes: 0, sha256: "" },
-    hip: { path: "", bytes: 0, sha256: "" }, rocr: { path: "", bytes: 0, sha256: "" }};
-  for (const name of sourceNames) {
-    const file = path.join(destination, "source-" + name + ".tar");
-    sourceArchives[name] = { path: file, bytes: fs.statSync(file).size, sha256: fileHash(file) };
-  }
-  const sourceState = sourceInputs(destination, [ "source/clr", "source/hip", "source/rocr" ], []);
+  const sourceArchives = recordsByName(sourceNames, name => archiveEvidence(archivePath(name)));
+  const snapshots = sourceNames.map(name => "source/" + name);
+  const sourceState = sourceInputs(destination, snapshots, []);
   /** @param {string} name @param {string} command @param {string[]} args */
   const queryLog = (name, command, args) => fs.writeFileSync(path.join(destination, name + ".log"), query(command, args, env, name), { flag: "wx" });
   /** @type {Array<[string, string]>} */ const identityTools = [[ "cmake", c.tools.cmake ], [ "ninja", c.tools.ninja ], [ "pkg-config", c.tools.pkgConfig ],
     [ "dpkg-query", c.tools.dpkgQuery ], [ "python3", c.tools.python3 ], [ "llvm-config", path.join(llvm, "bin/llvm-config") ]];
   for (const [ name, command ] of identityTools) { queryLog(name + "-identity", command, [ "--version" ]); }
-  fs.writeFileSync(path.join(destination, "before.json"), JSON.stringify({ startedAt: Date.now(), before, sourceState, sourceArchives,
-    packageDirectories: pkgDirectories }, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(path.join(destination, "before.json"), { startedAt: Date.now(), before, sourceState, sourceArchives,
+    packageDirectories: pkgDirectories });
 
   const startedAt = Date.now();
   /** @type {ConfiguredBuild[]} */ const configured = [];
@@ -665,33 +620,25 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
   for (const { name, configure, build } of buildStages) {
     stage(configure, name + "-configure");
     const buildPath = plan.build[name], cacheFile = path.join(buildPath, "CMakeCache.txt");
-    requireCache(cacheFile, "CMAKE_C_COMPILER", plan.hostCompilers.cc);
-    requireCache(cacheFile, "CMAKE_CXX_COMPILER", plan.hostCompilers.cxx);
-    requireCache(cacheFile, "Python3_EXECUTABLE", c.tools.python3);
-    requireCache(cacheFile, "CMAKE_AR", c.tools.ar);
-    requireCache(cacheFile, "CMAKE_RANLIB", c.tools.ranlib);
-    requireCache(cacheFile, "CMAKE_MAKE_PROGRAM", c.tools.ninja);
-    requireCache(cacheFile, "CMAKE_LIBRARY_ARCHITECTURE", "x86_64-linux-gnu");
-    requireCache(cacheFile, "GIT_EXECUTABLE", c.tools.git); requireCache(cacheFile, "PERL_EXECUTABLE", c.tools.perl);
-    requireCache(cacheFile, "CMAKE_POSITION_INDEPENDENT_CODE", "ON");
-    requireCache(cacheFile, "BUILD_SHARED_LIBS", "OFF");
-    requireCache(cacheFile, "CMAKE_HOME_DIRECTORY", path.join(destination, "source", name));
-    if (name === "rocr") {
-      requireCache(cacheFile, "HSA_ASSEMBLER", rocmClang); requireCache(cacheFile, "HSA_OBJCOPY", rocmObjcopy);
-      requireCache(cacheFile, "LLVM_DIR", plan.imageLlvmPackage); requireCache(cacheFile, "Clang_DIR", plan.clangPackage);
-      requireCache(cacheFile, "MOM_ROCM_DEVICE_LIBS_PATH", plan.deviceLibPath);
-      requireCache(cacheFile, "LIBELF_LIBRARIES", c.dependencies.elf); requireCache(cacheFile, "NUMA", c.dependencies.numa);
-    } else {
-      requireCache(cacheFile, "HIP_COMMON_DIR", path.join(destination, "source/hip"));
-      requireCache(cacheFile, "HIP_PLATFORM", "amd"); requireCache(cacheFile, "amd_comgr_DIR", comgrPackage);
-      requireCache(cacheFile, "CMAKE_CXX_FLAGS", plan.clrCxxFlags);
-      requireCache(cacheFile, "LLVM_DIR", path.join(llvm, "lib/cmake/llvm")); requireCache(cacheFile, "Clang_DIR", plan.clangPackage);
-      requireCache(cacheFile, "hsa-runtime64_DIR", path.join(plan.rocrInstall, "lib/cmake/hsa-runtime64"));
-      requireCache(cacheFile, "NUMA_LIBRARIES", c.dependencies.numa); requireCache(cacheFile, "LIBELF_LIBRARIES", c.dependencies.elf);
-    }
-    const database = readCompileDatabase(path.join(buildPath, "compile_commands.json"), buildPath, plan.hostCompilers);
-    configured.push({ name, cache: cacheFile, database: path.join(buildPath, "compile_commands.json"), depfiles: database.depfiles,
-      commandCount: database.entries.length });
+    verifyCMakeCache(readBuildText(cacheFile, 8 << 20), {
+      CMAKE_C_COMPILER: plan.hostCompilers.cc, CMAKE_CXX_COMPILER: plan.hostCompilers.cxx,
+      Python3_EXECUTABLE: c.tools.python3, CMAKE_AR: c.tools.ar, CMAKE_RANLIB: c.tools.ranlib,
+      CMAKE_MAKE_PROGRAM: c.tools.ninja, CMAKE_LIBRARY_ARCHITECTURE: "x86_64-linux-gnu",
+      GIT_EXECUTABLE: c.tools.git, PERL_EXECUTABLE: c.tools.perl, CMAKE_POSITION_INDEPENDENT_CODE: "ON",
+      BUILD_SHARED_LIBS: "OFF", CMAKE_HOME_DIRECTORY: plan.source[name],
+      ...(name === "rocr" ? {
+        HSA_ASSEMBLER: rocmClang, HSA_OBJCOPY: rocmObjcopy, LLVM_DIR: plan.imageLlvmPackage, Clang_DIR: plan.clangPackage,
+        MOM_ROCM_DEVICE_LIBS_PATH: plan.deviceLibPath, LIBELF_LIBRARIES: c.dependencies.elf, NUMA: c.dependencies.numa,
+      } : {
+        HIP_COMMON_DIR: plan.source.hip, HIP_PLATFORM: "amd", amd_comgr_DIR: comgrPackage,
+        CMAKE_CXX_FLAGS: plan.clrCxxFlags, LLVM_DIR: path.join(llvm, "lib/cmake/llvm"), Clang_DIR: plan.clangPackage,
+        "hsa-runtime64_DIR": path.join(plan.rocrInstall, "lib/cmake/hsa-runtime64"),
+        NUMA_LIBRARIES: c.dependencies.numa, LIBELF_LIBRARIES: c.dependencies.elf,
+      }),
+    }, "ROCm CMake selected an unexpected ", "ROCm CMake cache has a duplicate variable");
+    const database = path.join(buildPath, "compile_commands.json");
+    const { depfiles, entries } = readCompileDatabase(database, buildPath, plan.hostCompilers);
+    configured.push({ name, cache: cacheFile, database, depfiles, commandCount: entries.length });
     stage(build, name + "-build");
     if (name === "rocr") {
       stage(plan.commands.rocrInstallBinary, "rocr-install-binary");
@@ -702,14 +649,14 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
     hsakmt: path.join(plan.build.rocr, "libhsakmt", archiveNames.hsakmt),
     amdhip64: path.join(plan.build.clr, "hipamd/lib", archiveNames.amdhip64),
     hiprtc: path.join(plan.build.clr, "hipamd/lib", archiveNames.hiprtc) };
-  const archiveBuildBefore = /** @type {Record<keyof typeof archiveNames, ArchiveEvidence>} */ (Object.fromEntries(runtimeArchiveNames.map(name => {
+  const archiveBuildBefore = recordsByName(runtimeArchiveNames, name => {
     const file = builtPaths[name];
     if (!isStaticArchive(file)) { throw new Error("ROCm upstream build did not produce a regular static archive: " + name); }
-    return [ name, { path: file, bytes: fs.statSync(file).size, sha256: fileHash(file) }];
-  })));
+    return archiveEvidence(file);
+  });
   const hsakmtInstallArchive = path.join(plan.build.rocr, "libhsakmt", "archive", hsakmtInstallArchiveName);
   if (!isStaticArchive(hsakmtInstallArchive)) { throw new Error("ROCr upstream build did not produce its component-install archive: hsakmt"); }
-  const hsakmtInstallArchiveBefore = { path: hsakmtInstallArchive, bytes: fs.statSync(hsakmtInstallArchive).size, sha256: fileHash(hsakmtInstallArchive) };
+  const hsakmtInstallArchiveBefore = archiveEvidence(hsakmtInstallArchive);
   stage(plan.commands.clrInstallBinary, "clr-install-binary");
   stage(plan.commands.clrInstallDev, "clr-install-dev");
 
@@ -717,30 +664,26 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
   /** @param {string} from @param {string} to */
   const copy = (from, to) => { regularPath(from, "staged archive"); fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL); };
   fs.mkdirSync(sdkLib, { recursive: true });
-  /** @type {Array<[string, string]>} */ const stagedHsaArchives = [[ archiveNames.hsa, path.join(hsaLib, archiveNames.hsa) ],
-    [ archiveNames.hsakmt, path.join(hsaLib, archiveNames.hsakmt) ]];
-  for (const [ name, sourceFile ] of stagedHsaArchives) { copy(sourceFile, path.join(sdkLib, name)); }
-  const aliasFile = path.join(hsaLib, "cmake/hsa-runtime64/hsacore.so.link");
-  regularPath(aliasFile, "HSA alias script"); fs.mkdirSync(path.join(sdkLib, "cmake/hsa-runtime64"),
-    { recursive: true });
-  fs.copyFileSync(aliasFile, path.join(sdkLib, "cmake/hsa-runtime64/hsacore.so.link"), fs.constants.COPYFILE_EXCL);
-  const aliases = readBuildText(path.join(sdkLib, "cmake/hsa-runtime64/hsacore.so.link"), 1 << 20);
+  for (const name of [ archiveNames.hsa, archiveNames.hsakmt ]) { copy(path.join(hsaLib, name), path.join(sdkLib, name)); }
+  const alias = "cmake/hsa-runtime64/hsacore.so.link", aliasFile = path.join(hsaLib, alias), stagedAlias = path.join(sdkLib, alias);
+  regularPath(aliasFile, "HSA alias script");
+  fs.mkdirSync(path.dirname(stagedAlias), { recursive: true });
+  fs.copyFileSync(aliasFile, stagedAlias, fs.constants.COPYFILE_EXCL);
+  const aliases = readBuildText(stagedAlias, 1 << 20);
   if (!/^(?:hsa_[a-z0-9_]+ = hsa_[a-z0-9_]+;\r?\n)+$/.test(aliases)) { throw new Error("ROCm HSA alias script is malformed"); }
-  /** @type {Record<keyof RocmDependencyPaths, ReturnType<typeof staticInputOrigin> & {staged: string, stagedSha256: string}>} */
-  const stagedDependencies = /** @type {Record<keyof RocmDependencyPaths, ReturnType<typeof staticInputOrigin> & {staged: string, stagedSha256: string}>} */ ({});
-  for (const name of dependencyFileNames) {
+  const stagedDependencies = recordsByName(dependencyFileNames, name => {
     const sourceFile = c.dependencies[name], staged = path.join(sdkLib, packageNames[name]); copy(sourceFile, staged);
     const sha256 = fileHash(staged);
     if (sha256 !== osOrigins[name].sha256) { throw new Error("Staged OS archive differs from its admitted input: " + name); }
-    stagedDependencies[name] = { ...osOrigins[name], staged, stagedSha256: sha256 };
-  }
-  const produced = /** @type {Record<keyof typeof archiveNames, ArchiveEvidence>} */ (Object.fromEntries(runtimeArchiveNames.map(name => {
+    return { ...osOrigins[name], staged, stagedSha256: sha256 };
+  });
+  const produced = recordsByName(runtimeArchiveNames, name => {
     const file = archiveNames[name], archive = path.join(sdkLib, file);
     if (!isStaticArchive(archive)) { throw new Error("ROCm output is not a regular static archive: " + archive); }
     const built = archiveBuildBefore[name];
     if (built && fileHash(archive) !== built.sha256) { throw new Error("ROCm staged archive differs from its upstream build output: " + name); }
-    return [ name, { path: archive, bytes: fs.statSync(archive).size, sha256: fileHash(archive) }];
-  })));
+    return archiveEvidence(archive);
+  });
   const missingHeaders = [ "hip_runtime.h", "hip_runtime_api.h", "hiprtc.h", "hip_version.h" ].filter(name =>
     !fs.existsSync(path.join(plan.sdk, "include/hip", name)));
   if (missingHeaders.length) { throw new Error("ROCm staged prefix is missing public HIP headers: " + missingHeaders.join(", ")); }
@@ -750,10 +693,10 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
   for (const file of depfiles) { regularPath(file, "compiler depfile"); }
   const dependencies = completeBuildInputs(depfiles, repo, destination, startedAt, sdkInputs);
   verifySourceInputs(recipe, sourceInputs(repo, [], recipeFiles), "ROCm host runtime recipe");
-  verifySourceInputs(sourceState, sourceInputs(destination, [ "source/clr", "source/hip", "source/rocr" ], []), "Pinned ROCm source snapshots");
+  verifySourceInputs(sourceState, sourceInputs(destination, snapshots, []), "Pinned ROCm source snapshots");
   verifyHashes(sdkInputs, "ROCm host runtime input changed during compilation: ");
   for (const tool of Object.values(hipPchTools)) {
-    const stat = fs.lstatSync(tool.path, { throwIfNoEntry: false });
+    const stat = existingEntry(tool.path);
     if (fs.realpathSync(tool.path) !== tool.realpath || (tool.linkTarget !== null &&
         (!stat?.isSymbolicLink() || fs.readlinkSync(tool.path) !== tool.linkTarget)) || fileHash(tool.realpath) !== tool.sha256) {
       throw new Error("HIP PCH LLVM tool changed during compilation: " + tool.path);
@@ -761,19 +704,19 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
   }
   regularPath(plan.comgrHeader, "private COMGR install-layout header");
   if (fileHash(plan.comgrHeader) !== comgrHeaderOverlay.sha256) { throw new Error("Private COMGR header changed during compilation"); }
-  checkBuild(fs.readlinkSync(rocmClangAlias) === "clang-21" && fs.realpathSync(rocmClangAlias) === rocmClang,
+  ensure(fs.readlinkSync(rocmClangAlias) === "clang-21" && fs.realpathSync(rocmClangAlias) === rocmClang,
     "COMGR LLVM clang alias changed during compilation");
-  for (const [ name, record ] of Object.entries(sourceArchives)) {
-    if (fileHash(record.path) !== record.sha256) { throw new Error("ROCm source archive changed during compilation: " + name); }
+  for (const [ group, message ] of /** @type {Array<[Record<string, {path: string, sha256: string}>, string]>} */ ([
+    [ sourceArchives, "ROCm source archive changed during compilation: " ],
+    [ archiveBuildBefore, "ROCm built archive changed after its stage guard: " ],
+    [ produced, "ROCm archive changed after staging: " ],
+  ])) {
+    for (const [ name, record ] of Object.entries(group)) {
+      if (fileHash(record.path) !== record.sha256) { throw new Error(message + name); }
+    }
   }
-  for (const [ name, record ] of Object.entries(archiveBuildBefore)) {
-    if (fileHash(record.path) !== record.sha256) { throw new Error("ROCm built archive changed after its stage guard: " + name); }
-  }
-  checkBuild(fileHash(hsakmtInstallArchiveBefore.path) === hsakmtInstallArchiveBefore.sha256,
+  ensure(fileHash(hsakmtInstallArchiveBefore.path) === hsakmtInstallArchiveBefore.sha256,
     "ROCr component-install archive changed after its stage guard: hsakmt");
-  for (const [ name, record ] of Object.entries(produced)) {
-    if (fileHash(record.path) !== record.sha256) { throw new Error("ROCm archive changed after staging: " + name); }
-  }
   for (const [ name, record ] of Object.entries(stagedDependencies)) {
     if (fileHash(record.staged) !== record.stagedSha256) { throw new Error("Staged OS archive changed after copying: " + name); }
   }
@@ -783,21 +726,18 @@ function buildRocmHostRuntimeWithTemporaryDirectories(c, destination, environmen
     comgr: { receipt: c.comgrReceipt, archive: comgr.archive, llvmVersion, roots: comgr.roots },
     sdkInputs, dependencies, configured, archivesBefore: archiveBuildBefore, archivesAfter: produced,
     installerOnlyArchives: { hsakmt: hsakmtInstallArchiveBefore }, stagedDependencies, consumerAdmission,
-    prefix: plan.sdk, recipe, ...producers, glHeaderInclude: plan.glHeaderInclude, buildOnly: true, executed: false, publicationQualified: false,
+    prefix: plan.sdk, recipe, ...producers, glHeaderInclude: plan.glHeaderInclude, ...buildScopes.buildOnly,
     scope: "Pinned ROCr (KFD event age fix) and CLR/HIP static host runtime archives built with Intel oneAPI 2026.2. No GPU execution, runtime or release qualification." };
-  fs.writeFileSync(path.join(destination, "result.json"), JSON.stringify(result, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(path.join(destination, "result.json"), result);
   console.log("[rocm-host] Built ROCr (KFD event age fix) and CLR/HIP static archives; NOT executed or publication-qualified.");
   return result;
 }
 
-if (require.main === module) {
-  try {
-    const [ configPath, output, ...extra ] = process.argv.slice(2);
-    if (!configPath || !output || extra.length || !absolutePath(configPath)) { throw new Error("Usage: build-native-rocm-host-runtime.js /config.json /new-output"); }
-    regularPath(configPath, "config");
-    buildRocmHostRuntime(readBuildJson(configPath), output, process.env, configPath);
-  } catch (error) { console.error(error instanceof Error ? error.message : "Native ROCm host runtime build failed"); process.exitCode = 1; }
-}
+runProducerCli(require.main === module, "Native ROCm host runtime build failed", ([ configPath, output, ...extra ]) => {
+  if (!configPath || !output || extra.length || !absolutePath(configPath)) { throw new Error("Usage: build-native-rocm-host-runtime.js /config.json /new-output"); }
+  regularPath(configPath, "config");
+  buildRocmHostRuntime(readBuildJson(configPath), output, process.env, configPath);
+});
 
 module.exports = { pins, archiveNames, recipeFiles, hsakmtInstallArchiveName, xxdPin, packageOwners, validateConfig, rocmHostPlan, hostEnvironment, withPrivateBuildDirectories, parsePackageOrigin, compileDepfiles, readCompileDatabase,
   useStableHipPchStdin, patchExportedHipPchScript, useExplicitRocrDeviceLibPath, patchExportedRocrDeviceLibPath,

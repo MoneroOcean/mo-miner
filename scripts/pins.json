@@ -1,0 +1,71 @@
+{
+  "git": {
+    "dpcpp": {"url": "https://github.com/intel/llvm.git", "revision": "190878e023dd0979199786b19604b377229a4996"},
+    "emhash": {"url": "https://github.com/ktprime/emhash.git", "revision": "5e131ba09a5290823fe71099d9c35eb5df5345b6"},
+    "umf": {"url": "https://github.com/oneapi-src/unified-memory-framework.git", "revision": "5a986843a2469d3e04771c1f27314ba6cc3c62f6"},
+    "levelZero": {"url": "https://github.com/oneapi-src/level-zero.git", "revision": "b77ced661af97104f5cda03d49596274392f6aa4"},
+    "computeHeaders": {"url": "https://github.com/intel/compute-runtime.git", "revision": "82aab87fc932edc0558a0302d545a5bcc22edf41"},
+    "hwloc": {"url": "https://github.com/open-mpi/hwloc.git", "revision": "32b399232a27ee04f317d743db44e7ba3e154d05"},
+    "openclLoader": {"url": "https://github.com/KhronosGroup/OpenCL-ICD-Loader.git", "revision": "ad770a1b64c6b8d5f2ed4e153f22e4f45939f27f"},
+    "openclHeaders": {"url": "https://github.com/KhronosGroup/OpenCL-Headers.git", "revision": "8a97ebc88daa3495d6f57ec10bb515224400186f"},
+    "vcIntrinsics": {"url": "https://github.com/intel/vc-intrinsics.git", "revision": "4fc83e12979096db72c129bd432238d5ca397e4d"},
+    "spirvHeaders": {"url": "https://github.com/KhronosGroup/SPIRV-Headers.git", "revision": "5c50cbd25a40f8b60e44a2ccc2f1ba3c9e0d0299"},
+    "rocmLlvm": {"url": "https://github.com/ROCm/llvm-project.git", "revision": "27682a16360e33e37c4f3cc6adf9a620733f8fe1"},
+    "clr": {"url": "https://github.com/ROCm/clr.git", "revision": "5b591b2ff64aac4c1c08be879b0d5f89fd713d50"},
+    "hip": {"url": "https://github.com/ROCm/hip.git", "revision": "993b610351d78993091c0057fcf67636169b7467"},
+    "rocr": {"url": "https://github.com/ROCm/ROCR-Runtime.git", "revision": "4e4d7abeb786e903ac2a46815ae2565de331cbd4"},
+    "hermes": {"url": "https://github.com/facebook/hermes.git", "revision": "26fbb82fad39d9d06901adb1d6d630dacc84c877", "promiseSha256": "071f4322f9dba4fa06992065bc5f1eb9b11e49c9b1b6336d31f377b3e9801184"},
+    "acpp": {"url": "https://github.com/AdaptiveCpp/AdaptiveCpp.git", "revision": "da2463e45aa90aa36306c45abcfc05b87de51bc6"}
+  },
+  "archives": {
+    "dpcppSdk": {"sha256": "7b2e774121370132f930db508196c5c4abdc6c7763867c9da26f54e5145b881c"},
+    "libuv": {"url": "https://dist.libuv.org/dist/v1.51.0/libuv-v1.51.0.tar.gz", "directory": "libuv-v1.51.0", "sha256": "5f0557b90b1106de71951a3c3931de5e0430d78da1d9a10287ebc7a3f78ef8eb"},
+    "zlib": {"url": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz", "directory": "zlib-1.3.1", "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"},
+    "llvm": {"url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/llvm-project-21.1.8.src.tar.xz", "fileName": "llvm-project-21.1.8.src.tar.xz", "sha256": "4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142"},
+    "openssl": {"version": "3.5.9", "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz", "sha256": "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"},
+    "zstd": {"version": "1.5.7", "url": "https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz", "sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3"},
+    "libdrm": {"version": "2.4.125", "fileName": "libdrm-2.4.125.tar.xz", "sha256": "d4bae92797a50f81a93524762e0410a49cd84cfa0f997795bc0172ac8fb1d96a", "bytes": 485592},
+    "cutlass": {"version": "v4.6.1", "url": "https://github.com/NVIDIA/cutlass/archive/refs/tags/v4.6.1.tar.gz", "sha256": "455d9ba37d57cb214d67b5d1a6070441244b378bcacb2e916c3b86f2a9b02e1c", "licenseSha256": "ad1513ca983da737a6843364ad19e8424a56d860736c2da773b8c5be527e1475"},
+    "cppHeaderParser": {"version": "2.7.4", "url": "https://files.pythonhosted.org/packages/3c/ba/d8d168a4b54cae66eaf13d1d9197ca9349c94653815e061f79e7eed86c01/CppHeaderParser-2.7.4.tar.gz", "directory": "CppHeaderParser-2.7.4", "sha256": "382b30416d95b0a5e8502b214810dcac2a56432917e2651447d3abe253e3cc42", "bytes": 54445}
+  },
+  "sysroot": {
+    "release": "https://github.com/MoneroOcean/mo-miner/releases/download/sysroot-inputs-v1/",
+    "treeSha256": "4c64e8ef69f73a3f40cf1669d5b8be4f2a73bc9b2e1812233b9db42b28dec9d8",
+    "packages": [
+      {"asset": "libc6_2.31-0ubuntu9.18_amd64.deb", "package": "libc6", "version": "2.31-0ubuntu9.18", "sha256": "1b2281aac4935dfea1f89dfc19e445fdbb45303202af60679ccb8bf035f081a0", "bytes": 2720364},
+      {"asset": "libc6-dev_2.31-0ubuntu9.18_amd64.deb", "package": "libc6-dev", "version": "2.31-0ubuntu9.18", "sha256": "11029900f2315b93ce487792ae1bf15f0927e5e50880c091e6a440b14d4e164a", "bytes": 2519636},
+      {"asset": "libcrypt-dev_4.4.10-10ubuntu4_amd64.deb", "package": "libcrypt-dev", "version": "1:4.4.10-10ubuntu4", "sha256": "f0a41d8e8cf379dbbdfc43169f34851ed452b3581e72c6654f2e290caf4e1b20", "bytes": 104104},
+      {"asset": "linux-libc-dev_5.4.0-216.236_amd64.deb", "package": "linux-libc-dev", "version": "5.4.0-216.236", "sha256": "70c9addd36aabd2d031d5ea0fc444f8b193027aef79ff3d8275d25800aed8ede", "bytes": 1110608},
+      {"asset": "libgcc-s1_10.5.0-1ubuntu1.20.04_amd64.deb", "package": "libgcc-s1", "version": "10.5.0-1ubuntu1~20.04", "sha256": "4aa7b9c9f3225df65a750ae0ff5c890fc6108c82a609b3c5abd45d211838bf3c", "bytes": 41824},
+      {"asset": "libgcc-14-dev_14.3.0-12ubuntu1.20.ppa1_amd64.deb", "package": "libgcc-14-dev", "version": "14.3.0-12ubuntu1~20~ppa1", "sha256": "9c786d15890bc573357ad78d4f990ae2f3594dc1254a58939d238d3db583d414", "bytes": 2689824},
+      {"asset": "libstdcxx-14-dev_14.3.0-12ubuntu1.20.ppa1_amd64.deb", "package": "libstdc++-14-dev", "version": "14.3.0-12ubuntu1~20~ppa1", "sha256": "a3b0e951480375f1ad23fb2d66450e861b1679c767b406fb2aa2dda041bf4018", "bytes": 2405556},
+      {"asset": "libelf-dev_0.176-1.1ubuntu0.1_amd64.deb", "package": "libelf-dev", "version": "0.176-1.1ubuntu0.1", "sha256": "a6d55687ae718f06ebf5e24ddfc05046e57ba01c3f4bdbac67039d5d7b7f4770", "bytes": 57072},
+      {"asset": "libnuma-dev_2.0.12-1_amd64.deb", "package": "libnuma-dev", "version": "2.0.12-1", "sha256": "3c3c3388d50a3ff0c8841ed3c6d893e59a371743faaa916a667e72def1c44f45", "bytes": 32392}
+    ]
+  },
+  "nvrtc": {
+    "linux": {
+      "version": "13.3.33",
+      "manifest": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.3.0.json",
+      "archives": {
+        "nvrtc": {"fileName": "cuda_nvrtc-linux-x86_64-13.3.33-archive.tar.xz", "sha256": "9e8f78278215babd1236b137252424ca7912c185bd093201f5d97f7dd763b74a"},
+        "nvptxcompiler": {"fileName": "libnvptxcompiler-linux-x86_64-13.3.33-archive.tar.xz", "sha256": "6c362578a8de750d28ae52efe5b3d2927983584293a9be24d40893e0f6ed73dd"}
+      }
+    },
+    "windows": {
+      "version": "13.1.115",
+      "manifest": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.1.1.json",
+      "archives": {
+        "nvrtc": {"fileName": "cuda_nvrtc-windows-x86_64-13.1.115-archive.zip", "sha256": "4ddd5a1e34fd62bb41e78c0725edfbf5609f4ecedd7fe118eddf2148b097fc91"},
+        "nvptxcompiler": {"fileName": "libnvptxcompiler-windows-x86_64-13.1.115-archive.zip", "sha256": "bad2c1087563837d71c424950d2d896fd0db15fdc81a3fb2c483a4ce9450b0f4"}
+      }
+    },
+    "linux-12.6": {
+      "version": "12.6.85",
+      "manifest": "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.6.3.json",
+      "archives": {
+        "nvrtc": {"fileName": "cuda_nvrtc-linux-x86_64-12.6.85-archive.tar.xz", "sha256": "a4289ba86f0deeccf4e1d94c58559eae4c8184fcb6eaade8fcab45584e6cf402"}
+      }
+    }
+  }
+}

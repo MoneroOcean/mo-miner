@@ -6,12 +6,13 @@ const fs = require("node:fs"), path = require("node:path"), { spawnSync } = requ
 const { isDeepStrictEqual } = require("node:util");
 const { admitSyclSource, cudaRuntimeInputs, rocmInputs, staticSyclInputs, staticSyclRecipeFiles } = require("./native-sycl-inputs");
 const { lldInputs } = require("./native-jit-link");
-const { checkBuild, hasExactBuildFields, buildPathsOverlap, buildFileInputs, fileHash, sourceInputs,
-  verifySourceInputs, nativeBuildJobs, sdkProbe, cmakeTargets, validJobs,
-  hashesMatch } = require("./build-source-inputs");
-const { absolutePath } = require("./build-native-release"), { nativeSdkEnvironment } = require("./build-environment"),
+const { commandSucceeded, runProducerCli, checkBuild, hasExactBuildFields, buildPathsOverlap, buildFileInputs, fileHash,
+  sourceInputs, verifySourceInputs, nativeBuildJobs, sdkProbe, cmakeTargets, validJobs,
+  hashesMatch, readAtMost, absolutePath } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
+const { nativeSdkEnvironment } = require("./build-environment"),
   { requireLinuxSysroot, linuxSysrootRecord } = require("./native-linux-sysroot");
-const { isStaticArchive } = require("./native-audit"), { verifyComgrSdkSelection } = require("./native-comgr-inputs");
+const { isStaticArchive } = require("./native-audit"), comgr = require("./build-native-comgr-sdk");
 
 // NVIDIA cuda-cudart-dev-12-9 12.9.79-1, verified against its official repository SHA256 package
 // e3ca8561b6bec2a92928ebafd68ed9278bf66d5521a2584d6370792386b247c0. Header macros alone
@@ -29,7 +30,7 @@ function cmakeCompilerPath(file) { return absolutePath(file) && file.length <= 4
  * @param {string} llvm @param {{cc: string, cxx: string} | undefined} selected */
 function selectHostCompilers(llvm, selected) {
   const compilers = selected === undefined ? { cc: path.join(llvm, "bin/clang"), cxx: path.join(llvm, "bin/clang++") } : selected;
-  checkBuild(hasExactBuildFields(compilers, [ "cc", "cxx" ]) && cmakeCompilerPath(compilers.cc) &&
+  ensure(hasExactBuildFields(compilers, [ "cc", "cxx" ]) && cmakeCompilerPath(compilers.cc) &&
     cmakeCompilerPath(compilers.cxx), "Host C and C++ compilers must be an absolute, literal pair");
   return { cc: compilers.cc, cxx: compilers.cxx };
 }
@@ -43,7 +44,7 @@ function compilerSelection(compilers) {
     const unsafeDirectory = directory.includes(":") || [ ...directory ].some(character => {
       const code = character.charCodeAt(0); return code < 0x20 || code === 0x7f;
     });
-    checkBuild(path.posix.resolve(file) === file && /^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/.test(name) && !unsafeDirectory &&
+    ensure(path.posix.resolve(file) === file && /^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/.test(name) && !unsafeDirectory &&
       (!prior || prior === file), "Host compilers need unique safe names in PATH-safe directories");
     names.set(name, file);
     if (!directories.includes(directory)) { directories.push(directory); }
@@ -68,12 +69,12 @@ function sdkHostEnvironment(environment, compilers) {
  * @param {{cc: string, cxx: string}} compilers @param {NodeJS.ProcessEnv} environment */
 function verifyCompilerEnvironment(compilers, environment) {
   const selection = compilerSelection(compilers);
-  checkBuild(environment["CC"] === selection.names.CC && environment["CXX"] === selection.names.CXX,
+  ensure(environment["CC"] === selection.names.CC && environment["CXX"] === selection.names.CXX,
     "Host compiler environment differs from its admitted command names");
   for (const compiler of new Set(Object.values(selection.selected))) {
     const name = path.posix.basename(compiler), result = spawnSync("/bin/sh", [ "-c", "command -v \"$1\"", "mom-host-compiler", name ],
       { env: environment, encoding: "utf8", timeout: 30000, maxBuffer: 1 << 20 });
-    checkBuild(result.status === 0 && !result.error && !result.signal && result.stdout?.trim() === compiler,
+    ensure(result.status === 0 && !result.error && !result.signal && result.stdout?.trim() === compiler,
       "Host compiler PATH does not resolve to its admitted input: " + compiler);
   }
 }
@@ -115,7 +116,7 @@ function staticSyclSdkPlan(source, llvm, cuda, output, jobs, environment = {}, s
     lld: environment["MOM_AOT_LLD_ROOT"] || "", bitcode: environment["ROCM_DEVICE_LIBS_PATH"] || "",
     comgr: environment["MOM_AOT_COMGR_RECEIPT"] || "" } : undefined;
   const repo = path.resolve(__dirname, ".."), roots = [ source, llvm, cuda, repo, ...Object.values(hip || {}) ];
-  checkBuild([ ...roots, output ].every(absolutePath) && validJobs(jobs),
+  ensure([ ...roots, output ].every(absolutePath) && validJobs(jobs),
     "Static SYCL SDK needs absolute roots and jobs in 1..16");
   const hostCompilers = selectHostCompilers(llvm, selectedHostCompilers);
   const intelOneApiHostPair = /(?:^|\/)intel\/oneapi\/compiler\/[^/]+\/bin\/icx$/.test(hostCompilers.cc) &&
@@ -154,19 +155,13 @@ function sdkStage(/** @type {string[]} */ command, /** @type {string} */ log, /*
   const fd = fs.openSync(log, "wx+");
   try {
     const result = spawnSync(command[0] || "", command.slice(1), { env, stdio: [ "ignore", fd, fd ]});
-    if (result.error || result.signal || result.status !== 0) {
-      const size = fs.fstatSync(fd).size, length = Math.min(size, 16 * 1024), tail = Buffer.alloc(length);
-      let read = 0;
-      while (read < length) {
-        const count = fs.readSync(fd, tail, read, length - read, size - length + read);
-        if (count === 0) { break; }
-        read += count;
-      }
-      process.stderr.write(`[native-sdk] Failed stage; showing last ${read} of ${size} log bytes from ${log}:\n`);
-      if (read > 0) {
-        const output = tail.subarray(0, read);
+    if (!commandSucceeded(result)) {
+      const size = fs.fstatSync(fd).size, length = Math.min(size, 16 * 1024);
+      const output = readAtMost(fd, length, size - length);
+      process.stderr.write(`[native-sdk] Failed stage; showing last ${output.length} of ${size} log bytes from ${log}:\n`);
+      if (output.length) {
         process.stderr.write(output);
-        if (output[read - 1] !== 0x0a) { process.stderr.write("\n"); }
+        if (output.at(-1) !== 0x0a) { process.stderr.write("\n"); }
       }
       throw new Error("Static SDK stage failed; inspect " + log + " before retrying", { cause: result.error });
     }
@@ -178,7 +173,7 @@ function sdkStage(/** @type {string[]} */ command, /** @type {string} */ log, /*
  * @param {string} source @param {string} llvm @param {string} cuda @param {string} output
  * @param {NodeJS.ProcessEnv} [environment] @param {{cc: string, cxx: string}} [selectedHostCompilers] */
 function buildStaticSyclSdk(source, llvm, cuda, output, environment = process.env, selectedHostCompilers) {
-  checkBuild(process.platform === "linux" && process.arch === "x64" && environment["MOM_AOT_BUILD_ONLY"] === "1",
+  ensure(process.platform === "linux" && process.arch === "x64" && environment["MOM_AOT_BUILD_ONLY"] === "1",
     "Static SYCL SDK compilation requires Linux x64 and MOM_AOT_BUILD_ONLY=1; no GPU execution is performed");
   const env = nativeSdkEnvironment(environment), plan = staticSyclSdkPlan(source, llvm, cuda, output,
     nativeBuildJobs(env), env, selectedHostCompilers);
@@ -204,11 +199,10 @@ function buildStaticSyclSdk(source, llvm, cuda, output, environment = process.en
   if (plan.hip) {
     const selected = plan.hip, hip = rocmInputs(selected.rocm, selected.comgr), lld = lldInputs(selected.lld, version);
     if (!hip.comgr) { throw new Error("Missing verified COMGR component"); }
-    verifyComgrSdkSelection(hip.comgr, llvm, selected.lld, selected.bitcode, version);
+    comgr.verifyComgrSdkSelection(hip.comgr, llvm, selected.lld, selected.bitcode, version);
     const bitcode = fs.readdirSync(selected.bitcode).filter(name => /^[A-Za-z0-9_.-]+\.bc$/.test(name));
-    if (![ "ockl.bc", "ocml.bc" ].every(name => bitcode.includes(name)) || !bitcode.some(name => /^oclc_abi_version_[0-9]+\.bc$/.test(name))) {
-      throw new Error("Static HIP JIT needs explicit ROCm builtins and ABI bitcode");
-    }
+    ensure([ "ockl.bc", "ocml.bc" ].every(name => bitcode.includes(name)) && bitcode.some(name => /^oclc_abi_version_[0-9]+\.bc$/.test(name)),
+      "Static HIP JIT needs explicit ROCm builtins and ABI bitcode");
     hipFiles.push(...hip.libraries, ...Object.keys(hip.comgr.files), ...lld, ...bitcode.map(name => path.join(selected.bitcode, name)),
       ...[ "hip_runtime.h", "hip_runtime_api.h", "hiprtc.h", "hip_version.h" ].map(name => path.join(hip.include, "hip", name)),
       path.join(selected.rocm, "lib/libhsa-runtime64.a"), path.join(selected.rocm, "lib/cmake/hsa-runtime64/hsacore.so.link"),
@@ -239,7 +233,7 @@ function buildStaticSyclSdk(source, llvm, cuda, output, environment = process.en
   console.log("[native-sdk] build"); sdkStage(plan.commands[1] || [], path.join(output, "stage-1.log"), env);
   // The existing consumer rechecks source patches, static/SSCP settings and backend set.
   const inputs = staticSyclInputs(source, plan.build, path.join(output, "post"), plan.backend, staticSyclValidationEnvironment(env, plan.cxx));
-  checkBuild(hashesMatch(fingerprints), "Static SDK input changed during compilation");
+  ensure(hashesMatch(fingerprints), "Static SDK input changed during compilation");
   verifySourceInputs(recipe, sourceInputs(repo, [], Object.keys(recipe.graph)), "Static SDK recipe");
   const libraries = Object.fromEntries(inputs.libraries.map(file => [ file, fileHash(file) ]));
   fs.writeFileSync(path.join(output, "result.json"), JSON.stringify({ version: 1, backend: plan.backend, ...(cudaInputs ? { cudaVersion: cudaInputs.version } : {}),
@@ -249,15 +243,11 @@ function buildStaticSyclSdk(source, llvm, cuda, output, environment = process.en
   console.log("[native-sdk] Built " + plan.build + "; NOT executed or publication-qualified.");
 }
 
-if (require.main === module) {
-  try {
-    const [ source, llvm, cuda, output, cc, cxx, ...extra ] = process.argv.slice(2);
-    if (!source || !llvm || !cuda || !output || extra.length || Boolean(cc) !== Boolean(cxx)) {
-      throw new Error("Usage: build-native-sycl-sdk.js /AdaptiveCpp /LLVM21 /CUDA12.9 /new-output [/host-cc /host-cxx]");
-    }
-    buildStaticSyclSdk(source, llvm, cuda, output, process.env, cc && cxx ? { cc, cxx } : undefined);
-  } catch (error) { console.error(error instanceof Error ? error.message : "Static SDK build failed"); process.exitCode = 1; }
-}
+runProducerCli(require.main === module, "Static SDK build failed", ([ source, llvm, cuda, output, cc, cxx, ...extra ]) => {
+  ensure(source && llvm && cuda && output && !extra.length && Boolean(cc) === Boolean(cxx),
+    "Usage: build-native-sycl-sdk.js /AdaptiveCpp /LLVM21 /CUDA12.9 /new-output [/host-cc /host-cxx]");
+  buildStaticSyclSdk(source, llvm, cuda, output, process.env, cc && cxx ? { cc, cxx } : undefined);
+});
 
 module.exports = { staticSyclSdkPlan, sdkStage, buildStaticSyclSdk, admitCudaLibraries, cmakeCompilerPath, selectHostCompilers,
   compilerEnvironment, sdkHostEnvironment, verifyCompilerEnvironment, staticSyclValidationEnvironment, hostCompilerEvidence };

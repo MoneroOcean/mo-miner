@@ -33,9 +33,6 @@ on:
       pins:
         default: ""
         type: string
-      npm:
-        default: false
-        type: boolean
       apt:
         default: ""
         type: string
@@ -45,6 +42,18 @@ on:
       cache:
         description: Named SDK work root restored from and saved to actions/cache (scripts/ci/cache.js)
         default: ""
+        type: string
+      stage:
+        description: SDK stage of scripts/ci/sdk-stage.js; restored from scripts/sdk.lock.json while its entry is current
+        default: ""
+        type: string
+      sdk:
+        description: none (restore current stages), store (also pack built stages) or cold (build and compare every stage)
+        default: none
+        type: string
+      stage_deps:
+        description: toJSON(needs) of the calling job, for the stage's dependency identities
+        default: "{}"
         type: string
     outputs:
       json:
@@ -64,7 +73,7 @@ jobs:
       MOM_BUILD_JOBS: "4"
       MOM_NATIVE_CI_SUFFIX: ci
     outputs:
-      json: ${{ toJSON(steps.run.outputs) }}
+      json: ${{ steps.restore.outputs.json || steps.pack.outputs.json || toJSON(steps.run.outputs) }}
     steps:
       - name: Start the job deadline
         env:
@@ -77,7 +86,6 @@ jobs:
 
       - uses: ./.github/actions/setup
         with:
-          npm: ${{ inputs.npm }}
           apt: ${{ inputs.apt }}
           dev: ${{ inputs.dev }}
 
@@ -90,26 +98,37 @@ jobs:
           NATIVE_JOB_DIAGNOSTICS: ${{ inputs.diagnostics }}
         run: node scripts/ci/job.js
 
+      # A stored SDK stage whose bindings and needed jobs are unchanged replaces the build: same files, same outputs.
+      - if: inputs.stage != '' && inputs.sdk != 'cold'
+        id: restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_JOB_STAGE: ${{ inputs.stage }}
+          NATIVE_JOB_STAGE_DEPS: ${{ inputs.stage_deps }}
+          NATIVE_JOB_UPLOAD: ${{ inputs.upload }}
+        run: node scripts/ci/sdk-stage.js restore || [ "$?" -eq 3 ]
+
       # Every Linux producer compiles and links against the pinned glibc 2.31 sysroot (scripts/native-linux-sysroot.js);
       # the deterministic tree lands at the same path in every job, so cross-job SDK admission sees identical inputs.
       - name: Prepare the glibc sysroot
+        if: steps.restore.outputs.restored != 'true'
         run: node scripts/run-native-ci.js stage linux-sysroot
 
-      - if: steps.plan.outputs.pattern != ''
+      - if: steps.plan.outputs.pattern != '' && steps.restore.outputs.restored != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: ${{ steps.plan.outputs.pattern }}
           merge-multiple: true
           path: ${{ runner.temp }}/incoming
 
-      - if: inputs.cache != ''
+      - if: inputs.cache != '' && inputs.sdk != 'cold' && steps.restore.outputs.restored != 'true'
         id: cache-key
         env:
           NATIVE_JOB_CACHE: ${{ inputs.cache }}
         run: node scripts/ci/cache.js "$NATIVE_JOB_CACHE"
 
       # A hit is only a candidate: the producer re-admits the restored root and rebuilds it on failure.
-      - if: inputs.cache != ''
+      - if: steps.cache-key.outcome == 'success'
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -117,13 +136,36 @@ jobs:
           key: ${{ steps.cache-key.outputs.key }}
 
       - id: run
+        if: steps.restore.outputs.restored != 'true'
         run: ${{ inputs.run }}
 
-      - if: inputs.cache != '' && steps.cache.outputs.cache-hit != 'true'
+      - if: steps.cache-key.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.cache-key.outputs.path }}
           key: ${{ steps.cache-key.outputs.key }}
+
+      # sdk.yml: pack what this job built as a stage archive and its lock entry (a cold run also compares).
+      - if: inputs.stage != '' && inputs.sdk != 'none' && steps.restore.outputs.restored != 'true'
+        id: pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NATIVE_JOB_STAGE: ${{ inputs.stage }}
+          NATIVE_JOB_STAGE_DEPS: ${{ inputs.stage_deps }}
+          NATIVE_JOB_UPLOAD: ${{ inputs.upload }}
+          NATIVE_JOB_SDK: ${{ inputs.sdk }}
+          NATIVE_JOB_OUTPUTS: ${{ toJSON(steps.run.outputs) }}
+        run: node scripts/ci/sdk-stage.js pack
+
+      - if: steps.pack.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sdk-stage-${{ inputs.stage }}
+          path: ${{ runner.temp }}/sdk-stage
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
 
       - if: failure() && steps.plan.outputs.diagnostics_name != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

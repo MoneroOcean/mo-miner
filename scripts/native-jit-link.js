@@ -2,7 +2,7 @@
 
 // Opt-in, CPU-only LLVM API/linking experiment. Never part of Engineering Mode or GPU discovery.
 const fs = require("node:fs");
-const { loggedProbe } = require("./build-source-inputs");
+const { checkBuild, loggedProbe, runProducerCli } = require("./build-source-inputs");
 const os = require("node:os");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
@@ -15,19 +15,19 @@ function lldInputs(root, version) {
   if (!path.isAbsolute(root)) { throw new Error("LLD SDK root must be absolute"); }
   const metadata = path.join(root, "lib/cmake/lld/LLDConfigVersion.cmake");
   const libraries = [ "ELF", "Common" ].map((name) => path.join(root, "lib", `liblld${name}.a`));
-  if (!fs.existsSync(path.join(root, "include/lld/Common/Driver.h")) || !fs.existsSync(metadata) ||
-      fs.readFileSync(metadata, "utf8").match(/set\(PACKAGE_VERSION "([0-9.]+)"\)/)?.[1] !== version ||
-      libraries.some((file) => !fs.existsSync(file) || !isStaticArchive(file))) {
-    throw new Error("LLD SDK requires matching LLVM version, headers, and self-contained static ELF/Common archives");
-  }
+  checkBuild(fs.existsSync(path.join(root, "include/lld/Common/Driver.h")) && fs.existsSync(metadata) &&
+    fs.readFileSync(metadata, "utf8").match(/set\(PACKAGE_VERSION "([0-9.]+)"\)/)?.[1] === version &&
+    !libraries.some((file) => !fs.existsSync(file) || !isStaticArchive(file)),
+  "LLD SDK requires matching LLVM version, headers, and self-contained static ELF/Common archives");
   return libraries;
 }
 
 const run = loggedProbe("JIT probe failed; see ", 4 << 20);
 
-function main() {
-  if (process.platform !== "linux" || process.argv.length > 3) { throw new Error("Usage (Linux): node scripts/native-jit-link.js [evidence parent]"); }
-  const output = fs.mkdtempSync(path.join(path.resolve(process.argv[2] || os.tmpdir()), "mom-jit-"));
+/** @param {string[]} argv */
+function main([ parent, ...extra ]) {
+  if (process.platform !== "linux" || extra.length) { throw new Error("Usage (Linux): node scripts/native-jit-link.js [evidence parent]"); }
+  const output = fs.mkdtempSync(path.join(path.resolve(parent || os.tmpdir()), "mom-jit-"));
   console.log(`In-process LLVM evidence: ${output}`);
   const config = process.env["LLVM_CONFIG"] || "/usr/lib/llvm-21/bin/llvm-config";
   const version = run(config, [ "--version" ], path.join(output, "version.log")).trim();
@@ -38,8 +38,8 @@ function main() {
   const lldLibraries = lldInputs(lldRoot, version);
   // The distro linker archive initializes all target registries. This initial opt-in proof must
   // retain them; prune that build policy before calling the combined executable compact.
-  const libs = run(config, [ "--link-static", "--libs", ...(lldRoot ? [ "all" ] : [ "core", "asmparser", "nvptxcodegen", "amdgpucodegen", "passes" ]) ],
-    path.join(output, "llvm-libraries.log")).trim().split(/\s+/);
+  const components = lldRoot ? [ "all" ] : [ "core", "asmparser", "nvptxcodegen", "amdgpucodegen", "amdgpuasmparser", "passes" ];
+  const libs = run(config, [ "--link-static", "--libs", ...components ], path.join(output, "llvm-libraries.log")).trim().split(/\s+/);
   const executable = path.join(output, "jit-native");
   run(process.env["CXX"] || "c++", [ "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
     ...(lldRoot ? [ "-DMOM_NATIVE_AMDGPU_LINK_PROBE", "-isystem", path.join(lldRoot, "include") ] : []),
@@ -63,9 +63,8 @@ function main() {
   run(executable, [], path.join(output, "missing-arguments.log"), 2);
   const missingOutput = path.join(output, "missing-output.log");
   run(executable, [ path.join(output, "missing", "directory") ], missingOutput, 1);
-  if (!fs.readFileSync(missingOutput, "utf8").includes("Cannot preserve JIT output")) {
-    throw new Error("JIT fixture failed for an unexpected reason");
-  }
+  checkBuild(fs.readFileSync(missingOutput, "utf8").includes("Cannot preserve JIT output"),
+    "JIT fixture failed for an unexpected reason");
   const dependencies = run("readelf", [ "-d", executable ], path.join(output, "dependencies.log"));
   const needed = nativeDependencies(dependencies);
   if (lldRoot) {
@@ -82,4 +81,4 @@ function main() {
 }
 
 module.exports = { lldInputs };
-if (require.main === module) { try { main(); } catch (error) { console.error(error); process.exitCode = 1; } }
+runProducerCli(require.main === module, undefined, main);

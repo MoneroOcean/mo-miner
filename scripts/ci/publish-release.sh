@@ -1,15 +1,9 @@
 #!/usr/bin/env bash
-# Publish exactly the two packaged archives whose SHA-256 the package jobs reported, plus .sha256
-# sidecars. The tag must equal package.json's version. Re-runs refresh an existing release.
+# Publish exactly the two packaged archives of one full build with the .sha256 sidecars their package jobs wrote. The
+# tag must equal package.json's version. Re-runs add only missing files and never replace published bytes.
 set -euo pipefail
 
 root="${1:?usage: publish-release.sh <download-directory>}"
-for expected in "${EXPECTED_LINUX_ARCHIVE_SHA256:-}" "${EXPECTED_WINDOWS_ARCHIVE_SHA256:-}"; do
-  if [[ ! "$expected" =~ ^[a-f0-9]{64}$ ]]; then
-    printf 'Missing or malformed package archive SHA-256 output.\n' >&2
-    exit 1
-  fi
-done
 version="$(node -p 'require("./package.json").version')"
 case "$version" in
   ''|*[!0-9A-Za-z.-]*) printf 'Invalid package version: %s\n' "$version" >&2; exit 1 ;;
@@ -19,32 +13,52 @@ if [[ "${GITHUB_REF_NAME:-}" != "$tag" ]]; then
   printf 'Release tag does not match package version: expected %s\n' "$tag" >&2
   exit 1
 fi
-linux_name="mom-${tag}-lin.tgz"
-windows_name="mom-${tag}-win.zip"
-mapfile -d '' archives < <(find "$root" -type f -print0)
-mapfile -d '' linux_files < <(find "$root" -type f -name "$linux_name" -print0)
-mapfile -d '' windows_files < <(find "$root" -type f -name "$windows_name" -print0)
-if (( ${#archives[@]} != 2 || ${#linux_files[@]} != 1 || ${#windows_files[@]} != 1 )); then
-  printf 'Expected exactly one unified Linux tgz and one unified Windows zip; found:\n' >&2
-  printf '  %s\n' "${archives[@]}" >&2
-  exit 1
-fi
-if [[ "$(sha256sum -- "${linux_files[0]}" | awk '{print $1}')" != "$EXPECTED_LINUX_ARCHIVE_SHA256" ||
-      "$(sha256sum -- "${windows_files[0]}" | awk '{print $1}')" != "$EXPECTED_WINDOWS_ARCHIVE_SHA256" ]]; then
-  printf 'Downloaded release archive bytes differ from the package workflow outputs.\n' >&2
-  exit 1
-fi
+mapfile -d '' found < <(find "$root" -type f -print0)
 files=()
-for archive in "${linux_files[0]}" "${windows_files[0]}"; do
-  directory="$(dirname "$archive")"
-  filename="$(basename "$archive")"
-  (cd "$directory" && sha256sum "$filename" > "$filename.sha256" && sha256sum -c "$filename.sha256" >/dev/null)
-  files+=("$archive" "$archive.sha256")
+for name in "mom-${tag}-lin.tgz" "mom-${tag}-win.zip"; do
+  mapfile -d '' archive < <(find "$root" -type f -name "$name" -print0)
+  # The package job hashed the archive it audited; a missing, malformed or other sidecar stops here.
+  if (( ${#archive[@]} != 1 )) || ! grep -qxE "[0-9a-f]{64}  $name" "${archive[0]}.sha256" 2>/dev/null ||
+      ! (cd "$(dirname "${archive[0]}")" && sha256sum --quiet -c "$name.sha256"); then
+    printf 'Expected one %s with the SHA-256 sidecar of its package job.\n' "$name" >&2
+    exit 1
+  fi
+  files+=("${archive[0]}" "${archive[0]}.sha256")
 done
-meta=(--repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "mom $GITHUB_REF_NAME")
-if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-  gh release edit "$GITHUB_REF_NAME" "${meta[@]}"
-  gh release upload "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+if (( ${#found[@]} != 4 )); then
+  printf 'Expected exactly the two archives and their sidecars; found:\n' >&2
+  printf '  %s\n' "${found[@]}" >&2
+  exit 1
+fi
+# A rerun uploads only files the release lacks. A published file is never replaced: users and deployments pin its
+# SHA-256, so other bytes under the same name stop the job. The title and the placeholder notes are set once, and the
+# notes are edited by hand after the first publication. Only a 404 means a first publication; an auth, network or
+# API error stops here instead of trying to create a release that may exist.
+query_error="$(mktemp)"
+trap 'rm -f "$query_error"' EXIT
+if published="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" \
+    --jq '.assets[] | .name + " " + (.digest // "none")' 2>"$query_error")"; then
+  missing=()
+  for file in "${files[@]}"; do
+    name="$(basename "$file")"
+    current="$(awk -v name="$name" '$1 == name { print $2 }' <<< "$published")"
+    if [[ -z "$current" ]]; then
+      missing+=("$file")
+    elif [[ "$current" != "sha256:$(sha256sum -- "$file" | awk '{print $1}')" ]]; then
+      printf 'Release %s already has %s with other bytes (%s); refusing to replace it.\n' "$GITHUB_REF_NAME" "$name" \
+        "$current" >&2
+      exit 1
+    fi
+  done
+  if (( ${#missing[@]} )); then
+    gh release upload "$GITHUB_REF_NAME" "${missing[@]}" --repo "$GITHUB_REPOSITORY"
+  else
+    printf 'Release %s already has these exact files.\n' "$GITHUB_REF_NAME"
+  fi
+elif grep -q '(HTTP 404)' "$query_error"; then
+  gh release create "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+    --notes "mom $GITHUB_REF_NAME"
 else
-  gh release create "$GITHUB_REF_NAME" "${files[@]}" "${meta[@]}"
+  printf 'Cannot query release %s: %s\n' "$GITHUB_REF_NAME" "$(cat "$query_error")" >&2
+  exit 1
 fi

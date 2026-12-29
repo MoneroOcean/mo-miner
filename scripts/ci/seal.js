@@ -4,7 +4,7 @@
 // and appends `<output_key>=<sha256>` to GITHUB_OUTPUT so downstream jobs can pin the exact bytes.
 
 const fs = require("node:fs"), path = require("node:path");
-const { stableBuildHash } = require("../build-source-inputs");
+const { checkBuild, stableBuildHash } = require("../build-source-inputs");
 const { appendWorkflowOutputs, runNativeCiCli } = require("../native-ci-job");
 
 // The shared same-run handoff bound; it matches the producer and consumer tar admission limits.
@@ -35,9 +35,8 @@ function parseSealArguments(args) {
     const separator = arg.indexOf("=");
     return /** @type {[string, string]} */ ([ arg.slice(0, separator), arg.slice(separator + 1) ]);
   });
-  if (pairs.some(([ key, file ]) => !/^[a-z][a-z0-9_]*$/.test(key) || !file) || new Set(pairs.map(([ key ]) => key)).size !== pairs.length) {
-    throw new Error("Seal arguments must be unique <output_key>=<file> pairs");
-  }
+  checkBuild(!pairs.some(([ key, file ]) => !/^[a-z][a-z0-9_]*$/.test(key) || !file) && new Set(pairs.map(([ key ]) => key)).size === pairs.length,
+    "Seal arguments must be unique <output_key>=<file> pairs");
   return pairs;
 }
 
@@ -53,4 +52,4 @@ function seal(args, environment = process.env) {
 
 module.exports = { maxHandoffBytes, canonicalFile, seal };
 
-if (require.main === module) { runNativeCiCli(() => seal(process.argv.slice(2))); }
+runNativeCiCli(require.main === module, seal);

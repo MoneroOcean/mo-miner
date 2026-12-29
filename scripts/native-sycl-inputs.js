@@ -6,11 +6,12 @@
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
 const { nativeDependencies, auditNativeTrace, isStaticArchive } = require("./native-audit");
 const { lldInputs } = require("./native-jit-link");
-const { comgrSdkInputs, verifyComgrSdkSelection } = require("./native-comgr-inputs"),
-  { elfReport } = require("./native-elf"), { inspectHcfObject } = require("./native-hcf");
-const { checkBuild, fileHash, loggedProbe } = require("./build-source-inputs");
+const comgrSdk = require("./build-native-comgr-sdk"),
+  { elfReport } = require("./native-pe-audit"), { inspectHcfObject } = require("./native-hcf");
+const { checkBuild, fileHash, loggedProbe, runProducerCli } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
 // Shared upstream revision for the source-only fetch target and static-SYCL admission.
-const syclRevision = "da2463e45aa90aa36306c45abcfc05b87de51bc6";
+const syclRevision = require("./pins").selectPin("git", "acpp").revision;
 // The producer and receipt reader must hash the same standalone SDK recipe closure.
 const staticSyclRecipeFiles = Object.freeze([ "scripts/build-native-sycl-sdk.js", "scripts/native-sycl-inputs.js", "scripts/native-hcf.js",
   "scripts/native-linux-sysroot.js", "tests/reference/native-sycl-hcf-repro.cpp", "tests/reference/native-jit-cache.cpp",
@@ -27,7 +28,7 @@ const run = loggedProbe("Static SYCL probe failed; see ", 4 << 20,
  * archive. @param {string | undefined} root @param {string} [receipt] */
 function rocmInputs(root, receipt) {
   if (!root || !path.isAbsolute(root)) { throw new Error("Static ROCm SDK root must be absolute"); }
-  const comgr = receipt ? comgrSdkInputs(receipt) : undefined;
+  const comgr = receipt ? comgrSdk.comgrSdkInputs(receipt) : undefined;
   const include = path.join(root, "include");
   const libraries = [ "amdhip64", "hiprtc", "amd_comgr", "hsakmt-staticdrm", "elf", "drm_amdgpu", "drm", "numa" ]
     .map((name) => name === "amd_comgr" && comgr ? comgr.archive : path.join(root, "lib", `lib${name}.a`));
@@ -36,11 +37,10 @@ function rocmInputs(root, receipt) {
     if (!fs.existsSync(file)) { throw new Error(`Missing static ROCm archive: ${file}`); }
     if (!isStaticArchive(file)) { throw new Error(`Invalid static ROCm archive: ${file}`); }
   }
-  checkBuild(![ "hip_runtime_api.h", "hiprtc.h" ].some((name) => !fs.existsSync(path.join(include, "hip", name))),
+  ensure(![ "hip_runtime_api.h", "hiprtc.h" ].some((name) => !fs.existsSync(path.join(include, "hip", name))),
     "Missing static ROCm SDK headers");
-  if (!fs.existsSync(aliases) || !/^(?:hsa_[a-z0-9_]+ = hsa_[a-z0-9_]+;\r?\n)+$/.test(fs.readFileSync(aliases, "utf8"))) {
-    throw new Error("Missing or unexpected HSA alias script");
-  }
+  ensure(fs.existsSync(aliases) && /^(?:hsa_[a-z0-9_]+ = hsa_[a-z0-9_]+;\r?\n)+$/.test(fs.readFileSync(aliases, "utf8")),
+    "Missing or unexpected HSA alias script");
   // ROCr queries this statically linked libdrm entry through dlsym(RTLD_DEFAULT).
   // Export only that entry: omitting it silently disables VM support and managed USM.
   return { include, libraries, comgr, links: [ "-Wl,--whole-archive", hsa, "-Wl,--no-whole-archive", "-Wl," + aliases,
@@ -56,12 +56,11 @@ function admitSyclSource(sourceArg, output, gpu, execute = run) {
   // tracked diff alone misses extra (even ignored) headers/CMake files. Builds stay outside
   // this pinned checkout; reject all untracked entries without traversing their directories.
   const canonical = (/** @type {string} */ patch) => patch.replace(/^ $/gm, "").split(/(?=^diff --git )/m).filter(Boolean).sort().join("");
-  if (execute("git", [ "--no-optional-locks", "-C", source, "rev-parse", "HEAD" ], path.join(output, "revision.log")).trim() !== syclRevision ||
-      canonical(execute("git", [ "--no-optional-locks", "-C", source, "diff", "--no-ext-diff", "--no-textconv", "HEAD" ], path.join(output, "runtime-patch.log"))) !==
-      canonical([ "adaptivecpp-static.patch", ...(gpu ? [ "adaptivecpp-jit.patch" ] : []) ].map((file) => fs.readFileSync(path.join(repo, "runtime", file), "utf8")).join("")) ||
-      execute("git", [ "--no-optional-locks", "-C", source, "ls-files", "--others", "--directory", "--" ], path.join(output, "untracked.log")).length !== 0) {
-    throw new Error("Use the pinned AdaptiveCpp source with only the reviewed runtime/JIT patches");
-  }
+  ensure(execute("git", [ "--no-optional-locks", "-C", source, "rev-parse", "HEAD" ], path.join(output, "revision.log")).trim() === syclRevision &&
+    canonical(execute("git", [ "--no-optional-locks", "-C", source, "diff", "--no-ext-diff", "--no-textconv", "HEAD" ], path.join(output, "runtime-patch.log"))) ===
+    canonical([ "adaptivecpp-static.patch", ...(gpu ? [ "adaptivecpp-jit.patch" ] : []) ].map((file) => fs.readFileSync(path.join(repo, "runtime", file), "utf8")).join("")) &&
+    execute("git", [ "--no-optional-locks", "-C", source, "ls-files", "--others", "--directory", "--" ], path.join(output, "untracked.log")).length === 0,
+  "Use the pinned AdaptiveCpp source with only the reviewed runtime/JIT patches");
   return { source, revision: syclRevision };
 }
 
@@ -93,11 +92,10 @@ function validateStaticSyclBackendCache(cache, backend) {
   if (![ "omp", "cuda", "hip", "cuda-hip" ].includes(backend)) { throw new Error("Unknown static SYCL backend"); }
   const selected = backend === "omp" ? [] : backend.split("-").map(name => name === "cuda" ? "CUDA" : "ROCM"),
     disabled = backend === "omp" ? [ "CUDA", "ROCM", "OPENCL", "LEVEL_ZERO", "VULKAN" ] : [ "OPENCL", "LEVEL_ZERO", "VULKAN" ];
-  if ([ "CUDA", "ROCM" ].some(name => !new RegExp(`^WITH_${name}_BACKEND:(?:BOOL|UNINITIALIZED)=(?:ON|OFF)$`, "m").test(cache)) ||
-      selected.some(name => !new RegExp(`^WITH_${name}_BACKEND:BOOL=ON$`, "m").test(cache)) ||
-      disabled.some(name => !new RegExp(`^WITH_${name}_BACKEND:(?:BOOL|UNINITIALIZED)=OFF$`, "m").test(cache))) {
-    throw new Error("Use an isolated CPU-only build, or the explicitly selected GPU+host-support SSCP build");
-  }
+  ensure(![ "CUDA", "ROCM" ].some(name => !new RegExp(`^WITH_${name}_BACKEND:(?:BOOL|UNINITIALIZED)=(?:ON|OFF)$`, "m").test(cache)) &&
+    !selected.some(name => !new RegExp(`^WITH_${name}_BACKEND:BOOL=ON$`, "m").test(cache)) &&
+    !disabled.some(name => !new RegExp(`^WITH_${name}_BACKEND:(?:BOOL|UNINITIALIZED)=OFF$`, "m").test(cache)),
+  "Use an isolated CPU-only build, or the explicitly selected GPU+host-support SSCP build");
 }
 
 /** Reviewed static-runtime/compiler inputs, shared by primitive and complete Core builds. This function builds nothing
@@ -107,7 +105,7 @@ function staticSyclInputs(sourceArg, buildArg, output, backend, environment = pr
   if (![ "omp", "cuda", "hip", "cuda-hip" ].includes(backend)) { throw new Error("Unknown static SYCL backend"); }
   const backends = backend.split("-"), gpu = backend !== "omp", hip = backends.includes("hip"), cuda = backends.includes("cuda");
   if (hip && !environment["MOM_AOT_COMGR_RECEIPT"]) { throw new Error("Native HIP requires MOM_AOT_COMGR_RECEIPT from the pinned source producer"); }
-  checkBuild(!gpu || environment["MOM_AOT_OPENMP_LIBRARY"],
+  ensure(!gpu || environment["MOM_AOT_OPENMP_LIBRARY"],
     "Set MOM_AOT_OPENMP_LIBRARY to the static LLVM OpenMP archive required by the GPU host-support backend");
   const { source, revision } = admitSyclSource(sourceArg, output, gpu);
   const build = path.resolve(buildArg), repo = path.resolve(__dirname, "..");
@@ -124,11 +122,10 @@ function staticSyclInputs(sourceArg, buildArg, output, backend, environment = pr
   validateStaticSyclBackendCache(cache, backend);
   if (gpu) {
     const generator = cache.match(/^ACPP_RESOURCE_GENERATOR:FILEPATH=(.+)$/m)?.[1];
-    if (!generator || fs.realpathSync(generator) !== fs.realpathSync(path.join(repo, "scripts/native-resources.js")) ||
-        [ "STDPAR_COMPILER", "ACCELERATED_CPU" ].some((feature) =>
-          !new RegExp(`^ACPP_CUSTOM_PROFILE_WITH_${feature}:INTERNAL=(?:OFF|FALSE|0)$`, "mi").test(cache))) {
-      throw new Error("Use the reviewed immutable resource generator and SSCP-only compiler profile");
-    }
+    ensure(generator && fs.realpathSync(generator) === fs.realpathSync(path.join(repo, "scripts/native-resources.js")) &&
+      ![ "STDPAR_COMPILER", "ACCELERATED_CPU" ].some((feature) =>
+        !new RegExp(`^ACPP_CUSTOM_PROFILE_WITH_${feature}:INTERNAL=(?:OFF|FALSE|0)$`, "mi").test(cache)),
+    "Use the reviewed immutable resource generator and SSCP-only compiler profile");
   }
   let cxx = environment["CXX"] || "c++";
   const openmp = environment["MOM_AOT_OPENMP_LIBRARY"] ||
@@ -139,7 +136,7 @@ function staticSyclInputs(sourceArg, buildArg, output, backend, environment = pr
     path.join(build, "src/common/libacpp-common.a"), openmp,
     ...(numa && !numa.endsWith("-NOTFOUND") ? [ numa.replace(/\.so(?:\..*)?$/, ".a") ] : []) ];
   let flags = [ "-D__ACPP_ENABLE_OMPHOST_TARGET__", "-fopenmp" ], links = [ "-ldl", "-lpthread", "-lm" ];
-  /** @type {ReturnType<typeof comgrSdkInputs> | undefined} */ let comgr;
+  /** @type {ReturnType<typeof comgrSdk.comgrSdkInputs> | undefined} */ let comgr;
   if (gpu) {
     const config = environment["LLVM_CONFIG"] || "/usr/lib/llvm-21/bin/llvm-config";
     const tools = run(config, [ "--bindir" ], path.join(output, "llvm-tools.log")).trim();
@@ -162,7 +159,7 @@ function staticSyclInputs(sourceArg, buildArg, output, backend, environment = pr
       libraries.push(...rocm.libraries);
       const version = run(config, [ "--version" ], path.join(output, "llvm-version.log")).trim();
       const lldRoot = environment["MOM_AOT_LLD_ROOT"] || path.resolve(cache.match(/^LLD_DIR:[^=]+=(.+)$/m)?.[1] || "/unavailable", "../../..");
-      verifyComgrSdkSelection(comgr, path.dirname(tools), lldRoot,
+      comgrSdk.verifyComgrSdkSelection(comgr, path.dirname(tools), lldRoot,
         cache.match(/^ROCM_DEVICE_LIBS_PATH:[^=]+=(.+)$/m)?.[1] || "/unavailable", version);
       libraries.push(...lldInputs(lldRoot, version), ...fs.readdirSync(lib).filter((name) => /^libclang.*\.a$/.test(name)).map((name) => path.join(lib, name)));
       if (!libraries.some((file) => file.endsWith("/liblldELF.a"))) { throw new Error("Static AMD JIT requires matching LLD archives"); }
@@ -282,21 +279,18 @@ function runJitCacheIdentity(cxx, flags, source, build, output, repo) {
     "-Wl,--gc-sections", "-pthread", "-ldl", "-o", executable ], path.join(output, "cache-identity-build.log"));
   const records = Object.fromEntries([ "untagged", "a", "b", "a-repeat" ].map(name => [ name,
     run(executable, [ name === "a-repeat" ? "a" : name, root ], path.join(output, `cache-identity-${name}.log`)).trim() ]));
-  if (records["a"] !== records["a-repeat"] || records["a"] === records["b"] || records["a"] === records["untagged"]) {
-    throw new Error("Native JIT cache identities were not isolated and repeatable");
-  }
+  ensure(records["a"] === records["a-repeat"] && records["a"] !== records["b"] && records["a"] !== records["untagged"],
+    "Native JIT cache identities were not isolated and repeatable");
   return { status: "PASS", cases: 4, scope: "CPU-only persistent storage; no GPU execution" };
 }
 
-function main() {
-  const [ sourceArg, buildArg, outputArg ] = process.argv.slice(2);
+/** @param {string[]} argv */
+function main([ sourceArg, buildArg, outputArg, ...extra ]) {
   const gpu = backend !== "omp", buildOnly = process.env["MOM_AOT_BUILD_ONLY"] === "1";
-  if (![ "omp", "cuda", "hip", "cuda-hip" ].includes(backend) || (gpu && !buildOnly)) {
-    throw new Error("GPU probes require MOM_AOT_SYCL_BACKEND=cuda|hip|cuda-hip MOM_AOT_BUILD_ONLY=1; verify fresh ownership before executing the built artifact");
-  }
-  if (process.platform !== "linux" || !sourceArg || !buildArg || process.argv.length > 5) {
-    throw new Error("Usage (Linux): node scripts/native-sycl-inputs.js <AdaptiveCpp source> <static build> [evidence-parent]");
-  }
+  ensure([ "omp", "cuda", "hip", "cuda-hip" ].includes(backend) && (!gpu || buildOnly),
+    "GPU probes require MOM_AOT_SYCL_BACKEND=cuda|hip|cuda-hip MOM_AOT_BUILD_ONLY=1; verify fresh ownership before executing the built artifact");
+  ensure(process.platform === "linux" && sourceArg && buildArg && !extra.length,
+    "Usage (Linux): node scripts/native-sycl-inputs.js <AdaptiveCpp source> <static build> [evidence-parent]");
   const repo = path.resolve(__dirname, "..");
   const output = fs.mkdtempSync(path.join(path.resolve(outputArg || os.tmpdir()), "mom-sycl-"));
   console.log(`Static SYCL evidence: ${output}`);
@@ -346,4 +340,4 @@ function main() {
 
 module.exports = { staticSyclInputs, rocmInputs, admitSyclSource, cudaRuntimeInputs, validateStaticSyclBackendCache, countHcfKernelGlobals,
   staticSyclRecipeFiles, hcfReproPlan, hcfReproFailures, runHcfRepro, runJitCacheIdentity, syclRevision };
-if (require.main === module) { try { main(); } catch (error) { console.error(error); process.exitCode = 1; } }
+runProducerCli(require.main === module, undefined, main);

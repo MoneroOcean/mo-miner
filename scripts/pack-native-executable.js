@@ -3,7 +3,8 @@
 // Build-only executable compaction, shared by source-built Linux and Windows releases.
 // UPX is a pinned build input, not a shipped dependency. Never run the resulting miner.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { fileHash, sourceInputs, verifySourceInputs } = require("./build-source-inputs");
+const { isPlainFile, existingEntry, runPositionalCli, checkBuild, fileHash, sourceInputs,
+  verifySourceInputs } = require("./build-source-inputs");
 const { auditNativePePayload, verifyNativePeMap } = require("./native-pe-audit");
 
 const packingStages = [ "pack", "integrity", "restore" ];
@@ -11,8 +12,8 @@ const packingStages = [ "pack", "integrity", "restore" ];
 /** @param {string} output */
 function packingLogReceipts(output) {
   return Object.fromEntries(packingStages.map(stage => {
-    const file = path.join(output, stage + ".log"), stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (!stat?.isFile() || stat.isSymbolicLink()) { throw new Error("Missing native packing stage log: " + stage); }
+    const file = path.join(output, stage + ".log"), stat = existingEntry(file);
+    if (!stat || !isPlainFile(stat)) { throw new Error("Missing native packing stage log: " + stage); }
     return [ stage, { path: file, sha256: fileHash(file) }];
   }));
 }
@@ -27,9 +28,7 @@ const absolute = value => typeof value === "string" && path.isAbsolute(value) &&
 function packNativeRelease(options, spawn = spawnSync) {
   const { source, output, upx, upxSha256 } = options;
   if (![ source, output, upx ].every(absolute) || !/^[0-9a-f]{64}$/.test(upxSha256) || fs.existsSync(output)) { throw new Error("Native packing requires explicit absolute inputs and a new output directory"); }
-  if (fileHash(upx) !== upxSha256) {
-    throw new Error("Native packing tool hash differs from the selected build input");
-  }
+  checkBuild(fileHash(upx) === upxSha256, "Native packing tool hash differs from the selected build input");
   const sourceSha256 = fileHash(source), sourceBytes = fs.statSync(source).size, header = Buffer.alloc(4096), fd = fs.openSync(source, "r");
   try { if (fs.readSync(fd, header, 0, header.length, 0) < 4) { throw new Error("Truncated native packing input"); } } finally { fs.closeSync(fd); }
   const windows = header.readUInt16LE() === 0x5a4d;
@@ -44,8 +43,11 @@ function packNativeRelease(options, spawn = spawnSync) {
     if (upxWorkspaceBytes > 0x30000000) {
       throw new Error(`Windows UPX workspace ${upxWorkspaceBytes} exceeds 805306368 bytes; reduce embedded resources (not a host OOM)`);
     }
+    // Embedded data counts twice in this sum, so the room left shrinks fast: print it in every build (0.9.9: 26.4 MiB).
+    console.log(`[native] Windows UPX workspace ${upxWorkspaceBytes} of 805306368 bytes, ` +
+      `${((0x30000000 - upxWorkspaceBytes) / 1048576).toFixed(1)} MiB left`);
   }
-  const repo = path.resolve(__dirname, ".."), recipe = sourceInputs(repo, [], [ "scripts/pack-native-executable.js", "scripts/native-pe-audit.js", "scripts/native-pe-pages.js", "scripts/native-elf.js", "scripts/build-source-inputs.js" ]);
+  const repo = path.resolve(__dirname, ".."), recipe = sourceInputs(repo, [], [ "scripts/pack-native-executable.js", "scripts/native-pe-audit.js", "scripts/build-source-inputs.js" ]);
   fs.mkdirSync(output, { mode: 0o700 });
   const binary = path.join(output, windows ? "mom.exe" : "mom"), restored = path.join(output, windows ? "restored.exe" : "restored");
   const commands = /** @type {{command: string, args: string[]}[]} */ ([]);
@@ -97,12 +99,9 @@ function packNativeRelease(options, spawn = spawnSync) {
   return result;
 }
 
-if (require.main === module) {
-  try {
-    const [ source, output, upx, upxSha256, ...extra ] = process.argv.slice(2);
-    if (!source || !output || !upx || !upxSha256 || extra.length) { throw new Error("Usage: pack-native-executable.js /source/executable /new/output /pinned/upx <sha256>"); }
+runPositionalCli(require.main === module, 4, "Usage: pack-native-executable.js /source/executable /new/output /pinned/upx <sha256>",
+  null, (source, output, upx, upxSha256) => {
     console.log(JSON.stringify(packNativeRelease({ source, output, upx, upxSha256 }).artifact));
-  } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
-}
+  });
 
 module.exports = { packNativeRelease };

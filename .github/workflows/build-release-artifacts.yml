@@ -3,18 +3,16 @@ name: Build and test release archives
 # Complete cold native build: source gates, Engineering hashing, Linux and Windows SDK producers,
 # applications, raw and packed runtime lanes, then two audited packages. Producer jobs use native-job.yml;
 # "@" in artifact lists stands for the fixed work-root suffix MOM_NATIVE_CI_SUFFIX ("ci"), so "Re-run failed
-# jobs" finds the artifacts of earlier attempts. Pins always come from producer job outputs.
+# jobs" finds the artifacts of earlier attempts. Pins always come from producer job outputs. A job with a stage
+# restores it from scripts/sdk.lock.json while the entry is current (scripts/ci/sdk-stage.js); sdk.yml runs only those
+# jobs, to store or cold-check them.
 on:
   workflow_call:
-    outputs:
-      linux_archive_artifact_name:
-        value: ${{ jobs.package-linux.outputs.archive_artifact_name }}
-      linux_archive_sha256:
-        value: ${{ jobs.package-linux.outputs.archive_sha256 }}
-      windows_archive_artifact_name:
-        value: ${{ jobs.package-windows.outputs.archive_artifact_name }}
-      windows_archive_sha256:
-        value: ${{ jobs.package-windows.outputs.archive_sha256 }}
+    inputs:
+      sdk:
+        description: none (the full build), store (build and pack the SDK stages only) or cold (rebuild and compare them)
+        default: none
+        type: string
 
 permissions:
   actions: read
@@ -22,16 +20,21 @@ permissions:
 
 jobs:
   source:
+    if: inputs.sdk == 'none'
     uses: ./.github/workflows/source-gates.yml
 
   engineering:
+    if: inputs.sdk == 'none'
     uses: ./.github/workflows/test-engineering.yml
 
-  # Pinned source fetches and target headers.
+  # Pinned source fetches.
   linux-sources:
     uses: ./.github/workflows/native-job.yml
     with:
       name: linux-sources
+      stage: linux-sources
+      sdk: ${{ inputs.sdk }}
+      stage_deps: ${{ toJSON(needs) }}
       timeout: 30
       upload: >-
         native-linux-sdk-state-@-sources.tar
@@ -41,6 +44,9 @@ jobs:
     uses: ./.github/workflows/native-job.yml
     with:
       name: llvm-sources
+      stage: llvm-sources
+      sdk: ${{ inputs.sdk }}
+      stage_deps: ${{ toJSON(needs) }}
       upload: >-
         native-llvm21-state-@-sources.tar
       run: node scripts/run-native-ci.js stage sources
@@ -49,6 +55,9 @@ jobs:
     uses: ./.github/workflows/native-job.yml
     with:
       name: hermes-sources
+      stage: hermes-sources
+      sdk: ${{ inputs.sdk }}
+      stage_deps: ${{ toJSON(needs) }}
       timeout: 30
       upload: >-
         native-hermes-state-@-sources.tar
@@ -58,6 +67,9 @@ jobs:
     uses: ./.github/workflows/native-job.yml
     with:
       name: acpp-sources
+      stage: acpp-sources
+      sdk: ${{ inputs.sdk }}
+      stage_deps: ${{ toJSON(needs) }}
       timeout: 30
       upload: >-
         native-acpp-state-@-sources.tar
@@ -70,6 +82,9 @@ jobs:
     uses: ./.github/workflows/native-job.yml
     with:
       name: zstd-sources
+      stage: zstd-sources
+      sdk: ${{ inputs.sdk }}
+      stage_deps: ${{ toJSON(needs) }}
       timeout: 30
       upload: >-
         native-zstd-state-@-sources.tar
@@ -79,6 +94,9 @@ jobs:
     uses: ./.github/workflows/native-job.yml
     with:
       name: rocm-sources
+      stage: rocm-sources
+      sdk: ${{ inputs.sdk }}
+      stage_deps: ${{ toJSON(needs) }}
       timeout: 30
       upload: >-
         native-rocm-state-@-sources.tar
@@ -87,33 +105,9 @@ jobs:
         s="$MOM_NATIVE_CI_SUFFIX"
         node scripts/ci/seal.js bundle_sha256="$RUNNER_TEMP/native-rocm-state-$s-sources.tar"
 
-  gnu-headers-linux:
-    uses: ./.github/workflows/native-job.yml
-    with:
-      name: gnu-headers-linux
-      timeout: 30
-      apt: libstdc++-13-dev libc6-dev linux-libc-dev
-      upload: >-
-        native-linux-gnu-headers-@.tar
-      run: node scripts/run-native-ci.js stage gnu-headers
-
-  gnu-headers-windows:
-    uses: ./.github/workflows/native-job.yml
-    with:
-      name: gnu-headers-windows
-      timeout: 30
-      apt: mingw-w64-common mingw-w64-x86-64-dev g++-mingw-w64-x86-64-posix
-      upload: >-
-        native-windows-gnu-headers-@.tar
-      run: |
-        node scripts/run-native-ci.js stage windows-gnu-headers
-        s="$MOM_NATIVE_CI_SUFFIX"
-        root="$MOM_NATIVE_WINDOWS_GNU_HEADERS_DIR"
-        node scripts/ci/seal.js windows_bundle_sha256="$RUNNER_TEMP/native-windows-gnu-headers-$s.tar" \
-          windows_result_sha256="$root/result.json" windows_copyrights_sha256="$root/copyrights.json"
-
   # Linux SDK producers.
   dpcpp-cuda-inputs:
+    if: inputs.sdk == 'none'
     needs: [linux-sources]
     uses: ./.github/workflows/native-job.yml
     with:
@@ -127,6 +121,7 @@ jobs:
       run: node scripts/run-native-ci.js stage dpcpp-cuda-inputs
 
   cuda-images:
+    if: inputs.sdk == 'none'
     needs: [linux-sources, dpcpp-cuda-inputs]
     uses: ./.github/workflows/native-job.yml
     with:
@@ -151,6 +146,9 @@ jobs:
     uses: ./.github/workflows/native-job.yml
     with:
       name: linux-llvm
+      stage: linux-llvm
+      sdk: ${{ inputs.sdk }}
+      stage_deps: ${{ toJSON(needs) }}
       timeout: 330
       dev: oneapi
       cache: linux-llvm
@@ -174,6 +172,9 @@ jobs:
     uses: ./.github/workflows/native-job.yml
     with:
       name: io-openssl
+      stage: io-openssl
+      sdk: ${{ inputs.sdk }}
+      stage_deps: ${{ toJSON(needs) }}
       download: >-
         native-llvm21-state-@-sources.tar
       upload: >-
@@ -185,6 +186,9 @@ jobs:
     uses: ./.github/workflows/native-job.yml
     with:
       name: openmp-sdk
+      stage: openmp-sdk
+      sdk: ${{ inputs.sdk }}
+      stage_deps: ${{ toJSON(needs) }}
       download: >-
         native-llvm21-state-@-sources.tar
       upload: >-
@@ -196,6 +200,9 @@ jobs:
     uses: ./.github/workflows/native-job.yml
     with:
       name: zstd-sdk
+      stage: zstd-sdk
+      sdk: ${{ inputs.sdk }}
+      stage_deps: ${{ toJSON(needs) }}
       download: >-
         native-zstd-state-@-sources.tar
       upload: >-
@@ -207,6 +214,9 @@ jobs:
     uses: ./.github/workflows/native-job.yml
     with:
       name: hermes-sdk
+      stage: hermes-sdk
+      sdk: ${{ inputs.sdk }}
+      stage_deps: ${{ toJSON(needs) }}
       download: >-
         native-hermes-state-@-sources.tar
       upload: >-
@@ -221,6 +231,9 @@ jobs:
     uses: ./.github/workflows/native-job.yml
     with:
       name: rocm-comgr
+      stage: rocm-comgr
+      sdk: ${{ inputs.sdk }}
+      stage_deps: ${{ toJSON(needs) }}
       download: >-
         native-rocm-state-@-sources.tar
         native-llvm21-state-@-sources.tar
@@ -235,6 +248,7 @@ jobs:
         node scripts/ci/linux-sdk.js rocm-hip-headers
 
   rocm-host:
+    if: inputs.sdk == 'none'
     needs: [rocm-comgr, linux-llvm]
     uses: ./.github/workflows/native-job.yml
     with:
@@ -248,6 +262,7 @@ jobs:
       run: scripts/run-bounded-native-ci.sh node scripts/run-native-ci.js stage rocm-host-sdk
 
   acpp-sdk:
+    if: inputs.sdk == 'none'
     needs: [acpp-sources, openmp-sdk, rocm-host, dpcpp-cuda-inputs, linux-llvm]
     uses: ./.github/workflows/native-job.yml
     with:
@@ -269,78 +284,38 @@ jobs:
         s="$MOM_NATIVE_CI_SUFFIX"
         node scripts/ci/seal.js bundle_sha256="$RUNNER_TEMP/native-linux-acpp-cuda-hip-sdk-$s.tar"
 
-  # Linux source-JIT: resources, then configure..link, proof fixture and static DPC++ in one job.
-  linux-jit-resources:
-    needs: [linux-sources, dpcpp-cuda-inputs, gnu-headers-linux]
+  # Static DPC++ runtime SDK with SYCL, Unified Runtime, adapters and loaders.
+  linux-dpcpp:
+    if: inputs.sdk == 'none'
+    needs: [linux-sources, dpcpp-cuda-inputs]
     uses: ./.github/workflows/native-job.yml
     with:
-      name: linux-jit-resources
+      name: linux-dpcpp
+      timeout: 150
       download: >-
         native-linux-sdk-state-@-sources.tar
         native-linux-dpcpp-cuda-inputs-@.tar
-        native-linux-gnu-headers-@.tar
       upload: >-
-        native-linux-jit-resources-@.tar
+        native-linux-dpcpp-static-@.tar
       pins: |
+        MOM_NATIVE_LINUX_SOURCE_BUNDLE_SHA256=${{ fromJSON(needs.linux-sources.outputs.json).bundle_sha256 }}
         MOM_NATIVE_LINUX_DPCPP_CUDA_BUNDLE_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).bundle_sha256 }}
         MOM_NATIVE_LINUX_DPCPP_CUDA_MANIFEST_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).manifest_sha256 }}
-      run: |
-        scripts/run-bounded-native-ci.sh node scripts/run-native-ci.js stage linux-jit-resources
-        node scripts/ci/linux-sdk.js linux-jit-resources-seal
-
-  linux-jit:
-    needs: [dpcpp-cuda-inputs, linux-jit-resources]
-    uses: ./.github/workflows/native-job.yml
-    with:
-      name: linux-jit
-      timeout: 330
-      download: >-
-        native-linux-sdk-state-@-sources.tar
-        native-linux-dpcpp-cuda-inputs-@.tar
-        native-linux-gnu-headers-@.tar
-        native-linux-jit-resources-@.tar
-      upload: >-
-        native-linux-jit-sdk-@-static-dpcpp.tar
-        native-linux-jit-runtime-proof-@.tar
-      pins: |
-        MOM_NATIVE_LINUX_DPCPP_CUDA_BUNDLE_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).bundle_sha256 }}
-        MOM_NATIVE_LINUX_DPCPP_CUDA_MANIFEST_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).manifest_sha256 }}
-      run: scripts/run-bounded-native-ci.sh node scripts/ci/linux-jit.js
-
-  linux-jit-runtime:
-    needs: [linux-jit]
-    uses: ./.github/workflows/native-job.yml
-    with:
-      name: linux-jit-runtime
-      timeout: 30
-      download: >-
-        native-linux-jit-runtime-proof-@.tar
-      diagnostics: native-linux-jit-runtime-failure-@=native-linux-jit-runtime-failure-@.tar
-      pins: |
-        MOM_NATIVE_LINUX_JIT_RUNTIME_PROOF_SHA256=${{ fromJSON(needs.linux-jit.outputs.json).proof_sha256 }}
-        MOM_NATIVE_LINUX_JIT_RUNTIME_RESULT_SHA256=${{ fromJSON(needs.linux-jit.outputs.json).result_sha256 }}
-        MOM_NATIVE_LINUX_JIT_RUNTIME_BUNDLE_SHA256=${{ fromJSON(needs.linux-jit.outputs.json).bundle_sha256 }}
-        MOM_NATIVE_LINUX_JIT_RUNTIME_BUNDLE_BYTES=${{ fromJSON(needs.linux-jit.outputs.json).bundle_bytes }}
-      run: |
-        node scripts/run-native-ci.js stage linux-jit-runtime-admit
-        export MOM_NATIVE_JIT_RUNTIME_FIXTURE="$(sed -n 's/^fixture_path=//p' "$GITHUB_OUTPUT")"
-        export MOM_NATIVE_JIT_RUNTIME_EXPECTED_SHA256="$MOM_NATIVE_LINUX_JIT_RUNTIME_PROOF_SHA256"
-        scripts/ci/linux-jit-runtime.sh run || { scripts/ci/linux-jit-runtime.sh bundle-evidence; exit 1; }
+      run: scripts/run-bounded-native-ci.sh node scripts/run-native-ci.js stage linux-dpcpp-static
 
   # Linux application: descriptor, Core and five GPU factories, assembly, runtime, packing.
   linux-descriptor:
-    needs: [linux-llvm, linux-sources, dpcpp-cuda-inputs, cuda-images, linux-jit, acpp-sources, acpp-sdk, hermes-sdk, rocm-host, openmp-sdk, zstd-sdk, io-openssl, gnu-headers-linux]
+    if: inputs.sdk == 'none'
+    needs: [linux-llvm, linux-sources, dpcpp-cuda-inputs, cuda-images, linux-dpcpp, acpp-sources, acpp-sdk, hermes-sdk, rocm-host, openmp-sdk, zstd-sdk, io-openssl]
     uses: ./.github/workflows/native-job.yml
     with:
       name: linux-descriptor
-      npm: true
       dev: node
       download: >-
         native-linux-sdk-state-@-sources.tar
         native-linux-dpcpp-cuda-inputs-@.tar
-        native-linux-gnu-headers-@.tar
         native-linux-cuda-images-@.tar
-        native-linux-jit-sdk-@-static-dpcpp.tar
+        native-linux-dpcpp-static-@.tar
         native-acpp-state-@-sources.tar
         native-linux-acpp-cuda-hip-sdk-@.tar
         native-linux-hermes-sdk-@.tar
@@ -351,6 +326,7 @@ jobs:
       upload: >-
         native-linux-sdk-descriptor-@.tar
       pins: |
+        MOM_NATIVE_LINUX_DPCPP_STATIC_BUNDLE_SHA256=${{ fromJSON(needs.linux-dpcpp.outputs.json).bundle_sha256 }}
         MOM_NATIVE_LINUX_LLVM_SDK_HANDOFF_SHA256=${{ fromJSON(needs.linux-llvm.outputs.json).llvm_sdk_handoff_sha256 }}
         MOM_NATIVE_LINUX_DPCPP_CUDA_BUNDLE_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).bundle_sha256 }}
         MOM_NATIVE_LINUX_DPCPP_CUDA_MANIFEST_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).manifest_sha256 }}
@@ -358,18 +334,17 @@ jobs:
 
   # Each producer needs its own job output so assembly can verify all six archive hashes.
   component-core:
-    needs: [linux-descriptor]
+    if: inputs.sdk == 'none'
+    needs: [linux-descriptor, linux-dpcpp]
     uses: ./.github/workflows/native-job.yml
     with:
       name: component-core
-      npm: true
       dev: node
       download: &component-inputs >-
         native-linux-sdk-state-@-sources.tar
         native-linux-dpcpp-cuda-inputs-@.tar
-        native-linux-gnu-headers-@.tar
         native-linux-cuda-images-@.tar
-        native-linux-jit-sdk-@-static-dpcpp.tar
+        native-linux-dpcpp-static-@.tar
         native-acpp-state-@-sources.tar
         native-linux-acpp-cuda-hip-sdk-@.tar
         native-linux-hermes-sdk-@.tar
@@ -381,95 +356,106 @@ jobs:
       upload: >-
         native-linux-component-core-@.tar
       diagnostics: native-linux-component-core-diagnostics-@=/tmp/mom-native-linux-component-core-@/logs
-      pins: MOM_NATIVE_COMPONENT_PROFILE=core
+      pins: |
+        MOM_NATIVE_LINUX_DPCPP_STATIC_BUNDLE_SHA256=${{ fromJSON(needs.linux-dpcpp.outputs.json).bundle_sha256 }}
+        MOM_NATIVE_COMPONENT_PROFILE=core
       run: &build-component |
         export NATIVE_PROFILE="$MOM_NATIVE_COMPONENT_PROFILE" MOM_NATIVE_COMPONENT_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH"
         scripts/run-bounded-native-ci.sh node scripts/run-native-ci.js stage linux-native-component "$NATIVE_PROFILE"
         node scripts/ci/linux-application.js component-seal
 
   component-acpp-cuda:
-    needs: [linux-descriptor]
+    if: inputs.sdk == 'none'
+    needs: [linux-descriptor, linux-dpcpp]
     uses: ./.github/workflows/native-job.yml
     with:
       name: component-acpp-cuda
-      npm: true
       dev: node
       download: *component-inputs
       upload: >-
         native-linux-component-acpp-cuda-@.tar
       diagnostics: native-linux-component-acpp-cuda-diagnostics-@=/tmp/mom-native-linux-component-acpp-cuda-@/logs
-      pins: MOM_NATIVE_COMPONENT_PROFILE=acpp-cuda
+      pins: |
+        MOM_NATIVE_LINUX_DPCPP_STATIC_BUNDLE_SHA256=${{ fromJSON(needs.linux-dpcpp.outputs.json).bundle_sha256 }}
+        MOM_NATIVE_COMPONENT_PROFILE=acpp-cuda
       run: *build-component
 
   component-acpp-hip:
-    needs: [linux-descriptor]
+    if: inputs.sdk == 'none'
+    needs: [linux-descriptor, linux-dpcpp]
     uses: ./.github/workflows/native-job.yml
     with:
       name: component-acpp-hip
-      npm: true
       dev: node
       download: *component-inputs
       upload: >-
         native-linux-component-acpp-hip-@.tar
       diagnostics: native-linux-component-acpp-hip-diagnostics-@=/tmp/mom-native-linux-component-acpp-hip-@/logs
-      pins: MOM_NATIVE_COMPONENT_PROFILE=acpp-hip
+      pins: |
+        MOM_NATIVE_LINUX_DPCPP_STATIC_BUNDLE_SHA256=${{ fromJSON(needs.linux-dpcpp.outputs.json).bundle_sha256 }}
+        MOM_NATIVE_COMPONENT_PROFILE=acpp-hip
       run: *build-component
 
   component-dpcpp:
-    needs: [linux-descriptor]
+    if: inputs.sdk == 'none'
+    needs: [linux-descriptor, linux-dpcpp]
     uses: ./.github/workflows/native-job.yml
     with:
       name: component-dpcpp
-      npm: true
       dev: node
       download: *component-inputs
       upload: >-
         native-linux-component-dpcpp-@.tar
       diagnostics: native-linux-component-dpcpp-diagnostics-@=/tmp/mom-native-linux-component-dpcpp-@/logs
-      pins: MOM_NATIVE_COMPONENT_PROFILE=dpcpp
+      pins: |
+        MOM_NATIVE_LINUX_DPCPP_STATIC_BUNDLE_SHA256=${{ fromJSON(needs.linux-dpcpp.outputs.json).bundle_sha256 }}
+        MOM_NATIVE_COMPONENT_PROFILE=dpcpp
       run: *build-component
 
   component-dpcpp-opencl:
-    needs: [linux-descriptor]
+    if: inputs.sdk == 'none'
+    needs: [linux-descriptor, linux-dpcpp]
     uses: ./.github/workflows/native-job.yml
     with:
       name: component-dpcpp-opencl
-      npm: true
       dev: node
       download: *component-inputs
       upload: >-
         native-linux-component-dpcpp-opencl-@.tar
       diagnostics: native-linux-component-dpcpp-opencl-diagnostics-@=/tmp/mom-native-linux-component-dpcpp-opencl-@/logs
-      pins: MOM_NATIVE_COMPONENT_PROFILE=dpcpp-opencl
+      pins: |
+        MOM_NATIVE_LINUX_DPCPP_STATIC_BUNDLE_SHA256=${{ fromJSON(needs.linux-dpcpp.outputs.json).bundle_sha256 }}
+        MOM_NATIVE_COMPONENT_PROFILE=dpcpp-opencl
       run: *build-component
 
   component-oneapi:
-    needs: [linux-descriptor]
+    if: inputs.sdk == 'none'
+    needs: [linux-descriptor, linux-dpcpp]
     uses: ./.github/workflows/native-job.yml
     with:
       name: component-oneapi
-      npm: true
       dev: node
       download: *component-inputs
       upload: >-
         native-linux-component-oneapi-@.tar
       diagnostics: native-linux-component-oneapi-diagnostics-@=/tmp/mom-native-linux-component-oneapi-@/logs
-      pins: MOM_NATIVE_COMPONENT_PROFILE=oneapi
+      pins: |
+        MOM_NATIVE_LINUX_DPCPP_STATIC_BUNDLE_SHA256=${{ fromJSON(needs.linux-dpcpp.outputs.json).bundle_sha256 }}
+        MOM_NATIVE_COMPONENT_PROFILE=oneapi
       run: *build-component
 
   linux-application:
-    needs: [linux-descriptor, component-core, component-acpp-cuda, component-acpp-hip, component-dpcpp, component-dpcpp-opencl, component-oneapi]
+    if: inputs.sdk == 'none'
+    needs: [linux-descriptor, linux-dpcpp, component-core, component-acpp-cuda, component-acpp-hip, component-dpcpp, component-dpcpp-opencl, component-oneapi]
     uses: ./.github/workflows/native-job.yml
     with:
       name: linux-application
-      npm: true
       dev: node
       download: >-
         native-linux-sdk-state-@-sources.tar
         native-linux-dpcpp-cuda-inputs-@.tar
-        native-linux-gnu-headers-@.tar
         native-linux-cuda-images-@.tar
-        native-linux-jit-sdk-@-static-dpcpp.tar
+        native-linux-dpcpp-static-@.tar
         native-acpp-state-@-sources.tar
         native-linux-acpp-cuda-hip-sdk-@.tar
         native-linux-hermes-sdk-@.tar
@@ -489,6 +475,7 @@ jobs:
         native-linux-application-build-@.tar
       diagnostics: native-linux-application-diagnostics-@=native-linux-application-*diagnostics-@.log
       pins: |
+        MOM_NATIVE_LINUX_DPCPP_STATIC_BUNDLE_SHA256=${{ fromJSON(needs.linux-dpcpp.outputs.json).bundle_sha256 }}
         MOM_NATIVE_LINUX_COMPONENT_CORE_SHA256=${{ fromJSON(needs.component-core.outputs.json).bundle_sha256 }}
         MOM_NATIVE_LINUX_COMPONENT_ACPP_CUDA_SHA256=${{ fromJSON(needs.component-acpp-cuda.outputs.json).bundle_sha256 }}
         MOM_NATIVE_LINUX_COMPONENT_ACPP_HIP_SHA256=${{ fromJSON(needs.component-acpp-hip.outputs.json).bundle_sha256 }}
@@ -501,6 +488,7 @@ jobs:
         node scripts/ci/linux-application.js application-bind
 
   linux-runtime:
+    if: inputs.sdk == 'none'
     needs: linux-application
     uses: ./.github/workflows/test-native-release.yml
     with:
@@ -508,6 +496,7 @@ jobs:
       expected_sha256: ${{ fromJSON(needs.linux-application.outputs.json).sha256 }}
 
   linux-pack:
+    if: inputs.sdk == 'none'
     needs: linux-application
     uses: ./.github/workflows/pack-native-application.yml
     with:
@@ -517,6 +506,7 @@ jobs:
       build_handoff_sha256: ${{ fromJSON(needs.linux-application.outputs.json).build_handoff_sha256 }}
 
   linux-packed-runtime:
+    if: inputs.sdk == 'none'
     needs: linux-pack
     uses: ./.github/workflows/test-native-release.yml
     with:
@@ -526,6 +516,7 @@ jobs:
 
   # Windows: MSVC Core and controller SDKs on Windows runners; everything else cross-builds on Linux.
   windows-core:
+    if: inputs.sdk == 'none'
     runs-on: windows-2022
     timeout-minutes: 60
     env:
@@ -561,6 +552,7 @@ jobs:
           retention-days: 3
 
   windows-controller:
+    if: inputs.sdk == 'none'
     needs: hermes-sources
     runs-on: windows-2022
     timeout-minutes: 60
@@ -612,38 +604,13 @@ jobs:
           overwrite: true
           retention-days: 3
 
-  windows-jit-resources:
-    needs: [linux-sources, dpcpp-cuda-inputs, gnu-headers-windows, linux-jit-resources]
-    uses: ./.github/workflows/native-job.yml
-    with:
-      name: windows-jit-resources
-      timeout: 30
-      download: >-
-        native-linux-sdk-state-@-sources.tar
-        native-linux-dpcpp-cuda-inputs-@.tar
-        native-linux-jit-resources-@.tar
-        native-windows-gnu-headers-@.tar
-      upload: >-
-        mom-native-windows-jit-resources-@.tar
-      pins: |
-        MOM_NATIVE_LINUX_SOURCE_BUNDLE_SHA256=${{ fromJSON(needs.linux-sources.outputs.json).bundle_sha256 }}
-        MOM_NATIVE_LINUX_DPCPP_CUDA_BUNDLE_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).bundle_sha256 }}
-        MOM_NATIVE_LINUX_DPCPP_CUDA_MANIFEST_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).manifest_sha256 }}
-        MOM_NATIVE_LINUX_JIT_RESOURCES_BUNDLE_SHA256=${{ fromJSON(needs.linux-jit-resources.outputs.json).resources_bundle_sha256 }}
-        MOM_NATIVE_LINUX_JIT_RESOURCES_RESULT_SHA256=${{ fromJSON(needs.linux-jit-resources.outputs.json).resources_result_sha256 }}
-        MOM_NATIVE_LINUX_JIT_RESOURCES_MANIFEST_SHA256=${{ fromJSON(needs.linux-jit-resources.outputs.json).resources_manifest_sha256 }}
-        MOM_NATIVE_WINDOWS_GNU_BUNDLE_SHA256=${{ fromJSON(needs.gnu-headers-windows.outputs.json).windows_bundle_sha256 }}
-        MOM_NATIVE_WINDOWS_GNU_RESULT_SHA256=${{ fromJSON(needs.gnu-headers-windows.outputs.json).windows_result_sha256 }}
-        MOM_NATIVE_WINDOWS_GNU_COPYRIGHTS_SHA256=${{ fromJSON(needs.gnu-headers-windows.outputs.json).windows_copyrights_sha256 }}
-      run: node scripts/ci/linux-sdk.js windows-jit-resources
-
   windows-llvm:
+    if: inputs.sdk == 'none'
     needs: [windows-controller, linux-llvm]
     uses: ./.github/workflows/native-job.yml
     with:
       name: windows-llvm
       timeout: 330
-      npm: true
       apt: 7zip msitools
       dev: oneapi
       download: >-
@@ -659,46 +626,17 @@ jobs:
         MOM_NATIVE_LINUX_LLVM_TOOLS_HANDOFF_SHA256=${{ fromJSON(needs.linux-llvm.outputs.json).tools_handoff_sha256 }}
       run: scripts/run-bounded-native-ci.sh node scripts/ci/windows-llvm.js
 
-  windows-jit:
-    needs: [windows-jit-resources, linux-sources, dpcpp-cuda-inputs, windows-controller, linux-llvm]
-    uses: ./.github/workflows/native-job.yml
-    with:
-      name: windows-jit
-      timeout: 330
-      npm: true
-      apt: 7zip msitools
-      dev: oneapi
-      download: >-
-        native-linux-sdk-state-@-sources.tar
-        native-linux-dpcpp-cuda-inputs-@.tar
-        native-windows-controller-hermes-@.tar
-        native-linux-llvm-tools-@.tar
-        mom-native-windows-jit-resources-@.tar
-      upload: >-
-        native-windows-jit-sdk-@-link.tar
-      pins: |
-        MOM_NATIVE_WINDOWS_JIT_SOURCE_BUNDLE_SHA256=${{ fromJSON(needs.linux-sources.outputs.json).bundle_sha256 }}
-        MOM_NATIVE_WINDOWS_JIT_DPCPP_BUNDLE_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).bundle_sha256 }}
-        MOM_NATIVE_WINDOWS_JIT_DPCPP_MANIFEST_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).manifest_sha256 }}
-        MOM_NATIVE_WINDOWS_JIT_RESOURCES_BUNDLE_SHA256=${{ fromJSON(needs.windows-jit-resources.outputs.json).resources_bundle_sha256 }}
-        MOM_NATIVE_WINDOWS_CONTROLLER_HERMES_BUNDLE_SHA256=${{ needs.windows-controller.outputs.hermes_bundle_sha256 }}
-        MOM_NATIVE_WINDOWS_CONTROLLER_HERMES_HANDOFF_SHA256=${{ needs.windows-controller.outputs.hermes_handoff_sha256 }}
-        MOM_NATIVE_LINUX_LLVM_TOOLS_BUNDLE_SHA256=${{ fromJSON(needs.linux-llvm.outputs.json).tools_bundle_sha256 }}
-        MOM_NATIVE_LINUX_LLVM_TOOLS_HANDOFF_SHA256=${{ fromJSON(needs.linux-llvm.outputs.json).tools_handoff_sha256 }}
-      run: scripts/run-bounded-native-ci.sh node scripts/ci/windows-jit.js chain
-
   windows-dpcpp:
-    needs: [windows-jit, linux-sources, dpcpp-cuda-inputs, windows-controller, hermes-sdk, linux-llvm]
+    if: inputs.sdk == 'none'
+    needs: [linux-sources, dpcpp-cuda-inputs, windows-controller, hermes-sdk, linux-llvm]
     uses: ./.github/workflows/native-job.yml
     with:
       name: windows-dpcpp
-      npm: true
       apt: 7zip msitools
       dev: oneapi
       download: >-
         native-linux-sdk-state-@-sources.tar
         native-linux-dpcpp-cuda-inputs-@.tar
-        native-windows-jit-sdk-@-link.tar
         native-linux-llvm-tools-@.tar
         native-windows-controller-io-@.tar
         native-windows-controller-hermes-@.tar
@@ -709,7 +647,6 @@ jobs:
         MOM_NATIVE_WINDOWS_DPCPP_STATIC_SOURCE_BUNDLE_SHA256=${{ fromJSON(needs.linux-sources.outputs.json).bundle_sha256 }}
         MOM_NATIVE_WINDOWS_DPCPP_STATIC_DPCPP_BUNDLE_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).bundle_sha256 }}
         MOM_NATIVE_WINDOWS_DPCPP_STATIC_DPCPP_MANIFEST_SHA256=${{ fromJSON(needs.dpcpp-cuda-inputs.outputs.json).manifest_sha256 }}
-        MOM_NATIVE_WINDOWS_DPCPP_STATIC_JIT_BUNDLE_SHA256=${{ fromJSON(needs.windows-jit.outputs.json).state_bundle_sha256 }}
         MOM_NATIVE_WINDOWS_DPCPP_STATIC_IO_BUNDLE_SHA256=${{ needs.windows-controller.outputs.io_bundle_sha256 }}
         MOM_NATIVE_WINDOWS_DPCPP_STATIC_IO_HANDOFF_SHA256=${{ needs.windows-controller.outputs.io_handoff_sha256 }}
         MOM_NATIVE_WINDOWS_DPCPP_STATIC_LINUX_HERMES_BUNDLE_SHA256=${{ fromJSON(needs.hermes-sdk.outputs.json).bundle_sha256 }}
@@ -726,11 +663,11 @@ jobs:
         node scripts/ci/windows-dpcpp.js seal
 
   windows-gpu-oneapi:
+    if: inputs.sdk == 'none'
     needs: [linux-sources, dpcpp-cuda-inputs, linux-llvm]
     uses: ./.github/workflows/native-job.yml
     with:
       name: windows-gpu-oneapi
-      npm: true
       apt: cmake ninja-build python3 binutils 7zip msitools
       dev: oneapi
       download: >-
@@ -749,11 +686,11 @@ jobs:
       run: &build-windows-gpu MOM_NATIVE_WINDOWS_GPU_DEADLINE_EPOCH="$MOM_CI_DEADLINE_EPOCH" scripts/run-bounded-native-ci.sh node scripts/run-native-windows-gpu-ci.js "$MOM_NATIVE_WINDOWS_GPU_PROFILE"
 
   windows-gpu-dpcpp:
+    if: inputs.sdk == 'none'
     needs: [linux-sources, dpcpp-cuda-inputs, linux-llvm, cuda-images]
     uses: ./.github/workflows/native-job.yml
     with:
       name: windows-gpu-dpcpp
-      npm: true
       apt: cmake ninja-build python3 binutils 7zip msitools
       download: >-
         native-linux-sdk-state-@-sources.tar
@@ -773,11 +710,11 @@ jobs:
       run: *build-windows-gpu
 
   windows-gpu-dpcpp-opencl:
+    if: inputs.sdk == 'none'
     needs: [linux-sources, dpcpp-cuda-inputs, linux-llvm]
     uses: ./.github/workflows/native-job.yml
     with:
       name: windows-gpu-dpcpp-opencl
-      npm: true
       apt: cmake ninja-build python3 binutils 7zip msitools
       download: >-
         native-linux-sdk-state-@-sources.tar
@@ -795,11 +732,11 @@ jobs:
       run: *build-windows-gpu
 
   windows-gpu-acpp-cuda:
+    if: inputs.sdk == 'none'
     needs: [linux-sources, acpp-sources, acpp-sdk, linux-llvm, dpcpp-cuda-inputs, cuda-images]
     uses: ./.github/workflows/native-job.yml
     with:
       name: windows-gpu-acpp-cuda
-      npm: true
       apt: cmake ninja-build python3 binutils 7zip msitools
       download: >-
         native-linux-sdk-state-@-sources.tar
@@ -826,11 +763,11 @@ jobs:
       run: *build-windows-gpu
 
   windows-gpu-acpp-hip:
+    if: inputs.sdk == 'none'
     needs: [linux-sources, acpp-sources, acpp-sdk, linux-llvm, rocm-comgr]
     uses: ./.github/workflows/native-job.yml
     with:
       name: windows-gpu-acpp-hip
-      npm: true
       apt: cmake ninja-build python3 binutils 7zip msitools
       download: >-
         native-linux-sdk-state-@-sources.tar
@@ -855,11 +792,11 @@ jobs:
       run: *build-windows-gpu
 
   windows-host:
+    if: inputs.sdk == 'none'
     needs: [windows-llvm, windows-controller, linux-llvm, linux-sources, dpcpp-cuda-inputs, rocm-sources, acpp-sources, rocm-comgr]
     uses: ./.github/workflows/native-job.yml
     with:
       name: windows-host
-      npm: true
       apt: 7zip msitools unzip
       dev: oneapi
       download: >-
@@ -897,11 +834,11 @@ jobs:
         node scripts/ci/windows-host.js seal
 
   windows-application:
+    if: inputs.sdk == 'none'
     needs: [windows-core, windows-dpcpp, windows-host, windows-controller, hermes-sdk, linux-llvm, dpcpp-cuda-inputs, linux-sources, rocm-comgr, cuda-images, windows-gpu-oneapi, windows-gpu-dpcpp, windows-gpu-dpcpp-opencl, windows-gpu-acpp-cuda, windows-gpu-acpp-hip]
     uses: ./.github/workflows/native-job.yml
     with:
       name: windows-application
-      npm: true
       apt: 7zip msitools unzip
       dev: oneapi
       download: >-
@@ -953,6 +890,7 @@ jobs:
         node scripts/ci/windows-application.js seal
 
   windows-runtime:
+    if: inputs.sdk == 'none'
     needs: windows-application
     uses: ./.github/workflows/test-native-release.yml
     with:
@@ -960,6 +898,7 @@ jobs:
       expected_sha256: ${{ fromJSON(needs.windows-application.outputs.json).executable_sha256 }}
 
   windows-pack:
+    if: inputs.sdk == 'none'
     needs: windows-application
     uses: ./.github/workflows/pack-native-application.yml
     with:
@@ -969,6 +908,7 @@ jobs:
       build_handoff_sha256: ${{ fromJSON(needs.windows-application.outputs.json).build_handoff_sha256 }}
 
   windows-packed-runtime:
+    if: inputs.sdk == 'none'
     needs: windows-pack
     uses: ./.github/workflows/test-native-release.yml
     with:
@@ -977,7 +917,8 @@ jobs:
       expected_sha256: ${{ needs.windows-pack.outputs.executable_sha256 }}
 
   package-linux:
-    needs: [source, engineering, linux-jit-runtime, linux-application, linux-runtime, linux-pack, linux-packed-runtime, windows-application, windows-runtime, windows-pack, windows-packed-runtime]
+    if: inputs.sdk == 'none'
+    needs: [source, engineering, linux-application, linux-runtime, linux-pack, linux-packed-runtime, windows-application, windows-runtime, windows-pack, windows-packed-runtime]
     uses: ./.github/workflows/package-native-application.yml
     with:
       platform: linux
@@ -987,7 +928,8 @@ jobs:
       original_handoff_sha256: ${{ fromJSON(needs.linux-application.outputs.json).build_handoff_sha256 }}
 
   package-windows:
-    needs: [source, engineering, linux-jit-runtime, linux-application, linux-runtime, linux-pack, linux-packed-runtime, windows-application, windows-runtime, windows-pack, windows-packed-runtime]
+    if: inputs.sdk == 'none'
+    needs: [source, engineering, linux-application, linux-runtime, linux-pack, linux-packed-runtime, windows-application, windows-runtime, windows-pack, windows-packed-runtime]
     uses: ./.github/workflows/package-native-application.yml
     with:
       platform: win32

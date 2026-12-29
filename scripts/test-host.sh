@@ -96,8 +96,6 @@ build_run beamhash3-scatter -UNDEBUG -I "$out" "$root/tests/native/beamhash3-sca
 extract_cpp beam_workgroup_helpers.inc sycl/lib-internal.h 'inline bool mom_parse_env_ulong(' \
   'inline std::optional<bool> mom_env_flag(' 'inline bool sycl_local_memory_fits(' \
   'inline bool sycl_workgroup_fits(' 'inline unsigned sycl_default_workgroup('
-extract_cpp beamhash3_workgroup.inc sycl/beamhash3/layout.inc 'inline bool beam_compact_enabled(' \
-  'inline unsigned beam_env_workgroup(' 'unsigned beamhash3_workgroup('
 build_run beamhash3-admission -UNDEBUG -I "$out" "$root/tests/native/beamhash3-admission.cpp"
 set_profile_flags acpp-cuda
 build_run beamhash3-admission-acpp-cuda -UNDEBUG "${profile_flags[@]}" -I "$out" \
@@ -113,6 +111,7 @@ build_run ethash-keccak -UNDEBUG -I "$root/xmrig" "$root/tests/native/ethash-kec
 build_run ethash-dag-words -UNDEBUG -I "$out" "$root/tests/native/ethash-dag-words.cpp"
 extract_cpp etchash_resolve_epochs.inc sycl/etchash/state.inc '  void resolve_epochs('
 build_run etchash-epoch -UNDEBUG -I "$out" "$root/tests/native/etchash-epoch.cpp"
+build_run job-refusal -UNDEBUG -std=c++20 "$root/tests/native/job-refusal.cpp"
 # Etchash's AdaptiveCpp CUDA search kernels on host work-groups. The test defines the SYCL subset it uses, so its SYCL
 # header stays empty; the kernels read DAG words through vector types.
 etchash_search=etchash-search
@@ -138,6 +137,12 @@ build_run device-state -pthread "$root/tests/native/device-state.cpp"
 build_run pow-intensity "$root/tests/native/pow-intensity.cpp"
 build_run c29-cycle "$root/tests/native/c29-cycle.cpp"
 build_run c29-recovery-range "$root/tests/native/c29-recovery-range.cpp"
+mkdir -p "$out/c29-teardown"
+extract_cpp c29-teardown/env_flag.inc sycl/lib-internal.h 'inline std::optional<bool> mom_env_flag('
+extract_cpp c29-teardown/cleanup.inc sycl/lib-internal.h \
+  'inline void sycl_log_cleanup_exception(' 'inline void sycl_cleanup_noexcept('
+extract_cpp c29-teardown/teardown.inc sycl/c29/state.inc '  ~C29State('
+build_run c29-state-teardown -UNDEBUG -I "$out/c29-teardown" "$root/tests/native/c29-state-teardown.cpp"
 build_run job-boundary -I "$root/native" "$root/tests/native/job-boundary.cpp"
 build_run hashrate-sampling "$root/tests/native/hashrate-sampling.cpp"
 build_run walahash-fixed-acpp -std=c++20 -Wno-unknown-pragmas -Wno-unused-function \
@@ -146,30 +151,34 @@ build_run walahash-fixed-dpcpp -std=c++20 -Wno-unknown-pragmas -Wno-unused-funct
   -DTEST_WALAHASH_DPCPP "$root/tests/native/walahash-fixed.cpp"
 
 build_run progpow-epoch "$root/tests/native/progpow-epoch.cpp"
-extract_cpp kawpow_bundle_key.inc sycl/kawpow/state.inc '  static bool bundle_key_eq(' \
-  '  void ensure_period_bundle('
-build_run kawpow-bundle-key -UNDEBUG -pthread -I "$out" "$root/tests/native/kawpow-bundle-key.cpp"
-# The AdaptiveCpp CUDA worker's ProgPoW search form: the production gate and device search on mocked sub-groups.
+# The ProgPoW period bundle cache and the AdaptiveCpp CUDA worker's search form: the production gate, bundle key and
+# device search on mocked sub-groups.
 form=kawpow-search-form
 mkdir -p "$out/$form.inc"
+extract_cpp "$form.inc/bundle_cache.inc" sycl/kawpow/state.inc '  void ensure_period_bundle('
 extract_cpp "$form.inc/fast_mod.inc" sycl/lib-internal.h 'struct FastModData {'
 printf ';\n' >> "$out/$form.inc/fast_mod.inc"
 extract_cpp "$form.inc/fast_mod_helpers.inc" sycl/lib-internal.h 'inline uint32_t mom_clz32(' \
   'inline FastModData make_fast_mod_data(' 'inline uint32_t fast_mod_dev('
 cat "$out/$form.inc/fast_mod_helpers.inc" >> "$out/$form.inc/fast_mod.inc"
-extract_cpp "$form.inc/env_flag.inc" sycl/lib-internal.h 'inline std::optional<bool> mom_env_flag('
+extract_cpp "$form.inc/env_flag.inc" sycl/lib-internal.h 'inline std::optional<bool> mom_env_flag(' \
+  'inline bool mom_parse_env_ulong(' 'inline bool mom_parse_env_u32('
 extract_cpp "$form.inc/stream_dag.inc" sycl/nvidia-features.h 'constexpr bool kawpow_stream_dag(' \
-  'constexpr bool kawpow_overlap_form(' 'constexpr bool kawpow_overlap_cold_words(' 'constexpr bool meowpow_workgroup_256('
-extract_cpp "$form.inc/overlap_gate.inc" sycl/kawpow/state.inc 'static bool kawpow_overlap_search(' \
-  'static bool kawpow_stream_dag_load(' 'static bool kawpow_cold_words(' 'static bool kawpow_meowpow_workgroup_256('
+  'constexpr bool kawpow_overlap_form(' 'constexpr bool kawpow_overlap_cold_words(' \
+  'constexpr bool kawpow_guarded_dag(' 'constexpr bool meowpow_workgroup_256('
+extract_cpp "$form.inc/overlap_gate.inc" sycl/kawpow/state.inc 'static std::optional<unsigned> kawpow_form_override(' \
+  'static unsigned kawpow_form(' 'static uint32_t kawpow_l2_keep_pages(' 'static unsigned kawpow_default_workgroup('
 set_profile_flags acpp-cuda
-build_run "$form" -UNDEBUG -Wno-unknown-pragmas -Wno-unused-function "${profile_flags[@]}" -I "$out/$form.inc" \
+build_run "$form" -UNDEBUG -pthread -Wno-unknown-pragmas -Wno-unused-function "${profile_flags[@]}" -I "$out/$form.inc" \
   "$root/tests/native/$form.cpp"
 
 build_run pearlhash-seed "$root/tests/reference/pearlhash-seed.cpp"
 build_run pearlhash-jackpot "$root/tests/native/pearlhash-jackpot.cpp"
 build_run pearlhash-plain-proof "$root/tests/native/pearlhash-plain-proof.cpp"
 build_run pearlhash-v4 "$root/tests/native/pearlhash-v4.cpp"
+extract_cpp pearlhash_v4_claims.inc sycl/pearlhash/v4-dispatch.inc '  bool claim_stale(' \
+  '  static size_t drop_missed(' '  void submit(' '  int take_claims('
+build_run pearlhash-v4-claims -UNDEBUG -pthread -I "$out" "$root/tests/native/pearlhash-v4-claims.cpp"
 
 # Intel geometry, large-GRF and exchange policy under every backend profile. Its own include
 # directory keeps the test-only SYCL property-header stub away from the other fixtures.
@@ -192,6 +201,7 @@ extract_cpp "$geometry/usm_owner.inc" sycl/lib-internal.h \
 printf ';\n' >> "$out/$geometry/usm_owner.inc"
 extract_cpp "$geometry/usm_alloc.inc" sycl/lib-internal.h \
   'UsmPtr<T> mom_usm_alloc(' 'inline void mom_clear_async_errors('
+grep -m1 '^constexpr std::uint32_t kMaxHostEdges = ' "$root/sycl/c30/c30.cpp" > "$out/$geometry/c30_host_edges.inc"
 extract_cpp "$geometry/c30_device_memory.inc" sycl/c30/c30.cpp 'struct DeviceMemory {'
 printf ';\n' >> "$out/$geometry/c30_device_memory.inc"
 extract_cpp "$geometry/kawpow_exchange_policy.inc" sycl/kawpow/state.inc \
@@ -218,8 +228,11 @@ extract_cpp "$zelhash/zelhash_compact_store.inc" sycl/zelhash/layout.inc \
   'inline void dense_l0_store_compact('
 extract_cpp "$zelhash/zelhash_recovery_leaf.inc" sycl/zelhash/recovery.inc \
   '        if (lid < PROOF && valid[0]) {'
+extract_cpp "$zelhash/in_order_state.inc" sycl/lib-internal.h 'inline sycl::property_list mom_in_order_properties(' \
+  'struct MomInOrderState {'
+printf ';\n' >> "$out/$zelhash/in_order_state.inc"
 extract_cpp "$zelhash/zelhash_state.inc" sycl/zelhash/state.inc 'unsigned zelhash_slot_capacity(' \
-  'static unsigned zelhash_configured_slots(' 'class State {'
+  'static unsigned zelhash_configured_slots(' 'class State : public MomInOrderState {'
 printf ';\n' >> "$out/$zelhash/zelhash_state.inc"
 extract_cpp "$zelhash/usm_ptr.inc" sycl/lib-internal.h 'class UsmPtr {'
 printf ';\n' >> "$out/$zelhash/usm_ptr.inc"
@@ -286,7 +299,7 @@ extract_cpp "$equihash_ranges/launch_layout.inc" sycl/equihash192-7/layout.h 'st
 for declaration in staged_arena launch_layout; do printf ';\n' >> "$out/$equihash_ranges/$declaration.inc"; done
 extract_cpp "$equihash_ranges/members.inc" sycl/equihash192-7/session.h \
   '  static constexpr bool cuda_ranges_sm(' '  static constexpr bool cuda_wide_ranges_sm(' \
-  '  static constexpr unsigned cuda_range_partitions('
+  '  static constexpr unsigned cuda_range_partitions(' '  static constexpr unsigned cuda_cached_partitions('
 build_run "$equihash_ranges-acpp-cuda" -std=c++20 -pthread -Wno-unknown-pragmas "${profile_flags[@]}" \
   -I "$out/$equihash_ranges" "$root/tests/native/equihash192-7-ranges.cpp"
 extract_cpp local_memory_fits.inc sycl/lib-internal.h 'inline bool sycl_local_memory_fits('
@@ -361,6 +374,8 @@ build_run nexapow-fixed-base "$root/tests/native/nexapow-fixed-base.cpp"
 build_run nexapow-glv "$root/tests/native/nexapow-glv.cpp"
 build_run cpu-scheduling -std=c++20 "$root/tests/native/cpu-scheduling.cpp"
 build_run verthash-data -std=c++20 -pthread "$root/tests/native/verthash-data.cpp"
+build_run hamsi-table -std=c++20 "$root/tests/native/hamsi-table.cpp" \
+  "$root/xmrig/crypto/ghostrider/sph_hamsi_table.cpp"
 
 commit3=sycl-commit3-fixes
 mkdir -p "$out/$commit3"

@@ -48,13 +48,8 @@ su - user <<EOF\n\
 cd /root/mom # su - resets to home dir and we need to keep /root/mom pwd\n\
 . /opt/intel/oneapi/setvars.sh >/dev/null\n\
 export MOM_DPCPP_ROOT=/opt/dpcpp\n\
-# The combined mom.node is linked by the nightly clang, so at RUNTIME it must load the\n\
-# nightly libsycl.so.9 AND its libsycl-jit.so (kawpow CUDA JIT), not oneAPIs same-soname\n\
-# libs that setvars just put on the path. The heredoc is unquoted, so \$LD_LIBRARY_PATH on\n\
-# the sudo line below is expanded by the ROOT shell (oneAPI dirs, no /opt/dpcpp); the inner\n\
-# export here does not reach it. So the sudo line prepends /opt/dpcpp/lib literally too --\n\
-# otherwise dlopen(libsycl-jit.so) finds oneAPIs clang-22 lib and the kawpow JIT fails\n\
-# (Device linking: missing clang/22 libclc) and silently falls back to the ~3x slower kernel.\n\
+# The nightly linker needs its matching libsycl.so.9 before the oneAPI runtime.\n\
+# The root shell expands the heredoc, so the sudo command prepends this path too.\n\
 export LD_LIBRARY_PATH=/opt/dpcpp/lib:$LD_LIBRARY_PATH\n\
 export MOM_PORTABLE_BUILD="$portable_build"\n\
 export MOM_PERF_SAMPLES="${MOM_PERF_SAMPLES:-}"\n\

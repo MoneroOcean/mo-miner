@@ -5,8 +5,10 @@
 // individual C/C++ translation units; links and all admission checks remain owned by the producer.
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto"),
   { spawnSync } = require("node:child_process");
-const { checkBuild, containsBuildPath, fileHash, sortedBuildEntries, buildDependencies, boundedInteger, isSha256,
-  boundedArray, isRecord } = require("./build-source-inputs");
+const { isPlainFile, isPlainDirectory, checkBuild, containsBuildPath, buildPathsOverlap, fileHash,
+  sortedBuildEntries, buildTree, buildDependencies, boundedInteger, isSha256, boundedArray, isRecord, sha256Text: digest,
+  scriptIdentity } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
 
 const MAX_COMMANDS = 65536, MAX_ARGS = 65536, MAX_FILES = 200000, MAX_JSON = 8 << 20;
 const generatedSuffix = /\.(?:c|cc|cpp|cxx|cuh|h|hh|hpp|hxx|inc|inl|ipp)$/i;
@@ -32,12 +34,11 @@ const orchestrationEnvironment = new Set([ "MOM_NATIVE_BUILD_OUTPUT", "MOM_NATIV
  * signature: string, base: {sourceSha256: string, generatedHashes: Array<[string, string]>}, slot: string,
  * id: string, objectKey: string, cacheHit: boolean, dependencies: Array<{path: string, sha256: string}>,
  * startedAt: number, status?: number | null, stdout?: string, stderr?: string, error?: string,
- * signal?: NodeJS.Signals | null, objectSha256?: string, depfileSha256?: string}} NormalizedCommand */
-/** @param {string | Buffer} value */ const digest = value => crypto.createHash("sha256").update(value).digest("hex");
+ * signal?: NodeJS.Signals | null, objectSha256?: string, depfileSha256?: string, seconds?: number}} NormalizedCommand */
 
 function regularFile(/** @type {string} */ file, /** @type {string} */ label) {
   const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink()) { throw new Error(label + " is not a regular file: " + file); }
+  if (!isPlainFile(stat)) { throw new Error(label + " is not a regular file: " + file); }
   return fs.realpathSync(file);
 }
 
@@ -52,6 +53,20 @@ function environmentValue(env, name, platform = process.platform) {
   return keys.length ? env[keys[0] || ""] : undefined;
 }
 
+/** Parallel object compiles from MOM_BUILD_JOBS (1 when unset). Build environments size it to their memory limit:
+ * CI runs four under a 12-GiB scope, the local release build sets it with its container memory.
+ * @param {NativeEnvironment} environment @param {NodeJS.Platform} [platform] */
+function buildJobs(environment, platform = process.platform) {
+  const value = environmentValue(environment, "MOM_BUILD_JOBS", platform);
+  if (value === undefined || value === "") { return 1; }
+  if (!/^[1-9]\d{0,2}$/.test(value) || Number(value) > 256) { throw new Error("MOM_BUILD_JOBS must be an integer in 1..256"); }
+  return Number(value);
+}
+
+/** Per-source compile limit. It only catches a hung compiler and names its source, so it leaves room for the slowest
+ * GPU source on a loaded host with every job busy (300 s timed out in v0.9.9's release runs). */
+const sourceCompileTimeout = 15 * 60 * 1000;
+
 /** Resolve one explicitly selected executable without invoking a shell. @param {string} name
  * @param {NativeEnvironment} env @returns {ToolIdentity} */
 function resolveExecutable(name, env) {
@@ -63,8 +78,7 @@ function resolveExecutable(name, env) {
       if (process.platform !== "win32" || path.extname(name)) { return [ base ]; }
       return [ base, ...(pathExt.split(";").filter(ext => [ ".COM", ".EXE" ].includes(ext.toUpperCase())).map(ext => base + ext.toLowerCase())) ];
     });
-  const candidates = paths;
-  for (const candidate of candidates) {
+  for (const candidate of paths) {
     try {
       const selected = path.resolve(candidate), stat = fs.statSync(selected), real = fs.realpathSync(selected);
       if (!stat.isFile() || !fs.statSync(real).isFile()) { throw new Error("Native tool is not a regular file: " + selected); }
@@ -87,7 +101,7 @@ function ensureDirectory(/** @type {string} */ file, /** @type {string} */ label
     current = path.join(current, component);
     try {
       const stat = fs.lstatSync(current);
-      if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error(label + " contains a non-directory or symlink: " + current); }
+      if (!isPlainDirectory(stat)) { throw new Error(label + " contains a non-directory or symlink: " + current); }
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") { fs.mkdirSync(current, { mode: 0o700 }); } else { throw error; }
     }
@@ -100,30 +114,26 @@ function ensureDirectory(/** @type {string} */ file, /** @type {string} */ label
 /** @param {string} output @returns {Array<{file: string, relative: string, sha256: string}>} */
 function generatedFiles(output) {
   /** @type {Array<{file: string, relative: string, sha256: string}>} */ const files = [];
-  function walk(/** @type {string} */ dir, /** @type {string} */ prefix) {
-    for (const entry of sortedBuildEntries(dir)) {
-      const file = path.join(dir, entry.name), relative = prefix ? prefix + "/" + entry.name : entry.name;
-      if (entry.isDirectory()) { walk(file, relative); continue; }
-      if (entry.isSymbolicLink()) {
-        try {
-          if (fs.statSync(file).isDirectory()) { throw new Error("Generated native output contains a directory symlink: " + file); }
-        } catch (error) {
-          if (error instanceof Error && error.message.startsWith("Generated native output contains")) { throw error; }
-          if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") { throw error; }
-        }
-        if (generatedSuffix.test(entry.name)) { throw new Error("Generated native output contains a source-like symlink: " + file); }
-        continue;
+  for (const { entry, file, relative } of buildTree(output, { entries: sortedBuildEntries })) {
+    if (entry.isDirectory()) { continue; }
+    if (entry.isSymbolicLink()) {
+      try {
+        if (fs.statSync(file).isDirectory()) { throw new Error("Generated native output contains a directory symlink: " + file); }
+      } catch (error) {
+        if (error instanceof Error && error.message.startsWith("Generated native output contains")) { throw error; }
+        if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") { throw error; }
       }
-      if (!entry.isFile()) {
-        if (generatedSuffix.test(entry.name)) { throw new Error("Generated native output contains a non-file source-like entry: " + file); }
-        continue;
-      }
-      if (!generatedSuffix.test(entry.name)) { continue; }
-      if (files.length >= MAX_FILES) { throw new Error("Fresh output has too many source-like generated inputs"); }
-      files.push({ file, relative, sha256: fileHash(regularFile(file, "Generated native input")) });
+      if (generatedSuffix.test(entry.name)) { throw new Error("Generated native output contains a source-like symlink: " + file); }
+      continue;
     }
+    if (!entry.isFile()) {
+      if (generatedSuffix.test(entry.name)) { throw new Error("Generated native output contains a non-file source-like entry: " + file); }
+      continue;
+    }
+    if (!generatedSuffix.test(entry.name)) { continue; }
+    if (files.length >= MAX_FILES) { throw new Error("Fresh output has too many source-like generated inputs"); }
+    files.push({ file, relative, sha256: fileHash(regularFile(file, "Generated native input")) });
   }
-  walk(output, "");
   return files;
 }
 
@@ -131,6 +141,8 @@ function generatedFiles(output) {
  * hashed per object from its saved compiler depfile, avoiding a full SDK content scan. */
 /** @param {string[]} roots @param {string} output @param {string[]} generated @param {string} repo */
 function includeMembership(roots, output, generated, repo) {
+  const exclusions = new Set([ ".git", "build", "node_modules", "vendor", "deps", "dist", "coverage", ".cache" ]);
+  const maintained = new Set([ "native", "runtime", "sycl", "xmrig" ]);
   const result = [];
   for (const selected of [ ...new Set(roots) ].sort()) {
     if (typeof selected !== "string" || !path.isAbsolute(selected) || /[\0\r\n]/.test(selected)) { throw new Error("Invalid native include root"); }
@@ -142,38 +154,37 @@ function includeMembership(roots, output, generated, repo) {
       continue;
     }
     const physical = fs.realpathSync(root), stat = fs.lstatSync(physical);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error("Native include root is not a real directory: " + selected); }
-    const entries = [], active = new Set();
+    if (!isPlainDirectory(stat)) { throw new Error("Native include root is not a real directory: " + selected); }
+    /** @type {string[][]} */ const entries = [];
+    const active = new Set();
+    // At the repository root include top-level membership but descend only into maintained
+    // source trees. In particular, a repository symlink must never expand the scan.
     function walk(/** @type {string} */ dir, /** @type {string} */ prefix) {
-      const realDir = fs.realpathSync(dir);
+      const repository = dir === repo && !prefix, realDir = repository ? dir : fs.realpathSync(dir);
       if (active.has(realDir)) { return; }
       active.add(realDir);
+      const label = repository ? "repository include root" : "include root";
       for (const entry of sortedBuildEntries(dir)) {
-        if (entries.length >= MAX_FILES) { throw new Error("Native include root has too many entries"); }
+        if (entries.length >= MAX_FILES) { throw new Error("Native " + label + " has too many entries"); }
         const child = path.join(dir, entry.name), rel = prefix ? prefix + "/" + entry.name : entry.name;
-        if (entry.isDirectory()) { entries.push([ rel, "directory" ]); walk(child, rel); } else if (entry.isFile()) { entries.push([ rel, "file" ]); } else if (entry.isSymbolicLink()) {
+        if (entry.isDirectory()) {
+          entries.push([ rel, "directory" ]);
+          if (!repository || (maintained.has(entry.name) && !exclusions.has(entry.name))) {
+            walk(child, rel);
+          }
+        } else if (entry.isFile()) {
+          entries.push([ rel, "file" ]);
+        } else if (entry.isSymbolicLink()) {
           entries.push([ rel, "symlink", fs.readlinkSync(child) ]);
+          if (repository) { continue; }
           try { if (fs.statSync(child).isDirectory()) { walk(child, rel); } } catch (error) {
             if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") { throw error; }
           }
-        } else { throw new Error("Unsupported entry in native include root: " + child); }
+        } else { throw new Error("Unsupported entry in native " + label + ": " + child); }
       }
       active.delete(realDir);
     }
-    if (physical === repo) {
-      const exclusions = new Set([ ".git", "build", "node_modules", "vendor", "deps", "dist", "coverage", ".cache" ]);
-      const maintained = new Set([ "native", "runtime", "sycl", "xmrig" ]);
-      active.add(physical);
-      for (const entry of sortedBuildEntries(physical)) {
-        if (entries.length >= MAX_FILES) { throw new Error("Native repository include root has too many entries"); }
-        const child = path.join(physical, entry.name), rel = entry.name;
-        if (entry.isDirectory()) {
-          entries.push([ rel, "directory" ]);
-          if (maintained.has(entry.name) && !exclusions.has(entry.name)) { walk(child, rel); }
-        } else if (entry.isFile()) { entries.push([ rel, "file" ]); } else if (entry.isSymbolicLink()) { entries.push([ rel, "symlink", fs.readlinkSync(child) ]); } else { throw new Error("Unsupported entry in native repository include root: " + child); }
-      }
-      active.delete(physical);
-    } else { walk(physical, ""); }
+    walk(physical, "");
     result.push({ root: physical, entries });
   }
   return digest(JSON.stringify(result));
@@ -188,7 +199,7 @@ function environmentHash(/** @type {NativeEnvironment} */ env) {
 /** Hash selected non-depfile inputs once for the batch (e.g. VFS overlays or plugin bitcode). @param {string[]} files
  * @returns {Array<{selected: string, real: string, sha256: string}>} */
 function captureKeyFiles(files) {
-  checkBuild(boundedArray(files, 0, MAX_FILES) &&
+  ensure(boundedArray(files, 0, MAX_FILES) &&
     !files.some(file => typeof file !== "string" || !path.isAbsolute(file) || /[\0\r\n]/.test(file)),
   "Native key files must be a bounded list of absolute paths");
   return [ ...new Set(files.map(file => path.resolve(file))) ].sort().map(selected => {
@@ -203,7 +214,7 @@ function captureKeyFiles(files) {
 /** @param {string} file @param {number} [max] @returns {any} */
 function readJson(file, max = MAX_JSON) {
   const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > max) { throw new Error("Invalid native object cache metadata: " + file); }
+  if (!isPlainFile(stat) || stat.size < 1 || stat.size > max) { throw new Error("Invalid native object cache metadata: " + file); }
   const text = fs.readFileSync(file, "utf8");
   if (Buffer.byteLength(text) !== stat.size) { throw new Error("Native object cache metadata changed while reading: " + file); }
   return JSON.parse(text);
@@ -223,18 +234,10 @@ function atomicJson(/** @type {string} */ file, /** @type {unknown} */ value) {
 function clearSlot(/** @type {string} */ slot) {
   if (!fs.existsSync(slot)) { return; }
   const root = fs.lstatSync(slot);
-  if (!root.isDirectory() || root.isSymbolicLink()) { throw new Error("Native object cache slot is not a real directory: " + slot); }
+  if (!isPlainDirectory(root)) { throw new Error("Native object cache slot is not a real directory: " + slot); }
   for (const name of fs.readdirSync(slot)) {
     const file = path.join(slot, name), stat = fs.lstatSync(file);
-    if (stat.isDirectory() && !stat.isSymbolicLink()) { clearSlot(file); fs.rmdirSync(file); } else if (stat.isFile() && !stat.isSymbolicLink()) { fs.unlinkSync(file); } else { throw new Error("Unexpected native object cache slot entry: " + file); }
-  }
-}
-
-/** Clear all cache-owned artifacts in a slot without following links. */
-function clearArtifacts(/** @type {string} */ slot) {
-  for (const name of fs.readdirSync(slot)) {
-    const file = path.join(slot, name), stat = fs.lstatSync(file);
-    if (stat.isDirectory() && !stat.isSymbolicLink()) { clearSlot(file); fs.rmdirSync(file); } else if (stat.isFile() && !stat.isSymbolicLink()) { fs.unlinkSync(file); } else { throw new Error("Unexpected native object cache artifact: " + file); }
+    if (isPlainDirectory(stat)) { clearSlot(file); fs.rmdirSync(file); } else if (isPlainFile(stat)) { fs.unlinkSync(file); } else { throw new Error("Unexpected native object cache artifact: " + file); }
   }
 }
 
@@ -244,9 +247,7 @@ function updateSlotIndex(/** @type {string} */ root, /** @type {string} */ objec
   let index = /** @type {{version?: number, slots?: Record<string, string>}} */ ({});
   try {
     index = readJson(indexFile);
-    if (!index || index.version !== 1 || !isRecord(index.slots)) {
-      throw new Error("Invalid native object slot index");
-    }
+    ensure(index && index.version === 1 && isRecord(index.slots), "Invalid native object slot index");
     for (const [ key, value ] of Object.entries(index.slots)) {
       if (typeof key !== "string" || typeof value !== "string" || !/^[a-f0-9]{40}$/.test(value)) { throw new Error("Invalid native object slot index entry"); }
     }
@@ -274,7 +275,7 @@ function finalizeSlots(/** @type {string} */ root, /** @type {string} */ output,
   for (const name of fs.readdirSync(slotsRoot)) {
     if (!/^[a-f0-9]{40}$/.test(name)) { throw new Error("Unexpected native object cache slot name"); }
     const slot = path.join(slotsRoot, name), stat = fs.lstatSync(slot);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error("Unsafe native object cache slot"); }
+    if (!isPlainDirectory(stat)) { throw new Error("Unsafe native object cache slot"); }
     let objectKey = "";
     try { objectKey = readJson(path.join(slot, "state.json")).objectKey; } catch { /* Interrupted or corrupt slots are misses and are pruned on finalize. */ }
     if (typeof objectKey === "string" && live.has(objectKey)) { kept[objectKey] = name; } else { clearSlot(slot); fs.rmdirSync(slot); }
@@ -286,15 +287,15 @@ function finalizeSlots(/** @type {string} */ root, /** @type {string} */ output,
 function resetGeneratedTree(/** @type {string} */ root) {
   if (fs.existsSync(root)) {
     const stat = fs.lstatSync(root);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error("Generated native cache tree is unsafe"); }
+    if (!isPlainDirectory(stat)) { throw new Error("Generated native cache tree is unsafe"); }
     clearSlot(root); fs.rmdirSync(root);
   }
   fs.mkdirSync(root, { mode: 0o700 });
 }
 
-function removeScratch(/** @type {string} */ root) {
+function removeScratch(/** @type {string} */ root, message = "Native Ninja scratch directory is unsafe") {
   const stat = fs.lstatSync(root);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error("Native Ninja scratch directory is unsafe"); }
+  if (!isPlainDirectory(stat)) { throw new Error(message); }
   fs.rmSync(root, { recursive: true, force: false });
 }
 
@@ -345,7 +346,7 @@ function writeFreshFile(/** @type {string} */ file, /** @type {string | Buffer} 
   ensureDirectory(path.dirname(file), "Fresh native output path");
   if (fs.existsSync(file)) {
     const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink()) { throw new Error("Fresh native output is not a regular file: " + file); }
+    if (!isPlainFile(stat)) { throw new Error("Fresh native output is not a regular file: " + file); }
     fs.unlinkSync(file);
   }
   const temp = file + ".tmp-" + process.pid + "-" + crypto.randomBytes(5).toString("hex");
@@ -370,7 +371,7 @@ function acquireLock(/** @type {string} */ root) {
     } catch (error) {
       if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") { throw error; }
       const stat = fs.lstatSync(lock);
-      if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error("Native object cache lock is unsafe", { cause: error }); }
+      if (!isPlainDirectory(stat)) { throw new Error("Native object cache lock is unsafe", { cause: error }); }
       let owner;
       try { owner = readJson(path.join(lock, "owner.json"), 4096); } catch {
         if (Date.now() - stat.mtimeMs < 60000) { throw new Error("Native object cache is locked by an unresolved build"); }
@@ -422,31 +423,24 @@ function ninjaValue(value) { return value.replaceAll("$", () => "$$"); }
  */
 function compileNativeObjects(options) {
   const repo = path.resolve(options.repo), output = path.resolve(options.output);
-  checkBuild(path.isAbsolute(options.repo) && path.isAbsolute(options.output) && fs.realpathSync(repo) === repo &&
+  ensure(path.isAbsolute(options.repo) && path.isAbsolute(options.output) && fs.realpathSync(repo) === repo &&
     fs.realpathSync(output) === output && fs.lstatSync(repo).isDirectory() && fs.lstatSync(output).isDirectory(),
   "Native object cache requires real absolute repo and fresh output directories");
-  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(options.namespace) || options.namespace.split("/").some(part => !part || part === "." || part === "..")) {
-    throw new Error("Invalid native object cache namespace");
-  }
+  ensure(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/.test(options.namespace) && !options.namespace.split("/").some(part => !part || part === "." || part === ".."),
+    "Invalid native object cache namespace");
   const { commands } = options;
   if (!boundedArray(commands, 1, MAX_COMMANDS)) { throw new Error("Invalid native object compile batch"); }
-  if (options.includeRoots !== undefined && !boundedArray(options.includeRoots, 0, 4096)) {
-    throw new Error("Invalid native include-root list");
-  }
-  if (options.keyFiles !== undefined && !boundedArray(options.keyFiles, 0, MAX_FILES)) {
-    throw new Error("Invalid native key-file list");
-  }
-  if (options.jobs !== undefined && !boundedInteger(options.jobs, 1, 256)) {
-    throw new Error("Invalid native Ninja job count");
-  }
-  if ((options.finalize === true) !== Array.isArray(options.liveObjects) || (options.liveObjects && options.liveObjects.length > MAX_COMMANDS) ||
-      (options.liveObjects || []).some(file => typeof file !== "string" || !path.isAbsolute(file) || !containsBuildPath(output, path.resolve(file)))) {
-    throw new Error("Finalizing native cache requires the complete live object list inside the fresh output");
-  }
+  ensure(options.includeRoots === undefined || boundedArray(options.includeRoots, 0, 4096),
+    "Invalid native include-root list");
+  ensure(options.keyFiles === undefined || boundedArray(options.keyFiles, 0, MAX_FILES), "Invalid native key-file list");
+  ensure(options.jobs === undefined || boundedInteger(options.jobs, 1, 256), "Invalid native Ninja job count");
+  ensure((options.finalize === true) === Array.isArray(options.liveObjects) && (!options.liveObjects || options.liveObjects.length <= MAX_COMMANDS) &&
+    !(options.liveObjects || []).some(file => typeof file !== "string" || !path.isAbsolute(file) || !containsBuildPath(output, path.resolve(file))),
+  "Finalizing native cache requires the complete live object list inside the fresh output");
   // Candidate/container paths identify the producer invocation, not the compile. Strip them
   // from the private compiler environment as well as the key so they cannot affect outputs.
   const suppliedEnv = options.environment || process.env, forceRebuild = suppliedEnv["MOM_FORCE_REBUILD"];
-  checkBuild(forceRebuild === undefined || forceRebuild === "" || forceRebuild === "0" || forceRebuild === "1",
+  ensure(forceRebuild === undefined || forceRebuild === "" || forceRebuild === "0" || forceRebuild === "1",
     "MOM_FORCE_REBUILD must be 0 or 1");
   const env = /** @type {NativeEnvironment} */ (Object.fromEntries(Object.entries(suppliedEnv)
     .filter(([ name, value ]) => typeof value === "string" && !orchestrationEnvironment.has(name))));
@@ -455,32 +449,28 @@ function compileNativeObjects(options) {
   }
   const envHash = environmentHash(env), keyFileHashes = captureKeyFiles(options.keyFiles || []),
     keyFilePaths = new Set(keyFileHashes.map(item => item.real));
-  const helperHash = fileHash(__filename), parserHash = fileHash(require.resolve("./build-source-inputs"));
+  const helperHash = scriptIdentity(__filename), parserHash = scriptIdentity(require.resolve("./build-source-inputs"));
   const nativeCacheParent = path.join(repo, "build", "cache", "native-objects", "v1");
   ensureDirectory(nativeCacheParent, "Native object cache path");
   const cacheRoot = ensureDirectory(path.join(nativeCacheParent, ...options.namespace.split("/")), "Native object cache namespace");
-  if (containsBuildPath(cacheRoot, output) || containsBuildPath(output, cacheRoot)) { throw new Error("Native object cache and fresh output must be separate"); }
+  if (buildPathsOverlap(cacheRoot, output)) { throw new Error("Native object cache and fresh output must be separate"); }
   const release = acquireLock(cacheRoot);
   /** @type {string | null} */ let scratch = null;
   try {
     // Remove only interrupted, private per-invocation Ninja scratch directories.
     for (const name of fs.readdirSync(cacheRoot).filter(name => name.startsWith(".run-"))) {
-      const stale = path.join(cacheRoot, name), stat = fs.lstatSync(stale);
-      if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error("Unsafe native Ninja scratch entry"); }
-      fs.rmSync(stale, { recursive: true, force: false });
+      removeScratch(path.join(cacheRoot, name), "Unsafe native Ninja scratch entry");
     }
 
     const declaredGenerated = new Set();
     for (const entry of commands) {
       if (!entry || typeof entry.source !== "string" || !path.isAbsolute(entry.source)) { throw new Error("Native command needs an absolute source"); }
       if (containsBuildPath(output, path.resolve(entry.source))) { declaredGenerated.add(path.resolve(entry.source)); }
-      if (entry.generatedInputs !== undefined && !boundedArray(entry.generatedInputs, 0, MAX_FILES)) {
-        throw new Error("Invalid generated native input list");
-      }
+      ensure(entry.generatedInputs === undefined || boundedArray(entry.generatedInputs, 0, MAX_FILES),
+        "Invalid generated native input list");
       for (const input of entry.generatedInputs || []) {
-        if (typeof input !== "string" || !path.isAbsolute(input) || !containsBuildPath(output, path.resolve(input)) || !generatedSuffix.test(input)) {
-          throw new Error("Generated native inputs must be declared source-like files inside the fresh output");
-        }
+        ensure(typeof input === "string" && path.isAbsolute(input) && containsBuildPath(output, path.resolve(input)) && generatedSuffix.test(input),
+          "Generated native inputs must be declared source-like files inside the fresh output");
         declaredGenerated.add(path.resolve(input));
       }
     }
@@ -514,22 +504,23 @@ function compileNativeObjects(options) {
     const normalized = [], seenSlots = new Set();
     /** @type {Map<string, ToolIdentity>} */ const compilerIdentities = new Map();
     for (const entry of commands) {
-      if (typeof entry.command !== "string" || !boundedArray(entry.args, 0, MAX_ARGS) ||
-          entry.args.some(arg => typeof arg !== "string" || /[\0\r\n]/.test(arg) || Buffer.byteLength(arg) > (1 << 20)) ||
-          !path.isAbsolute(entry.object) || !path.isAbsolute(entry.depfile) ||
-          !containsBuildPath(output, path.resolve(entry.object)) || !containsBuildPath(output, path.resolve(entry.depfile)) ||
-          path.resolve(entry.object) === path.resolve(entry.depfile) ||
-          (entry.timeout !== undefined && !boundedInteger(entry.timeout, 1, 3600000))) {
-        throw new Error("Malformed native compile command");
-      }
+      ensure(typeof entry.command === "string" && boundedArray(entry.args, 0, MAX_ARGS) &&
+        !entry.args.some(arg => typeof arg !== "string" || /[\0\r\n]/.test(arg) || Buffer.byteLength(arg) > (1 << 20)) &&
+        path.isAbsolute(entry.object) && path.isAbsolute(entry.depfile) &&
+        containsBuildPath(output, path.resolve(entry.object)) && containsBuildPath(output, path.resolve(entry.depfile)) &&
+        path.resolve(entry.object) !== path.resolve(entry.depfile) &&
+        (entry.timeout === undefined || boundedInteger(entry.timeout, 1, 3600000)),
+      "Malformed native compile command");
       const source = path.resolve(entry.source), object = path.resolve(entry.object), depfile = path.resolve(entry.depfile);
-      checkBuild(!seenSlots.has(object), "Duplicate native object output: " + object); seenSlots.add(object);
+      ensure(!seenSlots.has(object), "Duplicate native object output: " + object); seenSlots.add(object);
       const compiler = compilerIdentities.get(entry.command) || resolveExecutable(entry.command, env); compilerIdentities.set(entry.command, compiler);
-      const id = digest(JSON.stringify([ options.namespace, logicalPath(source, output, repo), path.relative(output, object).split(path.sep).join("/") ])).slice(0, 40);
+      const sourceKey = logicalPath(source, output, repo);
+      const objectKey = path.relative(output, object).split(path.sep).join("/");
+      const id = digest(JSON.stringify([ options.namespace, sourceKey, objectKey ])).slice(0, 40);
       const slotPath = path.join(cacheRoot, "slots", id), slot = cacheDisabled ? slotPath : ensureDirectory(slotPath, "Native object slot");
       const ext = path.extname(object) || ".o", cachedObject = path.join(slot, "object" + ext), cachedDepfile = path.join(slot, "dependencies.d"), stateFile = path.join(slot, "state.json");
-      const commandGenerated = generatedEntries.filter(value => path.resolve(value.file) === source ||
-        (entry.generatedInputs || []).map(file => path.resolve(file)).includes(path.resolve(value.file)));
+      const inputs = new Set([ source, ...(entry.generatedInputs || []).map(file => path.resolve(file)) ]);
+      const commandGenerated = generatedEntries.filter(value => inputs.has(path.resolve(value.file)));
       const stableSource = !cacheDisabled && containsBuildPath(output, source) ? path.join(generatedRoot, path.relative(output, source)) : source;
       const compileObject = cacheDisabled ? object : cachedObject, compileDepfile = cacheDisabled ? depfile : cachedDepfile;
       const args = cacheDisabled ? entry.args.slice() : entry.args.map(arg => {
@@ -541,8 +532,8 @@ function compileNativeObjects(options) {
       });
       const sourceSha256 = fileHash(regularFile(stableSource, "Native source"));
       const generatedHashes = commandGenerated.map(item => /** @type {[string, string]} */ ([ item.relative, item.sha256 ]));
-      const base = { schema: 2, namespace: options.namespace, source: logicalPath(source, output, repo), sourceSha256,
-        object: path.relative(output, object).split(path.sep).join("/"), compiler: { selected: compiler.selected, real: compiler.real, sha256: compiler.sha256 },
+      const base = { schema: 2, namespace: options.namespace, source: sourceKey, sourceSha256,
+        object: objectKey, compiler,
         args, environment: envHash, includeMembership: membership, generatedMembership: generatedNames, generatedHashes, keyFileHashes, helperHash, parserHash,
         ninja: selectedNinja ? { path: selectedNinja, sha256: ninjaTool?.sha256 || "" } : null };
       const signature = digest(JSON.stringify(base));
@@ -571,9 +562,9 @@ function compileNativeObjects(options) {
           if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") { valid = false; }
         }
       }
-      if (!valid && !cacheDisabled) { clearArtifacts(slot); }
+      if (!valid && !cacheDisabled) { clearSlot(slot); }
       normalized.push({ entry, source, object, depfile, compiler, args, stableSource, cachedObject: compileObject, cachedDepfile: compileDepfile,
-        stateFile, signature, base, slot, id, objectKey: path.relative(output, object).split(path.sep).join("/"),
+        stateFile, signature, base, slot, id, objectKey,
         cacheHit: valid, dependencies: deps, startedAt: Date.now() });
     }
 
@@ -599,37 +590,41 @@ function compileNativeObjects(options) {
       if (!boundedInteger(jobs, 1, 256)) { throw new Error("Invalid native Ninja job count"); }
       const args = [ "-f", graphFile, "-v", "-j", String(jobs), ...misses.map(item => item.cachedObject) ];
       const result = spawnSync(selectedNinja, args, { cwd: buildScratch, env, encoding: "utf8", timeout: 3600000, maxBuffer: 32 << 20 });
+      const ninjaFailure = result.error ? result.error.message : result.signal ? "Ninja was interrupted by " + result.signal
+        : result.status !== 0 ? "Ninja failed with status " + result.status : "";
+      // Whether an edge that ran failed, judged from its own result file (a killed or timed-out compile has no status).
+      let ranAndFailed = false;
       for (const [ index, item ] of misses.entries()) {
         const resultFile = path.join(buildScratch, "result-" + index + ".json");
         try {
           const edge = readJson(resultFile, MAX_JSON);
           item.status = edge.status; item.stdout = edge.stdout || ""; item.stderr = edge.stderr || "";
-          item.error = edge.error; item.signal = edge.signal || null;
+          item.error = edge.error; item.signal = edge.signal || null; item.seconds = edge.seconds;
+          ranAndFailed ||= edge.status !== 0 || Boolean(edge.error) || Boolean(edge.signal);
         } catch (error) {
           if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") { throw error; }
-          item.status = null; item.stdout = ""; item.stderr = result.stderr || "";
-          item.error = result.error ? result.error.message : "Ninja did not run this native compile edge"; item.signal = result.signal || null;
+          // Ninja stops at the first failed edge. An edge it never started has no output of its own: Ninja's output
+          // belongs to the failed edge, which reports it from its own result file.
+          item.status = null; item.stdout = ""; item.stderr = "";
+          item.error = ninjaFailure ? ninjaFailure + " before this edge ran" : "Ninja did not run this native compile edge";
+          item.signal = result.signal || null;
         }
       }
-      if (result.error || result.signal || result.status !== 0) {
-        const message = result.error ? result.error.message : result.signal ? "Ninja was interrupted by " + result.signal : "Ninja failed with status " + result.status;
-        for (const item of misses) { item.status = null; item.error = message; item.signal = result.signal || null; }
+      // An edge that ran keeps its own outcome, so the compile that failed is the one reported. A Ninja failure that no
+      // edge accounts for fails every miss, and the first one carries Ninja's own output.
+      const firstMiss = misses[0];
+      if (ninjaFailure && !ranAndFailed && firstMiss) {
+        for (const item of misses) { item.status = null; item.error = ninjaFailure; item.signal = result.signal || null; }
+        firstMiss.stderr = (firstMiss.stderr || "") + (result.stdout || "") + (result.stderr || "");
       }
     }
 
     /** @type {Array<{object: string, depfile: string, cacheHit: boolean, status: number | null, stdout: string, stderr: string,
      * error?: string, signal: NodeJS.Signals | null, objectSha256: string | null, depfileSha256: string | null}>} */
     const results = [];
-    let cacheHits = 0, cacheMisses = 0;
     for (const item of normalized) {
-      if (item.cacheHit) { cacheHits++; } else {
-        cacheMisses++;
-        if (!item.cacheHit && !useNinja) {
-          const result = spawnSync(item.compiler.selected, item.args, { cwd: repo, env, encoding: "utf8", timeout: item.entry.timeout || 3600000, maxBuffer: 64 << 20 });
-          item.status = result.status; item.stdout = result.stdout || ""; item.stderr = result.stderr || "";
-          if (result.error) { item.error = result.error.message; } else { delete item.error; }
-          item.signal = result.signal;
-        }
+      if (!item.cacheHit && !useNinja) {
+        Object.assign(item, compileEdge(item.compiler.selected, item.args, repo, item.entry.timeout || 3600000, env));
       }
       if (item.cacheHit || item.status === 0) {
         const currentCompiler = resolveExecutable(item.entry.command, env);
@@ -676,10 +671,10 @@ function compileNativeObjects(options) {
             dependencies.push({ path: "output/" + rel, sha256: hash });
             continue;
           }
-          checkBuild(!containsBuildPath(cacheRoot, real), "Undeclared cache-local native dependency: " + real);
+          ensure(!containsBuildPath(cacheRoot, real), "Undeclared cache-local native dependency: " + real);
           if (keyFilePaths.has(real)) { continue; }
           const hash = fileHash(real);
-          checkBuild(!previousDependencies.has(real) || previousDependencies.get(real) === hash,
+          ensure(!previousDependencies.has(real) || previousDependencies.get(real) === hash,
             "Native dependency changed during compilation: " + real);
           if (fs.statSync(real).ctimeMs > item.startedAt) { throw new Error("Native dependency changed during compilation: " + real); }
           dependencies.push({ path: real, sha256: hash });
@@ -696,28 +691,77 @@ function compileNativeObjects(options) {
         stdout: item.stdout || "", stderr: item.stderr || "", ...(item.error ? { error: item.error } : {}), signal: item.signal || null,
         objectSha256: item.objectSha256 || null, depfileSha256: item.depfileSha256 || null });
     }
-    const finalGeneratedEntries = generatedFiles(output);
-    if (JSON.stringify(finalGeneratedEntries.map(({ relative, sha256 }) => [ relative, sha256 ])) !==
-        JSON.stringify(generatedEntries.map(({ relative, sha256 }) => [ relative, sha256 ])) ||
-        includeMembership(options.includeRoots || [], output, finalGeneratedEntries.map(item => item.file), repo) !== membership ||
-        JSON.stringify(captureKeyFiles(options.keyFiles || [])) !== JSON.stringify(keyFileHashes)) {
-      throw new Error("Native include membership, generated inputs, or key files changed during compilation");
+    // The compile-time headroom of this batch, so a source that nears its limit shows before it times out a release.
+    const slowest = misses.reduce((/** @type {NormalizedCommand | undefined} */ top, item) =>
+      (item.seconds ?? 0) > (top?.seconds ?? -1) ? item : top, undefined);
+    if (slowest?.seconds !== undefined) {
+      const limit = (slowest.entry.timeout || 3600000) / 1000;
+      console.log(`[native] ${options.namespace}: slowest of ${misses.length} compiles ${path.relative(repo, slowest.entry.source)} ` +
+        `${slowest.seconds.toFixed(0)} s of the ${limit} s limit (${(100 * slowest.seconds / limit).toFixed(0)} %)`);
     }
+    const finalGeneratedEntries = generatedFiles(output);
+    ensure(JSON.stringify(finalGeneratedEntries.map(({ relative, sha256 }) => [ relative, sha256 ])) ===
+      JSON.stringify(generatedEntries.map(({ relative, sha256 }) => [ relative, sha256 ])) &&
+      includeMembership(options.includeRoots || [], output, finalGeneratedEntries.map(item => item.file), repo) === membership &&
+      JSON.stringify(captureKeyFiles(options.keyFiles || [])) === JSON.stringify(keyFileHashes),
+    "Native include membership, generated inputs, or key files changed during compilation");
     if (!cacheDisabled && options.finalize && results.every(item => item.status === 0)) { finalizeSlots(cacheRoot, output, options.liveObjects || []); }
     if (selectedNinja) {
       const currentNinja = resolveExecutable(options.ninja || env["MOM_NATIVE_NINJA"] || "ninja", env);
       if (currentNinja.real !== selectedNinja || currentNinja.sha256 !== ninjaTool?.sha256) { throw new Error("Ninja changed during native object production"); }
     }
     if (scratch) { removeScratch(scratch); scratch = null; }
-    return { objects: results, cacheRoot, cacheHits, cacheMisses, ninja: selectedNinja };
+    return { objects: results, cacheRoot, cacheHits: normalized.length - misses.length, cacheMisses: misses.length,
+      ninja: selectedNinja };
   } finally {
     try {
       if (scratch && fs.existsSync(scratch)) {
         const stat = fs.lstatSync(scratch);
-        if (stat.isDirectory() && !stat.isSymbolicLink()) { fs.rmSync(scratch, { recursive: true, force: false }); }
+        if (isPlainDirectory(stat)) { fs.rmSync(scratch, { recursive: true, force: false }); }
       }
     } finally { release(); }
   }
+}
+
+/** Keep compiler diagnostics bounded in thrown errors while the complete command log remains on disk.
+ * @param {string | null | undefined} stdout @param {string | null | undefined} stderr @param {number} [limit] */
+function boundedOutputExcerpt(stdout, stderr, limit = 16 * 1024) {
+  const bytes = Buffer.byteLength(stdout || "") + Buffer.byteLength(stderr || ""),
+    captured = Buffer.from((stdout || "").slice(-limit) + (stderr || "").slice(-limit)), start = Math.max(0, captured.length - limit);
+  return captured.length ?
+    `\n${bytes > limit ? "Last " + limit + " bytes (earlier output omitted)" : "Output"}:\n${captured.subarray(start).toString("utf8")}` : "";
+}
+
+/** The error to throw for the objects of a batch that failed, with their cause and output tail, or null when none failed.
+ * Every object batch reports through it, so a CI log names the failed source and its compiler error, not only a log path.
+ * @param {string} title
+ * @param {Array<{log: string, result: {status: number | null, signal: NodeJS.Signals | null, stdout?: string, stderr?: string, error?: string | undefined}}>} rows */
+function objectFailure(title, rows) {
+  const failures = rows.filter(({ result }) => result.status !== 0 || result.error || result.signal);
+  const first = failures[0];
+  if (!first) { return null; }
+  // Every failure gets its summary line; output excerpts share one budget in batch order, so later failures (or the
+  // edges Ninja never ran after the first one failed) never push the first compiler error out of the report.
+  let budget = 16 * 1024;
+  const diagnostics = failures.map(({ log, result }) => {
+    const excerpt = budget > 0 ? boundedOutputExcerpt(result.stdout, result.stderr, budget) : "";
+    budget -= Buffer.byteLength(excerpt);
+    return `${log} (exit ${result.status}, signal ${result.signal || "none"}${result.error ? ", error " + result.error : ""})` +
+      `${excerpt}\nFull log: ${log}`;
+  }).join("\n");
+  return new Error(`${title} (exit ${first.result.status}, signal ${first.result.signal || "none"}): ${first.log}\n` + diagnostics,
+    { cause: first.result.error });
+}
+
+/** Direct and Ninja compiles share one process contract. Keep full diagnostics here, applying the
+ * smaller metadata limit only to the record sent back through the Ninja scratch directory.
+ * @param {string} command @param {string[]} args @param {string} cwd @param {number} timeout
+ * @param {NativeEnvironment} [env] */
+function compileEdge(command, args, cwd, timeout, env) {
+  const started = Date.now();
+  const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout, maxBuffer: 64 << 20 });
+  return { status: result.status, stdout: result.stdout || "", stderr: result.stderr || "",
+    error: result.error?.message, signal: result.signal, seconds: (Date.now() - started) / 1000 };
 }
 
 // Ninja invokes this helper with a manifest, never with compiler arguments embedded in shell
@@ -728,16 +772,17 @@ if (require.main === module && process.argv[2] === "--edge") {
     if (!manifestFile) { throw new Error("Missing native Ninja edge manifest"); }
     const manifest = readJson(manifestFile, MAX_JSON), edge = manifest[index];
     if (!edge || !Number.isInteger(index) || !Array.isArray(edge.args) || typeof edge.command !== "string") { throw new Error("Invalid native Ninja edge"); }
-    const result = spawnSync(edge.command, edge.args, { cwd: edge.cwd, encoding: "utf8", timeout: edge.timeout, maxBuffer: 64 << 20 });
-    /** @param {string | null} value */
-    const bound = value => Buffer.from(value || "").subarray(0, 1 << 20).toString("utf8");
-    const record = { status: result.status, stdout: bound(result.stdout), stderr: bound(result.stderr),
-      error: result.error ? result.error.message : undefined, signal: result.signal || null };
-    atomicJson(edge.result, record);
-    if (result.error) { process.stderr.write(result.error.message + "\n"); }
-    process.stdout.write(result.stdout || ""); process.stderr.write(result.stderr || "");
+    const result = compileEdge(edge.command, edge.args, edge.cwd, edge.timeout);
+    // Keep the last 1 MiB. A compiler prints its error after its warnings.
+    function bound(/** @type {string} */ value) {
+      return Buffer.from(value).subarray(-(1 << 20)).toString("utf8");
+    }
+    atomicJson(edge.result, { ...result, stdout: bound(result.stdout), stderr: bound(result.stderr) });
+    if (result.error !== undefined) { process.stderr.write(result.error + "\n"); }
+    process.stdout.write(result.stdout);
+    process.stderr.write(result.stderr);
     process.exitCode = result.status === 0 ? 0 : 1;
   } catch (error) { process.stderr.write((error instanceof Error ? error.message : "Native compile edge failed") + "\n"); process.exitCode = 1; }
 }
 
-module.exports = { compileNativeObjects, environmentValue };
+module.exports = { boundedOutputExcerpt, buildJobs, compileNativeObjects, environmentValue, objectFailure, sourceCompileTimeout };

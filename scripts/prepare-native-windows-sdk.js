@@ -4,9 +4,9 @@
 // This is extraction/composition only: it does not install Microsoft tooling or admit an app.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { checkBuild, buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs,
-  writeJsonExclusive, safeAbsolutePath, regularInputFile, canonicalBuildFile,
-  canonicalBuildDirectory } = require("./build-source-inputs");
+const { buildScopes, isPlainDirectory, commandSucceeded, isPlainFile, runPositionalCli, checkBuild, buildPathsOverlap,
+  fileHash, sourceInputs, verifySourceInputs, writeJsonExclusive, safeAbsolutePath, regularInputFile,
+  canonicalBuildFile, canonicalBuildDirectory } = require("./build-source-inputs");
 const { windowsHostSdkCatalog, verifyWindowsHostSdkArchives } = require("./fetch-native-sdk-sources");
 const windowsIntelRuntimeCatalog = require("../runtime/windows-intel-runtime.json");
 const repo = path.resolve(__dirname, ".."), MAX_ENTRIES = 50000, MAX_EXPANDED = 2 * 1024 * 1024 * 1024,
@@ -146,9 +146,8 @@ function parse7zListing(text, expectedType) {
       archive = { type: expectedType, physical, tail }; continue;
     }
     if (!archive) { throw new Error("Archive member precedes header"); }
-    if ([ "Symbolic Link", "Hard Link", "Reparse Point" ].some(name => Object.hasOwn(fields, name)) || /^l/i.test(fields["Attributes"] || "")) {
-      throw new Error("Archive link/reparse entry rejected");
-    }
+    checkBuild(![ "Symbolic Link", "Hard Link", "Reparse Point" ].some(name => Object.hasOwn(fields, name)) && !/^l/i.test(fields["Attributes"] || ""),
+      "Archive link/reparse entry rejected");
     let directory;
     if (fields["Folder"] === "+" || fields["Folder"] === "-") { directory = fields["Folder"] === "+"; } else if (expectedType === "cab" && fields["Folder"] === undefined && fields["Attributes"] === "A") { directory = false; } else { throw new Error("Archive member has no explicit file/directory type"); }
     if (expectedType === "cab" && (directory || fields["Attributes"] !== "A")) { throw new Error("Unexpected CAB member attributes"); }
@@ -211,9 +210,8 @@ function validateMsiMedia(mediaText, msiKey, lock, fileRows) {
     } else if (cabinets.has(diskId)) { throw new Error("Locked external MSI cabinet is absent from Media table: " + msiKey); }
     ranges.push({ firstSequence: previous + 1, lastSequence: last }); disks.add(diskId); previous = last;
   }
-  if (rows.length !== expected.length || fileRows.some(file => !ranges.some(range => file.sequence >= range.firstSequence && file.sequence <= range.lastSequence))) {
-    throw new Error("MSI Media rows do not cover exact locked cabinets/file sequences: " + msiKey);
-  }
+  checkBuild(rows.length === expected.length && !fileRows.some(file => !ranges.some(range => file.sequence >= range.firstSequence && file.sequence <= range.lastSequence)),
+    "MSI Media rows do not cover exact locked cabinets/file sequences: " + msiKey);
   return rows;
 }
 
@@ -221,7 +219,7 @@ function validateMsiMedia(mediaText, msiKey, lock, fileRows) {
 function walkTree(root) {
   /** @type {TreeFile[]} */ const files = []; const seen = new Set(); let entries = 0, bytes = 0;
   const rootStat = fs.lstatSync(root);
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) { throw new Error("Extracted tree root is not a real directory"); }
+  if (!isPlainDirectory(rootStat)) { throw new Error("Extracted tree root is not a real directory"); }
   function walk(/** @type {string} */ directory, /** @type {string} */ prefix) {
     for (const name of fs.readdirSync(directory).sort()) {
       const relative = safeRelative(prefix ? prefix + "/" + name : name), full = path.join(directory, name), st = fs.lstatSync(full);
@@ -243,7 +241,7 @@ function runTool(output, label, command, args, deadline, cwd) {
   if (Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > MAX_TOOL_OUTPUT || /\0/.test(stdout + stderr)) { throw new Error("Extraction tool output is malformed or oversized: " + label); }
   fs.writeFileSync(path.join(output, "logs", label + ".stdout.txt"), stdout, { flag: "wx" });
   fs.writeFileSync(path.join(output, "logs", label + ".stderr.txt"), stderr, { flag: "wx" });
-  if (result.error || result.signal || result.status !== 0) { throw new Error("Windows SDK extraction tool failed: " + label); }
+  if (!commandSucceeded(result)) { throw new Error("Windows SDK extraction tool failed: " + label); }
   return { stdout, stderr };
 }
 
@@ -267,7 +265,7 @@ function exportMsiTable(msi, table, output, deadline, total) {
 /** @param {string} source @param {string} outputRoot @param {string} destination @param {Map<string, {path:string,sha256:string,bytes:number,origins:object[]}>} claims @param {Map<string,string>} directories @param {object} origin */
 function addSelectedFile(source, outputRoot, destination, claims, directories, origin) {
   const rel = safeRelative(destination), st = fs.lstatSync(source);
-  if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1) { throw new Error("Selected SDK file is not a private regular file"); }
+  if (!isPlainFile(st) || st.nlink !== 1) { throw new Error("Selected SDK file is not a private regular file"); }
   const sha256 = fileHash(source), key = fold(rel), prior = claims.get(key);
   if (directories.has(key)) { throw new Error("SDK file collides with a case-insensitive directory: " + rel); }
   const parts = rel.split("/");
@@ -374,10 +372,9 @@ function prepareWindowsHostSdk(archiveRoot, output, environment = process.env) {
   for (const msi of Object.values(metadata.msi)) {
     msiTableBytesDeclared += msi.expandedBytes; msiTableFiles += msi.rows.length;
   }
-  if (!Number.isSafeInteger(listedArchiveBytes) || listedArchiveBytes > MAX_EXPANDED || listedArchiveEntries > MAX_ENTRIES ||
-      !Number.isSafeInteger(msiTableBytesDeclared) || msiTableBytesDeclared > MAX_EXPANDED || msiTableFiles > MAX_ENTRIES) {
-    throw new Error("Aggregate Windows SDK archive metadata exceeds expansion/entry bounds");
-  }
+  checkBuild(Number.isSafeInteger(listedArchiveBytes) && listedArchiveBytes <= MAX_EXPANDED && listedArchiveEntries <= MAX_ENTRIES &&
+    Number.isSafeInteger(msiTableBytesDeclared) && msiTableBytesDeclared <= MAX_EXPANDED && msiTableFiles <= MAX_ENTRIES,
+  "Aggregate Windows SDK archive metadata exceeds expansion/entry bounds");
   if (sourceReceiptHash !== fileHash(fetchReceipt)) { throw new Error("Windows SDK input receipt changed before extraction"); }
   /** @type {Map<string,{package:string,sourcePrefix:string,destinationPrefix:string,kind:string}[]>} */ const selectedPackages = new Map();
   /** @type {{package:string,sourcePrefix:string,destinationPrefix:string,kind:string}[]} */ const fixedSelections = inputs.lock.selections;
@@ -447,7 +444,7 @@ function prepareWindowsHostSdk(archiveRoot, output, environment = process.env) {
   // Only this invocation's fresh, canonical scratch is disposable; failures retain diagnostics.
   canonicalBuildDirectory(work, "Windows SDK scratch");
   fs.rmSync(work, { recursive: true });
-  const result = { version: 1, status: "PASS", target: "windows-host", buildOnly: true, compiled: false, executed: false, publicationQualified: false,
+  const result = { version: 1, status: "PASS", target: "windows-host", ...buildScopes.uncompiled,
     sourceCatalog: inputs.lock.sourceCatalog, sourceCatalogPublisherAuthenticated: false, sourceCatalogBindingVerified: false,
     fetchReceipt: { path: inputs.receiptPath, sha256: inputs.receiptHash }, recipe, tools: toolRows, archiveBytes: inputs.totalBytes,
     intermediateWorkDirectory: work, intermediateWorkRemoved: true,
@@ -460,14 +457,12 @@ function prepareWindowsHostSdk(archiveRoot, output, environment = process.env) {
   return result;
 }
 
-if (require.main === module) {
-  try {
-    const [ archives, output, ...extra ] = process.argv.slice(2);
-    if (!archives || !output || extra.length) { throw new Error("Usage: prepare-native-windows-sdk.js /verified/archive-root /new/output"); }
+runPositionalCli(require.main === module, 2, "Usage: prepare-native-windows-sdk.js /verified/archive-root /new/output",
+  "Windows SDK extraction failed",
+  (archives, output) => {
     const result = prepareWindowsHostSdk(archives, output);
     console.log(`[native-sdk] Reconstructed ${result.selectedFileCount} selected Windows SDK files; extraction only, not admitted or publication-qualified.`);
-  } catch (error) { console.error(error instanceof Error ? error.message : "Windows SDK extraction failed"); process.exitCode = 1; }
-}
+  });
 
 module.exports = { safeRelative, parseIdt, buildMsiFilePaths, parse7zListing, mapSelectedMember, normalizeMsiSource,
   validateMsiMedia, walkTree, addSelectedFile, headerOverlayEntries, prepareWindowsHostSdk, defaultWindowsNativeLibraryPolicy };

@@ -3,34 +3,31 @@
 // Original libuv/zlib sources serve both native release platforms. No Node runtime,
 // shared application library, package-manager state or miner execution is involved.
 const fs = require("node:fs"), path = require("node:path"), { isDeepStrictEqual } = require("node:util");
-const { checkBuild, runLoggedCommand, hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs,
-  readBuildJsonSnapshot, hasControlChar, isRecord, writeJsonExclusive, safeAbsolutePath, validateNamedTools,
-  cmakeTargets, validJobs, hashesMatch } = require("./build-source-inputs");
+const { existingEntry, runProducerCli, checkBuild, runLoggedCommand, hasExactBuildFields, fileHash, sourceInputs,
+  verifySourceInputs, readBuildJsonSnapshot, hasControlChar, isRecord, writeJsonExclusive, cmakeLiteral,
+  controllerCmake, cmakeTargets, hashesMatch,
+  inventoryRegularFileTree } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment"), { isStaticArchive } = require("./native-audit"),
   { requireLinuxSysroot, linuxSysrootRecord, verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
 const repo = path.resolve(__dirname, "..");
 /** Repository files whose hashes identify the I/O producer; Windows handoff admission compares against this list. */
 const ioRecipeFiles = [ "scripts/build-native-io.js", "scripts/build-environment.js", "scripts/build-source-inputs.js",
   "scripts/native-audit.js", "scripts/native-linux-sysroot.js" ];
+const { selectPin } = require("./pins"), libuv = selectPin("archives", "libuv"), zlib = selectPin("archives", "zlib");
 const ioPins = Object.freeze({
-  libuv: Object.freeze({ directory: "libuv-v1.51.0", sha256: "5f0557b90b1106de71951a3c3931de5e0430d78da1d9a10287ebc7a3f78ef8eb" }),
-  zlib: Object.freeze({ directory: "zlib-1.3.1", sha256: "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23" }),
+  libuv: Object.freeze({ directory: libuv.directory, sha256: libuv.sha256 }),
+  zlib: Object.freeze({ directory: zlib.directory, sha256: zlib.sha256 }),
 });
 
-/** Literal CMake arguments cannot contain list separators, interpolation or controls.
- * @param {unknown} value @returns {value is string} */
-const literal = value => safeAbsolutePath(value, /[;"$]/);
 /** @typedef {{cmake: string, cc: string, ninja: string}} IoTools */
 
 /** Build the same required static targets on Linux/Windows; do not build examples/tests
  * or rely on PATH to select a compiler/build runner. Linux selects the glibc sysroot toolchain file.
  * @param {string} output @param {IoTools} tools @param {number} jobs @param {NodeJS.Platform} [platform] @param {string} [toolchain] */
 function nativeIoPlan(output, tools, jobs, platform = process.platform, toolchain) {
-  const errorMessage = "Native I/O SDK needs Linux/Windows, absolute tools/output and jobs in 1..16";
-  if (![ "linux", "win32" ].includes(platform) || !literal(output) || !validJobs(jobs) ||
-      (toolchain !== undefined && (platform !== "linux" || !literal(toolchain)))) { throw new Error(errorMessage); }
-  validateNamedTools(tools, [ "cc", "cmake", "ninja" ], errorMessage, literal);
-  const windows = platform === "win32", cmakePath = (/** @type {string} */ p) => p.replaceAll("\\", "/");
+  const configure = controllerCmake({ tools, jobs, platform, toolchain }, [ "cc", "cmake", "ninja" ], [ output ],
+    "Native I/O SDK needs Linux/Windows, absolute tools/output and jobs in 1..16");
+  const windows = platform === "win32";
   return Object.entries(ioPins).map(([ name, pin ]) => {
     const source = path.join(output, pin.directory), build = path.join(output, name + "-build");
     const target = name === "libuv" ? "uv_a" : "zlibstatic";
@@ -38,14 +35,13 @@ function nativeIoPlan(output, tools, jobs, platform = process.platform, toolchai
     // libuv's target is uv_a, but its original Windows OUTPUT_NAME/PREFIX emit libuv.lib.
     // Keep the staged SDK name stable for existing source-bound consumers.
     const installedArchive = path.join(output, "lib", windows ? target + ".lib" : path.basename(archive));
-    return { name, pin, source, build, archive, installedArchive, configure: [ tools.cmake, "-S", source, "-B", build, "-G", "Ninja",
-      "-DCMAKE_BUILD_TYPE:STRING=Release", "-DCMAKE_C_COMPILER:FILEPATH=" + cmakePath(tools.cc),
-      "-DCMAKE_MAKE_PROGRAM:FILEPATH=" + cmakePath(tools.ninja), "-DCMAKE_POSITION_INDEPENDENT_CODE:BOOL=ON",
-      "-DCMAKE_POLICY_DEFAULT_CMP0091:STRING=NEW", "-DCMAKE_POLICY_VERSION_MINIMUM:STRING=3.5",
-      ...(windows ? [ "-DCMAKE_MSVC_RUNTIME_LIBRARY:STRING=MultiThreaded" ] : []),
-      ...(toolchain ? [ "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=" + toolchain ] : []),
-      ...(name === "libuv" ? [ "-DLIBUV_BUILD_SHARED:BOOL=OFF", "-DLIBUV_BUILD_TESTS:BOOL=OFF", "-DLIBUV_BUILD_BENCH:BOOL=OFF" ] : [ "-DZLIB_BUILD_EXAMPLES:BOOL=OFF" ]) ],
-    compile: cmakeTargets(tools.cmake, build, jobs, target) };
+    const base = configure(source, build, [ "-DCMAKE_POSITION_INDEPENDENT_CODE:BOOL=ON",
+      "-DCMAKE_POLICY_DEFAULT_CMP0091:STRING=NEW", "-DCMAKE_POLICY_VERSION_MINIMUM:STRING=3.5" ]);
+    const flags = name === "libuv" ?
+      [ "-DLIBUV_BUILD_SHARED:BOOL=OFF", "-DLIBUV_BUILD_TESTS:BOOL=OFF", "-DLIBUV_BUILD_BENCH:BOOL=OFF" ] :
+      [ "-DZLIB_BUILD_EXAMPLES:BOOL=OFF" ];
+    return { name, pin, source, build, archive, installedArchive, configure: [ ...base, ...flags ],
+      compile: cmakeTargets(tools.cmake, build, jobs, target) };
   });
 }
 
@@ -53,10 +49,9 @@ function nativeIoPlan(output, tools, jobs, platform = process.platform, toolchai
  * required too; this is not a general untrusted archive loader. @param {string} listing @param {string} directory */
 function validateIoArchive(listing, directory) {
   const rows = listing.trimEnd().split(/\r?\n/);
-  if (!rows.length || rows.length > 10000 || rows.some(row => row !== directory && !row.startsWith(directory + "/") ||
-      row.includes("\\") || row.split("/").some(part => part === "." || part === "..") || hasControlChar(row))) {
-    throw new Error("Invalid pinned I/O source archive members");
-  }
+  checkBuild(rows.length && rows.length <= 10000 && !rows.some(row => row !== directory && !row.startsWith(directory + "/") ||
+    row.includes("\\") || row.split("/").some(part => part === "." || part === "..") || hasControlChar(row)),
+  "Invalid pinned I/O source archive members");
 }
 
 /** Small header-only traversal, never dependency/build trees. Reject symlink inputs and
@@ -78,21 +73,13 @@ function ioHeaders(source, target) {
 /** Inventory only the tiny staged SDK, rejecting added shadow headers and symlinks too.
  * Bound traversal before hashing; never walk compiler/source/build trees. @param {string} root */
 function ioFiles(root) {
-  const files = /** @type {Record<string, string>} */ ({}); let count = 0;
-  const visit = (/** @type {string} */ directory) => {
-    if (!fs.lstatSync(directory).isDirectory()) { throw new Error("Invalid native I/O SDK directory"); }
-    const stream = fs.opendirSync(directory);
-    try {
-      for (let entry; (entry = stream.readSync());) {
-        if (++count > 256 || entry.isSymbolicLink()) { throw new Error("Invalid bounded native I/O SDK tree"); }
-        const file = path.join(directory, entry.name);
-        if (entry.isDirectory()) { visit(file); } else if (entry.isFile()) { files[path.relative(root, file).replaceAll("\\", "/")] = fileHash(file); } else {
-          throw new Error("Native I/O SDK member is not a regular file");
-        }
-      }
-    } finally { stream.closeSync(); }
-  };
-  for (const name of [ "include", "lib" ]) { visit(path.join(root, name)); }
+  const files = /** @type {Record<string, string>} */ ({}); let total = 0;
+  for (const name of [ "include", "lib" ]) {
+    const found = inventoryRegularFileTree(path.join(root, name),
+      { label: "bounded native I/O SDK tree", maxFiles: 256, maxEntries: 256, maxBytes: 128 << 20 });
+    if ((total += found.count) > 256) { throw new Error("Invalid bounded native I/O SDK tree"); }
+    for (const [ relative, hash ] of Object.entries(found.files)) { files[name + "/" + relative] = hash; }
+  }
   return files;
 }
 
@@ -103,11 +90,11 @@ function buildNativeIo(archives, output, tools, jobs, environment = process.env)
   checkBuild(environment["MOM_AOT_BUILD_ONLY"] === "1", "I/O SDK production requires MOM_AOT_BUILD_ONLY=1");
   const env = nativeSdkEnvironment(environment), sysroot = process.platform === "linux" ? requireLinuxSysroot(env) : null,
     plan = nativeIoPlan(output, tools, jobs, process.platform, sysroot?.toolchain);
-  if (fs.lstatSync(output, { throwIfNoEntry: false })) { throw new Error("I/O SDK output must be new"); }
+  if (existingEntry(output)) { throw new Error("I/O SDK output must be new"); }
   if (!archives || !hasExactBuildFields(archives, [ "libuv", "zlib" ])) { throw new Error("Select both pinned I/O archives"); }
   const inputs = Object.fromEntries(Object.entries(archives).map(([ name, file ]) => {
     const pin = Reflect.get(ioPins, name);
-    if (!literal(file) || !fs.lstatSync(file).isFile() || fileHash(file) !== pin.sha256) { throw new Error("Pinned I/O source hash differs: " + name); }
+    if (!cmakeLiteral(file) || !fs.lstatSync(file).isFile() || fileHash(file) !== pin.sha256) { throw new Error("Pinned I/O source hash differs: " + name); }
     return [ file, pin.sha256 ];
   }));
   const fingerprints = Object.fromEntries(Object.values(tools).map(file => [ file, fileHash(file) ]));
@@ -145,13 +132,12 @@ function buildNativeIo(archives, output, tools, jobs, environment = process.env)
 /** Resolve and hash every staged file before a consumer can compile; no -l lookup through
  * ambient system library paths. @param {string} root @param {NodeJS.Platform} [platform] */
 function nativeIoInputs(root, platform = process.platform) {
-  if (!literal(root)) { throw new Error("Select an absolute native I/O SDK root"); }
+  if (!cmakeLiteral(root)) { throw new Error("Select an absolute native I/O SDK root"); }
   root = fs.realpathSync(root);
   const receipt = path.join(root, "result.json"), { value: record, sha256: receiptSha256 } = readBuildJsonSnapshot(receipt);
-  if (record.version !== 1 || record.target !== platform || record.buildOnly !== true || !isDeepStrictEqual(record.pins, ioPins) ||
-      !isRecord(record.artifacts) || Object.keys(record.artifacts).length > 256) {
-    throw new Error("Invalid native I/O SDK receipt");
-  }
+  checkBuild(record.version === 1 && record.target === platform && record.buildOnly === true && isDeepStrictEqual(record.pins, ioPins) &&
+    isRecord(record.artifacts) && Object.keys(record.artifacts).length <= 256,
+  "Invalid native I/O SDK receipt");
   if (platform === "linux") { verifyLinuxSysrootRecord(record.sysroot, "Native I/O SDK"); }
   for (const [ name, hash ] of Object.entries(record.artifacts)) {
     if (!/^(?:include\/[A-Za-z0-9_./-]+\.h|lib\/[A-Za-z0-9_.-]+\.(?:a|lib))$/.test(name) || name.split("/").some(part => part === "." || part === "..")) { throw new Error("Invalid native I/O SDK member"); }
@@ -170,10 +156,7 @@ function nativeIoInputs(root, platform = process.platform) {
 }
 
 module.exports = { ioPins, ioRecipeFiles, nativeIoPlan, validateIoArchive, buildNativeIo, nativeIoInputs };
-if (require.main === module) {
-  try {
-    const [ libuv, zlib, output, cmake, cc, ninja, jobs = "2", ...extra ] = process.argv.slice(2);
-    if (!libuv || !zlib || !output || !cmake || !cc || !ninja || extra.length) { throw new Error("Usage: build-native-io.js /libuv.tar.gz /zlib.tar.gz /new/sdk /cmake /cc /ninja [jobs]"); }
-    buildNativeIo({ libuv, zlib }, output, { cmake, cc, ninja }, Number(jobs));
-  } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
-}
+runProducerCli(require.main === module, null, ([ libuv, zlib, output, cmake, cc, ninja, jobs = "2", ...extra ]) => {
+  if (!libuv || !zlib || !output || !cmake || !cc || !ninja || extra.length) { throw new Error("Usage: build-native-io.js /libuv.tar.gz /zlib.tar.gz /new/sdk /cmake /cc /ninja [jobs]"); }
+  buildNativeIo({ libuv, zlib }, output, { cmake, cc, ninja }, Number(jobs));
+});

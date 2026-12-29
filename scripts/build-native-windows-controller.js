@@ -5,23 +5,21 @@
 // source-bound Core/all GPU graphs to the same host recipe. Every tool, SDK root, library and import-library path comes
 // from the caller's descriptor; the audit cache is not a default and is never discovered here.
 const fs = require("node:fs"), path = require("node:path"), tls = require("node:tls");
-const crypto = require("node:crypto"), { spawnSync } = require("node:child_process"),
-  { isDeepStrictEqual } = require("node:util");
+const { spawnSync } = require("node:child_process"), { isDeepStrictEqual } = require("node:util");
 const { absolutePath } = require("./build-native-release");
 const { controllerBundleOptions, controllerAotCommand, verifyBundle,
   nativeApplicationRoot } = require("./native-bundle");
 const { controllerGeneratedInputs, controllerEntry, nativeApplicationBuildInputs } = require("./build-native-application");
 const nativeResources = require("./native-resources");
-const { nativeJitCacheHeader } = require("./native-jit-cache-tag");
-const { checkBuild, buildDependencies, buildFileInputs, compilerIncludePaths, containsBuildPath,
-  isBuildIncludeDirectory, fileHash, readBuildJson, readBuildJsonSnapshot, readBuildText, boundedArray,
-  isRecord, writeJsonExclusive: writeJson } = require("./build-source-inputs");
+const { nativeJitCacheHeader } = require("./native-hcf");
+const { checkCommand, runPositionalCli, checkBuild, buildDependencies, buildFileInputs, compilerIncludePaths, containsBuildPath,
+  isBuildIncludeDirectory, fileHash, readBuildJson, readBuildJsonSnapshot, readBuildText, boundedArray, hasControlChar,
+  isRecord, sha256Text, runChecked, writeJsonExclusive: writeJson } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
 const { validateWindowsApplication, windowsApplicationInputs, verifyWindowsApplicationFiles, rejectStaticNvrtcArchives, windowsResponseFile, auditWindowsLinkMap } = require("./native-windows-application");
-const { gpuTable, gpuForwards } = require("./native-gpu-table");
-const { isolateCoffCompilerArchives } = require("./native-coff-archive");
-const { windowsHipBindings, windowsHipAliases } = require("./native-windows-driver");
-const { sealNativePePages } = require("./native-pe-pages");
-const { windowsDpcppSdkInputs } = require("./native-windows-dpcpp-component");
+const { gpuTable, gpuForwards, isolateCoffCompilerArchives } = require("./native-compiler-isolation");
+const { sealNativePePages } = require("./native-pe-audit");
+const { windowsDpcppSdkInputs, windowsHipBindings, windowsHipAliases } = require("./native-windows-dpcpp-component");
 const { compileNativeObjects } = require("./native-object-cache");
 
 const repo = path.resolve(__dirname, ".."), MAX_WINDOWS_LIBRARY_ROOT_ENTRIES = 8192;
@@ -48,15 +46,17 @@ function windowsLongPathResource() {
   xml.copy(resource, 64);
   return resource;
 }
-const windowsLongPathManifestSha256 = crypto.createHash("sha256").update(windowsLongPathResource()).digest("hex");
+const windowsLongPathManifestSha256 = sha256Text(windowsLongPathResource());
 const sourceLeaves = [
   "scripts/build-native-windows-controller.js", "scripts/build-source-inputs.js", "scripts/native-bundle.js",
   "scripts/native-resources.js", "scripts/build-native-application.js",
-  "scripts/native-windows-application.js", "scripts/native-windows-driver.js", "scripts/native-pe-pages.js",
-  "scripts/native-coff-archive.js", "scripts/native-compiler-isolation.js", "scripts/native-gpu-table.js",
+  "scripts/native-windows-application.js", "scripts/native-pe-audit.js", "scripts/native-hcf.js",
+  "scripts/native-compiler-isolation.js",
   "scripts/native-windows-dpcpp-component.js", "scripts/native-windows-host-component.js",
 ];
 const runtimeSources = [ "main", "host", "process", "event-loop", "services", "tls", "nvidia-metadata" ];
+const hermesRuntime = "lib/hermesvmlean_a.lib";
+const hermesArchives = [ "jsi/jsi.lib", hermesRuntime, "external/boost/boost_1_86_0/libs/context/boost_context.lib" ];
 const forbiddenSymbols = /(?:intrinsics[-_]shim|environ[-_]shim|(?:^|[^A-Za-z0-9])(?:_mm_|p__environ))/i;
 const windowsTarget = "x86_64-pc-windows-msvc";
 // The descriptor may narrow this set for a particular import-library closure, but cannot add
@@ -88,7 +88,7 @@ function windowsSystemImports() { return [ ...ordinaryWindowsImports ]; }
  * never controls a command or filesystem traversal. */
 function requirePath(/** @type {unknown} */ value, /** @type {string} */ name) {
   if (!absolutePath(value)) { throw new Error(`Invalid absolute ${name}`); }
-  return /** @type {string} */ (value);
+  return value;
 }
 
 /** @param {unknown} value @param {string} name @returns {string[]} */
@@ -99,18 +99,11 @@ function requirePathList(value, name) {
   return result;
 }
 
-/** @param {unknown} value @param {string} name @returns {string[]} */
-function requireLibraryList(value, name) {
+/** @param {unknown} value @param {string} name */
+function requireImportList(value, name) {
   const result = requirePathList(value, name);
   if (result.some(file => !/\.(?:lib|a)$/i.test(file))) { throw new Error(`${name} must contain archives`); }
-  return result;
-}
-
-/** @param {unknown} value @param {string} name @returns {string[]} */
-function requireImportList(value, name) {
-  const result = requireLibraryList(value, name);
   if (result.some(file => !/\.lib$/i.test(file))) { throw new Error(`${name} must contain Windows import libraries`); }
-  return result;
 }
 
 /** Validate the OS SDK roots shared by the controller and cross-built LLVM host libraries.
@@ -129,69 +122,54 @@ function validateWindowsSdkInputs(value) {
  * Extra controller/application fields may be present, but do not become LLVM build inputs.
  * @param {unknown} value @returns {WindowsLlvmSdkConfig} */
 function validateWindowsLlvmSdkConfig(value) {
-  if (!isRecord(value)) { throw new Error("Invalid Windows LLVM SDK descriptor"); }
-  const descriptor = /** @type {{version?: unknown, tools?: unknown, windowsSdk?: unknown}} */ (value);
-  if (descriptor.version !== 1 || !isRecord(descriptor.tools)) {
-    throw new Error("Invalid Windows LLVM SDK descriptor");
-  }
-  const selected = /** @type {Record<string, unknown>} */ (descriptor.tools);
-  const tools = /** @type {WindowsLlvmTools} */ ({
-    clangCl: requirePath(selected["clangCl"], "tool clangCl"),
-    lldLink: requirePath(selected["lldLink"], "tool lldLink"), llvmNm: requirePath(selected["llvmNm"], "tool llvmNm"),
-    clangResourceInclude: requirePath(selected["clangResourceInclude"], "tool clangResourceInclude"),
-  });
-  return { version: 1, tools, windowsSdk: validateWindowsSdkInputs(descriptor.windowsSdk) };
+  ensure(isRecord(value) && value["version"] === 1 && isRecord(value["tools"]), "Invalid Windows LLVM SDK descriptor");
+  const selected = value["tools"], tool = (/** @type {string} */ key) => requirePath(selected[key], "tool " + key);
+  const tools = { clangCl: tool("clangCl"), lldLink: tool("lldLink"), llvmNm: tool("llvmNm"),
+    clangResourceInclude: tool("clangResourceInclude") };
+  return { version: 1, tools, windowsSdk: validateWindowsSdkInputs(value["windowsSdk"]) };
 }
 
 /** Validate a complete, explicit Windows controller SDK descriptor before output creation. */
 /** @param {unknown} value @returns {WindowsControllerConfig} */
 function validateWindowsControllerConfig(value) {
   const config = /** @type {WindowsControllerConfig} */ (value);
-  checkBuild(config && config.version === 1 && config.tools && config.hermes && config.windowsSdk && config.libraries,
+  ensure(config && config.version === 1 && config.tools && config.hermes && config.windowsSdk && config.libraries,
     "Invalid Windows controller SDK descriptor");
-  const tools = config.tools;
-  for (const [ name, value ] of [[ "clangCl", tools.clangCl ], [ "lldLink", tools.lldLink ],
-    [ "shermaot", tools.shermaot ],
-    [ "llvmNm", tools.llvmNm ], [ "llvmReadobj", tools.llvmReadobj ], [ "clangResourceInclude", tools.clangResourceInclude ]]) {
-    requirePath(value, `tool ${name}`);
+  const { tools, hermes, windowsSdk: sdk, libraries } = config;
+  for (const name of /** @type {const} */ ([ "clangCl", "lldLink", "shermaot", "llvmNm", "llvmReadobj", "clangResourceInclude" ])) {
+    requirePath(tools[name], "tool " + name);
   }
-  if (tools.llvmObjdump !== undefined) { requirePath(tools.llvmObjdump, "tool llvmObjdump"); }
-  const hermes = config.hermes;
-  for (const [ name, value ] of [[ "source", hermes.source ], [ "build", hermes.build ],
-    [ "shermaot", hermes.shermaot ]]) { requirePath(value, `Hermes ${name}`); }
-  if (hermes.shermaot !== tools.shermaot) { throw new Error("Hermes shermaot must match tools.shermaot"); }
-  const sdk = /** @type {WindowsSdk} */ (config.windowsSdk);
+  for (const name of /** @type {const} */ ([ "source", "build", "shermaot" ])) { requirePath(hermes[name], "Hermes " + name); }
+  for (const name of /** @type {const} */ ([ "sourceInclude", "ssl", "crypto", "libuv", "zlib" ])) {
+    requirePath(libraries[name], "static library " + name);
+  }
+  const optional = { "tool llvmObjdump": tools.llvmObjdump, "OpenSSL source headers": libraries.sourceHeaders,
+    "libuv headers": libraries.libuvInclude, "zlib headers": libraries.zlibInclude, "generated zlib headers": libraries.zlibGeneratedInclude };
+  for (const [ name, item ] of Object.entries(optional)) { if (item !== undefined) { requirePath(item, name); } }
+  ensure(hermes.shermaot === tools.shermaot, "Hermes shermaot must match tools.shermaot");
   validateWindowsSdkInputs(sdk);
-  checkBuild(Array.isArray(sdk.allowedImports) && sdk.allowedImports.length && sdk.allowedImports.length <= 64 &&
+  ensure(boundedArray(sdk.allowedImports, 1, 64) &&
     !sdk.allowedImports.some(name => typeof name !== "string" || !/^[A-Za-z0-9_.-]+\.dll$/i.test(name)) &&
     new Set(sdk.allowedImports.map(name => name.toLowerCase())).size === sdk.allowedImports.length &&
     !sdk.allowedImports.some(name => !ordinaryWindowsImports.has(name.toLowerCase())),
   "Allowed Windows imports must be ordinary system DLLs");
-  const libraries = config.libraries;
-  for (const [ name, value ] of [[ "sourceInclude", libraries.sourceInclude ], [ "ssl", libraries.ssl ], [ "crypto", libraries.crypto ],
-    [ "libuv", libraries.libuv ], [ "zlib", libraries.zlib ]]) { requirePath(value, `static library ${name}`); }
-  if (libraries.sourceHeaders !== undefined) { requirePath(libraries.sourceHeaders, "OpenSSL source headers"); }
-  if (libraries.libuvInclude !== undefined) { requirePath(libraries.libuvInclude, "libuv headers"); }
-  if (libraries.zlibInclude !== undefined) { requirePath(libraries.zlibInclude, "zlib headers"); }
-  if (libraries.zlibGeneratedInclude !== undefined) { requirePath(libraries.zlibGeneratedInclude, "generated zlib headers"); }
   if (!/\.(?:lib|a)$/i.test(libraries.ssl) || !/\.(?:lib|a)$/i.test(libraries.crypto) ||
       !/\.lib$/i.test(libraries.libuv) || !/\.lib$/i.test(libraries.zlib)) { throw new Error("Invalid Windows static library suffix"); }
   if (config.outputName !== undefined && (typeof config.outputName !== "string" ||
       !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.exe$/i.test(config.outputName))) { throw new Error("Invalid Windows controller output name"); }
-  checkBuild(config.target === undefined || config.target === windowsTarget,
+  ensure(config.target === undefined || config.target === windowsTarget,
     "Windows controller target must be x86_64-pc-windows-msvc");
   // Legacy flags cannot turn the host placeholder into an unreviewed mining build. Only the
   // explicit application descriptor admits the complete source-bound Core/GPU set.
-  if (Object.hasOwn(config, "nativeRuntime") || Object.hasOwn(config, "cpuCore") || Object.hasOwn(config, "gpuInputs")) {
-    throw new Error("Windows controller host build does not accept Core/GPU inputs");
-  }
+  ensure(!Object.hasOwn(config, "nativeRuntime") && !Object.hasOwn(config, "cpuCore") && !Object.hasOwn(config, "gpuInputs"),
+    "Windows controller host build does not accept Core/GPU inputs");
   if (config.application !== undefined) { validateWindowsApplication(config.application, repo); }
   return config;
 }
 
-function regularFile(/** @type {string} */ file) {
+function regularFile(/** @type {string} */ file, checkSize = true) {
   const stat = fs.statSync(file, { throwIfNoEntry: false });
-  return Boolean(stat?.isFile() && stat.size >= 0);
+  return Boolean(stat?.isFile() && (!checkSize || stat.size >= 0));
 }
 
 function validateInputFiles(/** @type {string[]} */ files, /** @type {string} */ label) {
@@ -204,12 +182,8 @@ function explicitInputFiles(/** @type {WindowsControllerConfig} */ config) {
   const { tools, hermes, windowsSdk: sdk, libraries } = config;
   const files = [ tools.clangCl, tools.lldLink, tools.shermaot, tools.llvmNm, tools.llvmReadobj,
     ...(tools.llvmObjdump ? [ tools.llvmObjdump ] : []), sdk.overlay, libraries.ssl, libraries.crypto,
-    libraries.libuv, libraries.zlib ];
-  for (const file of [
-    path.join(hermes.build, "jsi", "jsi.lib"), path.join(hermes.build, "lib", "hermesvmlean_a.lib"),
-    path.join(hermes.build, "external", "boost", "boost_1_86_0", "libs", "context", "boost_context.lib"),
-    ...sdk.msvcLibraries, ...sdk.ucrtLibraries, ...sdk.importLibraries,
-  ]) { files.push(file); }
+    libraries.libuv, libraries.zlib, ...hermesArchives.map(file => path.join(hermes.build, file)),
+    ...sdkLibraries(sdk) ];
   if (config.application) {
     const { sdk, tools } = config.application, selected = windowsDpcppSdkInputs(sdk);
     files.push(...selected.link.libraries, ...selected.link.wholeArchives, ...selected.link.objects, ...Object.keys(selected.files), sdk.nvmlHeader, sdk.hipDriverLibrary, ...Object.values(tools));
@@ -222,21 +196,18 @@ function explicitInputFiles(/** @type {WindowsControllerConfig} */ config) {
 }
 
 function windowsSdkLibraryCandidates(/** @type {string[]} */ libraryRoots) {
-  checkBuild(boundedArray(libraryRoots, 0, 256) &&
+  ensure(boundedArray(libraryRoots, 0, 256) &&
     !libraryRoots.some(root => typeof root !== "string" || !absolutePath(root)), "Invalid Windows SDK library roots");
   const candidates = [];
   let entriesSeen = 0;
   for (const root of libraryRoots) {
     const entries = fs.readdirSync(root, { withFileTypes: true });
     entriesSeen += entries.length;
-    if (entriesSeen > MAX_WINDOWS_LIBRARY_ROOT_ENTRIES) {
-      throw new Error("Windows SDK library roots exceed the bounded entry limit");
-    }
+    ensure(entriesSeen <= MAX_WINDOWS_LIBRARY_ROOT_ENTRIES, "Windows SDK library roots exceed the bounded entry limit");
     for (const entry of entries) {
       if (!/\.lib$/i.test(entry.name)) { continue; }
       const file = path.join(root, entry.name), stat = fs.lstatSync(file);
-      checkBuild(!stat.isSymbolicLink() && stat.isFile(),
-        "Windows SDK library candidate is not a regular file: " + file);
+      ensure(!stat.isSymbolicLink() && stat.isFile(), "Windows SDK library candidate is not a regular file: " + file);
       candidates.push(file);
     }
   }
@@ -245,8 +216,7 @@ function windowsSdkLibraryCandidates(/** @type {string[]} */ libraryRoots) {
 
 /** @param {Record<string, string>} before @param {Record<string, string>} after */
 function assertStableInputHashes(before, after) {
-  checkBuild(isDeepStrictEqual(before, after),
-    "Windows controller SDK input set or contents changed during compilation");
+  ensure(isDeepStrictEqual(before, after), "Windows controller SDK input set or contents changed during compilation");
 }
 
 /** @param {string} overlay @returns {Map<string, string>} */
@@ -260,6 +230,31 @@ function vfsFiles(overlay) {
   const result = new Map(roots.map(root => [ insensitive ? root.name.toLowerCase() : root.name, root["external-contents"] ]));
   if (result.size !== roots.length) { throw new Error("Duplicate Windows SDK VFS overlay path"); }
   return result;
+}
+
+/** Preserve the linker order of all three archive groups. @param {WindowsSdkInputs} sdk */
+function sdkLibraries(sdk) {
+  return [ ...sdk.msvcLibraries, ...sdk.ucrtLibraries, ...sdk.importLibraries ];
+}
+
+/** Host SDK compiler inputs. Individual import archives are bound separately at link time.
+ * @param {WindowsLlvmSdkConfig} config */
+function sdkCompilerInputs({ tools, windowsSdk: sdk }) {
+  return [ tools.clangResourceInclude, sdk.overlay, sdk.sourceRoot, ...sdk.includeRoots, ...sdk.libraryRoots,
+    ...sdk.msvcLibraries, ...sdk.ucrtLibraries ];
+}
+
+/** Host projects put private headers after the compiler resource directory and before the SDK.
+ * @param {WindowsLlvmSdkConfig} config @param {string} overlay @param {string[]} [roots] */
+function sdkIncludeFlags(config, overlay, roots = config.windowsSdk.includeRoots) {
+  return [ "-nostdinc", "-I" + config.tools.clangResourceInclude, "-Xclang", "-ivfsoverlay", "-Xclang", overlay,
+    ...roots.map(root => "-I" + root) ];
+}
+
+/** Select only mapped OS SDK headers, preserving VFS order. @param {WindowsSdkInputs} sdk */
+function sdkHeaders(sdk) {
+  return [ ...vfsFiles(sdk.overlay) ].filter(([ name ]) => sdk.includeRoots.some(root =>
+    name.toLowerCase().startsWith(root.replace(/\/+$/, "").toLowerCase() + "/")));
 }
 
 /** Hash every header discovered by the compiler dependency graph. Virtual VFS names are resolved
@@ -280,12 +275,13 @@ function dependencyHashes(depfiles, overlay, output, startedAt) {
 }
 
 /** @param {string} text @param {string} root @param {Map<string, string>} virtual */
-function resolveWindowsDependencyPaths(text, root, virtual) {
+function resolveWindowsDependencyPaths(text, root, virtual, owner = "controller") {
+  const checkSize = owner === "controller";
   const dependencies = buildDependencies(text, root, "nmake");
-  if (!dependencies?.length) { throw new Error("Incomplete Windows controller compiler dependency graph"); }
+  if (!dependencies?.length) { throw new Error("Incomplete Windows " + owner + " compiler dependency graph"); }
   return [ ...new Set(dependencies.map(dependency => {
-    const selected = regularFile(dependency) ? dependency : virtual.get(dependency) || virtual.get(dependency.toLowerCase());
-    if (!selected || !regularFile(selected)) { throw new Error("Unresolved Windows controller dependency: " + dependency); }
+    const selected = regularFile(dependency, checkSize) ? dependency : virtual.get(dependency) || virtual.get(dependency.toLowerCase());
+    if (!selected || !regularFile(selected, checkSize)) { throw new Error("Unresolved Windows " + owner + " dependency: " + dependency); }
     return fs.realpathSync(selected);
   })) ];
 }
@@ -318,9 +314,8 @@ function compileWindowsObjectBatch(batch) {
   if (!Array.isArray(result.objects) || result.objects.length !== batch.entries.length) { throw new Error("Native object cache returned an incomplete Windows batch"); }
   const objects = result.objects.map((object, index) => {
     const entry = batch.entries[index];
-    if (!entry || path.resolve(object.object) !== path.resolve(entry.object) || path.resolve(object.depfile) !== path.resolve(entry.depfile)) {
-      throw new Error("Native object cache returned an unexpected Windows output path");
-    }
+    ensure(entry && path.resolve(object.object) === path.resolve(entry.object) && path.resolve(object.depfile) === path.resolve(entry.depfile),
+      "Native object cache returned an unexpected Windows output path");
     fs.writeFileSync(entry.log, String(object.stdout || "") + String(object.stderr || ""), { flag: "wx" });
     if (object.status !== 0) { throw new Error("Windows native object compile failed: " + path.basename(entry.log), { cause: object.error }); }
     return { name: entry.name, source: entry.source, log: entry.log, command: entry.command, args: entry.args, object: object.object, depfile: object.depfile,
@@ -334,19 +329,21 @@ function regularDirectory(/** @type {string} */ file) {
   return Boolean(stat?.isDirectory());
 }
 
+function libraryIncludes(/** @type {StaticLibraries} */ libraries) {
+  const { sourceInclude, sourceHeaders, libuvInclude, zlibInclude, zlibGeneratedInclude } = libraries;
+  const optional = [ sourceHeaders, libuvInclude, zlibInclude, zlibGeneratedInclude ];
+  return [ sourceInclude, ...optional.flatMap(root => root ? [ root ] : []) ];
+}
+
 /** Validate path-bearing directories after descriptor admission, before any output is made. */
 function validateInputDirectories(/** @type {WindowsControllerConfig} */ config) {
   const { tools, hermes, windowsSdk: sdk, libraries } = config, virtual = vfsFiles(sdk.overlay);
   const directories = [ tools.clangResourceInclude, hermes.source, hermes.build, sdk.sourceRoot,
-    ...sdk.includeRoots, ...sdk.libraryRoots, libraries.sourceInclude ];
-  if (libraries.sourceHeaders) { directories.push(libraries.sourceHeaders); }
-  if (libraries.libuvInclude) { directories.push(libraries.libuvInclude); }
-  if (libraries.zlibInclude) { directories.push(libraries.zlibInclude); }
-  if (libraries.zlibGeneratedInclude) { directories.push(libraries.zlibGeneratedInclude); }
+    ...sdk.includeRoots, ...sdk.libraryRoots, ...libraryIncludes(libraries) ];
   if (config.application) { directories.push(...config.application.sdk.includeRoots); }
   for (const directory of directories) {
     const prefix = directory.replace(/\/+$/, "") + "/";
-    checkBuild(regularDirectory(directory) || [ ...virtual.keys() ].some(file => file.startsWith(prefix)),
+    ensure(regularDirectory(directory) || [ ...virtual.keys() ].some(file => file.startsWith(prefix)),
       "Windows controller SDK directory is missing: " + directory);
   }
 }
@@ -383,11 +380,8 @@ function compileCommand(config, source, object, dep, c) {
   const target = config.target || windowsTarget, { tools, hermes, windowsSdk: sdk, libraries } = config;
   const includes = [ tools.clangResourceInclude, path.join(hermes.source, "include"), path.join(hermes.build, "lib", "config"),
     ...sdk.includeRoots, ...(c ? [] : [ path.join(hermes.source, "API"), path.join(hermes.source, "API", "jsi"),
-      path.join(hermes.source, "public"), libraries.sourceInclude, ...(libraries.sourceHeaders ? [ libraries.sourceHeaders ] : []),
-      ...(libraries.libuvInclude ? [ libraries.libuvInclude ] : []),
-      ...(libraries.zlibInclude ? [ libraries.zlibInclude ] : []),
-      ...(libraries.zlibGeneratedInclude ? [ libraries.zlibGeneratedInclude ] : []),
-      path.join(repo, "runtime"), ...(config.application ? [ repo, path.dirname(object), ...config.application.sdk.includeRoots ] : []) ]) ];
+      path.join(hermes.source, "public"), ...libraryIncludes(libraries), path.join(repo, "runtime"),
+      ...(config.application ? [ repo, path.dirname(object), ...config.application.sdk.includeRoots ] : []) ]) ];
   const args = commonCompileArgs(source, includes, target, c);
   // Explicit language operands consume POSIX absolute filenames. Otherwise icx-cl can
   // interpret /workspace/... as a /w warning option and report "no input files".
@@ -418,15 +412,14 @@ function linkCommand(config, objects, output, map, manifestInput = undefined) {
     const sdkDescriptor = { ...config.application.sdk }; delete sdkDescriptor.cudaImages;
     applicationSdk = windowsDpcppSdkInputs(sdkDescriptor).link;
   }
-  const archives = [ path.join(hermes.build, "jsi", "jsi.lib"), path.join(hermes.build, "lib", "hermesvmlean_a.lib"),
-    path.join(hermes.build, "external", "boost", "boost_1_86_0", "libs", "context", "boost_context.lib"),
+  const archives = [ ...hermesArchives.map(file => path.join(hermes.build, file)),
     libraries.libuv, libraries.zlib, libraries.ssl, libraries.crypto ];
   const applicationArchives = config.application && applicationSdk ? [ config.application.core, ...applicationSdk.wholeArchives,
     ...applicationSdk.libraries ] : [];
   // Retain admission of pinned SDK inputs, but use UCRT for host memory and standard math.
   const linkMsvcLibraries = sdk.msvcLibraries.filter(file => ![ "libircmt.lib", "libmmt.lib" ].includes(path.basename(file).toLowerCase()));
   if (config.application?.sdk.cudaImages) {
-    rejectStaticNvrtcArchives([ ...archives, ...sdk.msvcLibraries, ...sdk.ucrtLibraries, ...sdk.importLibraries, ...applicationArchives ]);
+    rejectStaticNvrtcArchives([ ...archives, ...sdkLibraries(sdk), ...applicationArchives ]);
   }
   const args = [ "/machine:x64", "/subsystem:console", config.application ? "/entry:momPackedEntry" : "/entry:wmainCRTStartup", "/nologo", "/out:" + output, "/map:" + map,
     "/NXCOMPAT", "/DYNAMICBASE", "/HIGHENTROPYVA",
@@ -462,11 +455,11 @@ function parseImports(text) {
 
 /** Validate the PE shape and fail closed if delay imports could hide an application DLL. */
 function validatePeHeaders(/** @type {string} */ text) {
-  checkBuild(/^Format:[ \t]+COFF-x86-64[ \t]*$/m.test(text) && /^[ \t]*Magic:[ \t]+0x20B[ \t]*$/m.test(text),
+  ensure(/^Format:[ \t]+COFF-x86-64[ \t]*$/m.test(text) && /^[ \t]*Magic:[ \t]+0x20B[ \t]*$/m.test(text),
     "Windows controller output is not a PE32+ x86-64 executable");
   const fields = [ ...text.matchAll(/^[ \t]*(DelayImportDescriptorRVA|DelayImportDescriptorSize):[ \t]*0x([0-9a-f]+)[ \t]*$/gim) ];
   const names = new Set(fields.map(match => match[1]));
-  checkBuild(fields.length === 2 && names.size === 2, "Windows PE header omitted the delay-import directory");
+  ensure(fields.length === 2 && names.size === 2, "Windows PE header omitted the delay-import directory");
   if (fields.some(match => {
     const value = Number.parseInt(match[2] || "", 16);
     return !Number.isSafeInteger(value) || value !== 0;
@@ -480,14 +473,12 @@ function validatePeHeaders(/** @type {string} */ text) {
 function verifyCanonicalBundle(entry, bundle, expected, build = require("esbuild").buildSync) {
   const rebuilt = build(controllerBundleOptions(entry, bundle, true, "win32"));
   if (!rebuilt.metafile) { throw new Error("Read-only Windows controller bundle did not produce a source graph"); }
-  if (!Array.isArray(rebuilt.outputFiles) || rebuilt.outputFiles.length !== 1) {
-    throw new Error("Read-only Windows controller bundle did not produce exactly one output");
-  }
+  ensure(Array.isArray(rebuilt.outputFiles) && rebuilt.outputFiles.length === 1,
+    "Read-only Windows controller bundle did not produce exactly one output");
   const output = rebuilt.outputFiles[0];
-  if (!output || typeof output.path !== "string" || path.resolve(output.path) !== path.resolve(bundle) ||
-      !(output.contents instanceof Uint8Array)) {
-    throw new Error("Read-only Windows controller bundle produced an unexpected output");
-  }
+  ensure(output && typeof output.path === "string" && path.resolve(output.path) === path.resolve(bundle) &&
+    (output.contents instanceof Uint8Array),
+  "Read-only Windows controller bundle produced an unexpected output");
   return verifyBundle(output.contents, expected);
 }
 
@@ -498,9 +489,7 @@ function runTool(command, args, cwd, log, spawn = spawnSync) {
   try {
     const result = spawn(command, args, { cwd, stdio: [ "ignore", fd, fd ], timeout: 300000,
       env: windowsToolEnvironment() });
-    if (result.error || result.signal || result.status !== 0) {
-      throw new Error(`Windows native build failed: ${path.basename(log)}`, { cause: result.error });
-    }
+    checkCommand(result, () => `Windows native build failed: ${path.basename(log)}`);
     return result;
   } finally { fs.closeSync(fd); }
 }
@@ -515,15 +504,62 @@ function windowsToolEnvironment(environment = process.env) {
   return selected;
 }
 
+/** @param {string} value */ const cmakeBracket = value => "[==[" + value + "]==]";
+
+/** CMake 3.28 loads this after Windows-IntelLLVM's driver rules and before ABI probes. Keep real compiler-ID/ABI
+ * probes, but send target links and archives to the selected MSVC-ABI tools instead of asking icx-cl to forward
+ * LLD-only flags. @param {string} linkerFlags @param {string[]} runtimeLibraries */
+function windowsIntelRuleOverride(linkerFlags, runtimeLibraries) {
+  const literal = (/** @type {string} */ file) => path.isAbsolute(file) && file.length <= 4096 && !/[;"$\\]/.test(file) &&
+    !hasControlChar(file) && !file.includes("]==]");
+  ensure(typeof linkerFlags === "string" && linkerFlags.length <= 65536 && !/[;$`\\]/.test(linkerFlags) &&
+    !hasControlChar(linkerFlags) && !linkerFlags.includes("]==]") && boundedArray(runtimeLibraries, 0, 512) &&
+    runtimeLibraries.every(file => typeof file === "string" && literal(file)) &&
+    !runtimeLibraries.some(file => !/^[A-Za-z0-9_.-]+\.lib$/i.test(path.basename(file))),
+  "Intel Windows linker rules need literal flags and bounded library names");
+  // Linux is case-sensitive. Bind exact CRT/OS archives in the link rule itself: CMake
+  // deliberately clears standard libraries during ABI detection, but it still needs the CRT.
+  const libraries = runtimeLibraries.map(file => '"' + file + '"').join(" ");
+  const cLink = "<CMAKE_LINKER> /NOLOGO /out:<TARGET> /MACHINE:X64 <OBJECTS> <CMAKE_C_LINK_FLAGS> <LINK_FLAGS> <LINK_LIBRARIES> " + libraries + " /SUBSYSTEM:CONSOLE";
+  const cxxLink = cLink.replace("<CMAKE_C_LINK_FLAGS>", "<CMAKE_CXX_LINK_FLAGS>");
+  const createArchive = "<CMAKE_AR> /NOLOGO /out:<TARGET> <LINK_FLAGS> <OBJECTS>";
+  return [
+    // The runtime SDK shares this hook with the LLVM SDKs. Leave Clang's platform
+    // rules unchanged; do not infer the compiler's identity from its filename.
+    'if(NOT CMAKE_C_COMPILER_ID STREQUAL "IntelLLVM" AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")', "  return()",
+    "endif()",
+    // Windows-IntelLLVM wraps MSVC linker flags in /Qoption,link,. These rules invoke
+    // LLD/llvm-lib directly, so discard that driver-only wrapping and archiver flags.
+    `set(CMAKE_EXE_LINKER_FLAGS_INIT ${cmakeBracket(linkerFlags)})`,
+    `set(CMAKE_EXE_LINKER_FLAGS_DEBUG_INIT ${cmakeBracket("/DEBUG")})`,
+    `set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO_INIT ${cmakeBracket("/DEBUG")})`,
+    ...[ "EXE_LINKER_FLAGS_MINSIZEREL_INIT", "EXE_LINKER_FLAGS_RELEASE_INIT", "STATIC_LINKER_FLAGS_INIT",
+      "C_LINKER_WRAPPER_FLAG", "C_LINKER_WRAPPER_FLAG_SEP", "CXX_LINKER_WRAPPER_FLAG", "CXX_LINKER_WRAPPER_FLAG_SEP",
+      "C_CREATE_CONSOLE_EXE", "CXX_CREATE_CONSOLE_EXE", "C_STANDARD_LIBRARIES_INIT", "CXX_STANDARD_LIBRARIES_INIT" ]
+      .map(name => `set(CMAKE_${name} ${cmakeBracket("")})`),
+    `set(CMAKE_C_LINK_EXECUTABLE ${cmakeBracket(cLink)})`,
+    `set(CMAKE_CXX_LINK_EXECUTABLE ${cmakeBracket(cxxLink)})`,
+    `set(CMAKE_C_CREATE_STATIC_LIBRARY ${cmakeBracket(createArchive)})`,
+    `set(CMAKE_CXX_CREATE_STATIC_LIBRARY ${cmakeBracket(createArchive)})`,
+    "",
+  ].join("\n");
+}
+
 function inspectTool(/** @type {string} */ command, /** @type {string[]} */ args, /** @type {string} */ cwd) {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8", timeout: 120000, maxBuffer: 8 << 20,
-    env: windowsToolEnvironment() });
-  if (result.error || result.signal || result.status !== 0) { throw new Error(`Windows PE inspection failed: ${path.basename(command)}`, { cause: result.error }); }
-  return result.stdout;
+  return runChecked(command, args, { cwd, timeout: 120000, maxBuffer: 8 << 20, env: windowsToolEnvironment() },
+    `Windows PE inspection failed: ${path.basename(command)}`).stdout;
 }
 
 function rejectForbiddenObjectSymbols(/** @type {string} */ object, /** @type {string} */ text) {
   if (forbiddenSymbols.test(text)) { throw new Error(`Forbidden intrinsic/environment shim symbol in ${object}`); }
+}
+
+/** The cache must fingerprint the same source operand passed to the compiler.
+ * @param {string} name @param {string} output @param {string} root */
+function controllerCppSource(name, output, root) {
+  if (name === "gpu-forwards") { return path.join(output, "gpu-forwards.cpp"); }
+  if (name === "cuda-images") { return path.join(root, "sycl/cuda-images.cpp"); }
+  return path.join(root, "runtime", name + ".cpp");
 }
 
 /** @param {WindowsControllerConfig} config @param {string} output @param {string} [root] */
@@ -538,17 +574,17 @@ function windowsControllerPlan(config, output, root = repo) {
   };
   const sources = [ ...runtimeSources, ...(config.application ? [ "gpu-dispatch", "gpu-forwards", "compiler-gate", "packed-windows",
     ...(config.application.sdk.cudaImages ? [ "cuda-images" ] : []) ] : []) ];
-  const objects = /** @type {Record<string, string>} */ (Object.fromEntries([ "controller", ...sources ].map(name => [ name, path.join(output, name + ".obj") ])));
-  const deps = /** @type {Record<string, string>} */ (Object.fromEntries([ "controller", ...sources ].map(name => [ name, path.join(output, name + ".d") ])));
+  /** @param {string} suffix @returns {Record<string, string>} */
+  const outputs = suffix => Object.fromEntries([ "controller", ...sources ].map(name =>
+    [ name, path.join(output, name + suffix) ]));
+  const objects = outputs(".obj"), deps = outputs(".d");
   const controllerObject = objects["controller"], controllerDep = deps["controller"];
   if (!controllerObject || !controllerDep) { throw new Error("Missing planned Windows controller C output"); }
   const c = compileCommand(selected, generated.controllerC, controllerObject, controllerDep, true);
   const cpp = sources.map(name => {
     const object = objects[name], dep = deps[name];
     if (!object || !dep) { throw new Error("Missing planned Windows controller C++ output: " + name); }
-    const source = name === "gpu-forwards" ? path.join(output, "gpu-forwards.cpp") :
-      name === "cuda-images" ? path.join(root, "sycl/cuda-images.cpp") : path.join(root, "runtime", name + ".cpp");
-    return compileCommand(selected, source, object, dep, false);
+    return compileCommand(selected, controllerCppSource(name, output, root), object, dep, false);
   });
   const link = linkCommand(selected, Object.values(objects), generated.executable, generated.map, generated.manifest);
   const aot = controllerAotCommand(selected.tools.shermaot, generated.bundle, generated.controllerC);
@@ -560,11 +596,10 @@ function windowsControllerPlan(config, output, root = repo) {
 
 /** @param {string} configFile @param {string} output @param {NodeJS.ProcessEnv} [environment] */
 function buildNativeWindowsController(configFile, output, environment = process.env) {
-  checkBuild(absolutePath(configFile) && absolutePath(output) && !fs.existsSync(output),
+  ensure(absolutePath(configFile) && absolutePath(output) && !fs.existsSync(output),
     "Select an absolute SDK descriptor and a new absolute Windows controller output directory");
-  if (environment["MOM_NATIVE_RUNTIME"] || environment["MOM_AOT_CPU_CORE"] || environment["MOM_AOT_GPU_INPUTS"]) {
-    throw new Error("Windows controller host build refuses Core/GPU runtime environment inputs");
-  }
+  ensure(!environment["MOM_NATIVE_RUNTIME"] && !environment["MOM_AOT_CPU_CORE"] && !environment["MOM_AOT_GPU_INPUTS"],
+    "Windows controller host build refuses Core/GPU runtime environment inputs");
   const { value, sha256: configHash } = readBuildJsonSnapshot(configFile), config = validateWindowsControllerConfig(value);
   if (fileHash(configFile) !== configHash) { throw new Error("Windows SDK descriptor changed during admission"); }
   // Component manifests own link order: freeze each selected root before planning, not after.
@@ -573,7 +608,7 @@ function buildNativeWindowsController(configFile, output, environment = process.
     if (component) { const manifest = path.join(component, "component.json"); componentState[manifest] = fileHash(manifest); }
   }
   const plan = windowsControllerPlan(config, output, repo), relative = path.relative(repo, output);
-  checkBuild(relative && (relative.startsWith(".." + path.sep) || path.isAbsolute(relative)),
+  ensure(relative && (relative.startsWith(".." + path.sep) || path.isAbsolute(relative)),
     "Windows controller output cannot enter the maintained source tree");
   validateInputDirectories(config);
   const explicitInputs = explicitInputFiles(config);
@@ -584,7 +619,7 @@ function buildNativeWindowsController(configFile, output, environment = process.
   for (const file of [ path.join(repo, "mom.js"), ...runtimeSources.map(name => path.join(repo, "runtime", name + ".cpp")) ]) {
     if (!regularFile(file)) { throw new Error("Missing maintained Windows controller source: " + file); }
   }
-  checkBuild(!config.application?.sdk.cudaImages || regularFile(path.join(repo, "sycl/cuda-images.cpp")),
+  ensure(!config.application?.sdk.cudaImages || regularFile(controllerCppSource("cuda-images", output, repo)),
     "Missing maintained Windows CUDA image registry source");
   const startedAt = Date.now();
   fs.mkdirSync(output, { recursive: true });
@@ -602,13 +637,13 @@ function buildNativeWindowsController(configFile, output, environment = process.
     copiedCudaImages = { file: plan.generated.cudaImages, sha256: expected };
   }
   const verifyCopiedCudaImages = () => {
-    checkBuild(!copiedCudaImages || fileHash(copiedCudaImages.file) === copiedCudaImages.sha256,
+    ensure(!copiedCudaImages || fileHash(copiedCudaImages.file) === copiedCudaImages.sha256,
       "Windows application CUDA image copy changed during compilation");
   };
   const before = sourceSnapshot(repo);
   writeJson(path.join(output, "source-hashes.before.json"), before);
   writeJson(path.join(output, "config.json"), { version: 1, configHash });
-  fs.writeFileSync(plan.generated.entry, controllerEntry(repo, true), { flag: "wx" });
+  fs.writeFileSync(plan.generated.entry, controllerEntry(repo), { flag: "wx" });
   const bundled = require("esbuild").buildSync(controllerBundleOptions(plan.generated.entry, plan.generated.bundle, false, "win32"));
   const bundleBytes = fs.readFileSync(plan.generated.bundle);
   if (!bundled.metafile) { throw new Error("Native controller bundle did not produce a source graph"); }
@@ -630,13 +665,13 @@ function buildNativeWindowsController(configFile, output, environment = process.
   if (application) {
     const api = fs.readFileSync(path.join(repo, "sycl/lib.h"), "utf8");
     fs.writeFileSync(path.join(output, "gpu-table.h"), gpuTable(api, application.graphs[0]?.factory || "").header, { flag: "wx" });
-    fs.writeFileSync(path.join(output, "gpu-forwards.cpp"), gpuForwards(api), { flag: "wx" });
+    fs.writeFileSync(controllerCppSource("gpu-forwards", output, repo), gpuForwards(api), { flag: "wx" });
   }
   const aot = plan.aot;
   runTool(aot.command, aot.args, aot.cwd, path.join(output, "aot.log"));
-  const compileCommands = [], pendingObjects = [];
+  const names = [ "controller", ...plan.sources ], compileCommands = [], pendingObjects = [];
   for (const [ index, command ] of plan.compile.entries()) {
-    const name = index === 0 ? "controller" : plan.sources[index - 1];
+    const name = names[index];
     if (!name) { throw new Error("Missing planned Windows controller source name"); }
     const args = command.args.slice();
     if (name === "services") { args.splice(args.length - 1, 0, "-DMOM_EMBEDDED_APP_RESOURCES", "-I", output); }
@@ -649,8 +684,7 @@ function buildNativeWindowsController(configFile, output, environment = process.
     const depfile = plan.deps[name];
     if (!depfile) { throw new Error("Missing planned Windows controller dependency file: " + name); }
     if (application) {
-      const source = index === 0 ? plan.generated.controllerC : name === "gpu-forwards" ? path.join(output, "gpu-forwards.cpp") :
-        name === "cuda-images" ? path.join(repo, "sycl/cuda-images.cpp") : path.join(repo, "runtime", name + ".cpp");
+      const source = index === 0 ? plan.generated.controllerC : controllerCppSource(name, output, plan.root);
       pendingObjects.push({ name, command: command.command, args, source, object, depfile,
         log: path.join(output, name + ".compile.log"), generatedInputs: controllerGeneratedInputs(name, output) });
     } else {
@@ -666,7 +700,7 @@ function buildNativeWindowsController(configFile, output, environment = process.
       cacheHits: firstBatch.cacheHits, cacheMisses: firstBatch.cacheMisses, batches: [ firstBatch ]};
   }
   verifyCopiedCudaImages();
-  for (const name of plan.sources.length ? [ "controller", ...plan.sources ] : [ "controller" ]) {
+  for (const name of names) {
     const object = plan.objects[name];
     if (!object) { throw new Error("Missing planned Windows controller object: " + name); }
     const undefinedText = inspectTool(config.tools.llvmNm, [ "--undefined-only", object ], repo);
@@ -686,7 +720,7 @@ function buildNativeWindowsController(configFile, output, environment = process.
   if (plan.generated.manifest) { generatedInputs[plan.generated.manifest] = windowsLongPathManifestSha256; }
   if (application) { generatedInputs[path.join(output, "mom-jit-cache-tag.h")] = fileHash(path.join(output, "mom-jit-cache-tag.h")); }
   if (application && config.application) {
-    const app = config.application, hermesArchive = path.join(config.hermes.build, "lib/hermesvmlean_a.lib");
+    const app = config.application, hermesArchive = path.join(config.hermes.build, hermesRuntime);
     const hermesPrivate = isolateCoffCompilerArchives({ archives: [ hermesArchive ], tools: { ...app.tools, llvmNm: config.tools.llvmNm },
       output: path.join(output, "hermes-private"), prefix: "mom_hermes_", entryPoints: [ "_sh_init_with_error" ], privateSymbols: [ "HandleAbort" ]});
     const selected = hermesPrivate.transformed[0]?.output; if (!selected) { throw new Error("Missing isolated Hermes runtime"); }
@@ -762,12 +796,12 @@ function buildNativeWindowsController(configFile, output, environment = process.
   const finalInputs = { ...finalExplicitHashes, ...buildFileInputs(objectFiles),
     ...(plan.generated.manifest ? { [plan.generated.manifest]: generatedInputs[plan.generated.manifest] } : {}) };
   const dependenciesAfter = dependencyHashes(dependencyFiles, config.windowsSdk.overlay, output, startedAt);
-  checkBuild(isDeepStrictEqual(dependencies, dependenciesAfter), "Windows SDK dependency changed after compilation");
+  ensure(isDeepStrictEqual(dependencies, dependenciesAfter), "Windows SDK dependency changed after compilation");
   const artifact = { path: plan.generated.executable, bytes: fs.statSync(plan.generated.executable).size, sha256: fileHash(plan.generated.executable) };
   const receipt = {
     version: 1, configHash, artifact, map: { path: plan.generated.map, ...mapAudit },
     sourceHashes: { before: beforeWithBundle, after }, inputHashes: finalInputs, dependencyHashes: dependenciesAfter,
-    bundle: { bytes: bundleBytes.length, sha256: crypto.createHash("sha256").update(bundleBytes).digest("hex") },
+    bundle: { bytes: bundleBytes.length, sha256: sha256Text(bundleBytes) },
     commands: [ aot, ...compileCommands, link ],
     target: config.target || windowsTarget, runtimeLibrary: "MT", nativeRuntime: Boolean(application), application, driverBinding, pageProtectionMap, objectCache,
     shimFree: { intrinsics: true, environment: true, sseHelpers: true },
@@ -783,17 +817,14 @@ function buildNativeWindowsController(configFile, output, environment = process.
   return receipt;
 }
 
-if (require.main === module) {
-  try {
-    const [ configFile, output, ...extra ] = process.argv.slice(2);
-    if (!configFile || !output || extra.length) { throw new Error("Usage: node scripts/build-native-windows-controller.js /absolute/sdk.json /new/absolute/output"); }
-    buildNativeWindowsController(configFile, output);
-  } catch (error) { console.error(error instanceof Error ? error.message : "Windows native controller build failed"); process.exitCode = 1; }
-}
+runPositionalCli(require.main === module, 2, "Usage: node scripts/build-native-windows-controller.js /absolute/sdk.json /new/absolute/output",
+  "Windows native controller build failed", (configFile, output) => buildNativeWindowsController(configFile, output));
 
 module.exports = {
   windowsSystemImports, absolutePath, validateWindowsControllerConfig, validateWindowsLlvmSdkConfig,
-  explicitInputFiles, assertStableInputHashes, dependencyHashes,
-  compileCommand, linkCommand, parseImports, validatePeHeaders, verifyCanonicalBundle, runTool, windowsToolEnvironment, windowsControllerPlan, vfsFiles,
+  windowsTarget, sdkLibraries, sdkCompilerInputs, sdkIncludeFlags,
+  explicitInputFiles, assertStableInputHashes, dependencyHashes, resolveWindowsDependencyPaths,
+  compileCommand, linkCommand, parseImports, validatePeHeaders, verifyCanonicalBundle, runTool, windowsToolEnvironment, windowsIntelRuleOverride,
+  windowsControllerPlan, vfsFiles, sdkHeaders,
   windowsLongPathManifest, windowsLongPathResource, buildNativeWindowsController,
 };

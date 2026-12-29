@@ -2,14 +2,16 @@
 
 // Build-only original OpenSSL inputs for the native controller; sources are caller-supplied.
 const fs = require("node:fs"), path = require("node:path");
-const { checkBuild, inventoryRegularFileTree, hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs,
-  readBuildJsonSnapshot, isSha256, hasControlChar, isRecord, sha256Text, writeJsonExclusive, safeAbsolutePath,
-  regularInputFile, validateNamedTools, runLoggedSdkStage, validJobs, boundedInteger, pinSourceArchive,
-  archiveListing, sameInventory, verifyHashes, buildDescriptor, inventoryEntries } = require("./build-source-inputs");
+const { buildScopes, hasBuildScope, isPlainDirectory, existingEntry, runArchiveCli, checkBuild,
+  inventoryRegularFileTree, hasExactBuildFields, fileHash, sourceInputs, verifySourceInputs, readBuildJsonSnapshot,
+  isSha256, hasControlChar, isRecord, sha256Text, writeJsonExclusive, safeAbsolutePath, regularInputFile,
+  validateNamedTools, runLoggedSdkStage, validJobs, boundedInteger, pinSourceArchive, archiveListing, sameInventory,
+  verifyHashes, buildDescriptor, inventoryEntries, sameCanonicalPath } = require("./build-source-inputs");
 const { nativeSdkEnvironment } = require("./build-environment"), { isStaticArchive } = require("./native-audit"),
   { requireLinuxSysroot, linuxSysrootRecord, verifyLinuxSysrootRecord } = require("./native-linux-sysroot");
 const repo = path.resolve(__dirname, "..");
-const opensslPin = Object.freeze({ version: "3.5.9", sha256: "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a",
+const openssl = require("./pins").selectPin("archives", "openssl");
+const opensslPin = Object.freeze({ version: openssl.version, sha256: openssl.sha256,
   // Stable midnight UTC on the pinned source's VERSION.dat RELEASE_DATE (29 Sep 2026).
   sourceDateEpoch: 1790640000 });
 const configureOptions = Object.freeze([ "no-shared", "no-module", "no-dso", "no-engine", "no-tests", "no-comp", "no-zlib", "no-zstd", "no-brotli" ]);
@@ -22,13 +24,6 @@ function toolNames(platform) { return platform === "win32" ? [ "ar", "cc", "link
 
 function validateTools(/** @type {unknown} */ value, /** @type {string} */ platform) {
   return validateNamedTools(value, toolNames(platform), "OpenSSL SDK needs explicit absolute platform tools");
-}
-
-/** OpenSSL's Windows templates quote raw tool paths; prequoting doubles the quotes. GNU Make's tool variables instead
- * need shell quotes for paths containing spaces. @param {string} file @param {boolean} windows */
-function makeTool(file, windows) {
-  const value = windows ? file.replaceAll("\\", "/") : file;
-  return windows ? value : /\s/.test(value) ? `'${value}'` : value;
 }
 
 /** Pure native build plan; NMake remains serial, while GNU Make uses the requested bounded jobs.
@@ -56,10 +51,14 @@ function opensslSdkPlan(output, tools, jobs, platform = process.platform) {
   // CodeView objects do not produce. Stage its exact public header/library closure below.
   const buildCommand = [ ...make, "build_sw" ], installCommand = windows ? [] : [ ...make, "DESTDIR=" + install, "install_dev" ];
   const extension = windows ? ".lib" : ".a", executable = windows ? "openssl.exe" : "openssl";
-  const toolEnvironment = windows ? { PERL: makeTool(tool("perl"), true), CC: makeTool(tool("cc"), true), AR: makeTool(tool("ar"), true),
-    LD: makeTool(tool("link"), true), RC: makeTool(tool("rc"), true) } :
-    { PERL: makeTool(tool("perl"), false), CC: makeTool(tool("cc"), false), AR: makeTool(tool("ar"), false),
-      LD: makeTool(tool("cc"), false), RANLIB: makeTool(tool("ranlib"), false) };
+  // Windows templates quote raw paths. GNU Make needs shell quotes for paths containing spaces.
+  const makeTool = (/** @type {string} */ name) => {
+    const file = tool(name);
+    if (windows) { return file.replaceAll("\\", "/"); }
+    return /\s/.test(file) ? `'${file}'` : file;
+  };
+  const toolEnvironment = { PERL: makeTool("perl"), CC: makeTool("cc"), AR: makeTool("ar"), LD: makeTool(windows ? "link" : "cc"),
+    ...(windows ? { RC: makeTool("rc") } : { RANLIB: makeTool("ranlib") }) };
   return { version: 1, platform, jobs, parallelJobs: windows ? 1 : jobs, source, build, install, stagedPrefix, installPrefix, openSslDir,
     sourceDateEpoch: opensslPin.sourceDateEpoch, sdk: output, configure, buildCommand, installCommand, toolEnvironment,
     libraries: { crypto: path.join(output, "lib", "libcrypto" + extension), ssl: path.join(output, "lib", "libssl" + extension) },
@@ -78,11 +77,6 @@ function opensslSdkEnvironment(environment, plan) {
   for (const key of Object.keys(env)) { if (ignored.has(key.toUpperCase())) { delete env[key]; } }
   env["SOURCE_DATE_EPOCH"] = String(plan.sourceDateEpoch);
   return Object.assign(env, plan.toolEnvironment);
-}
-
-function samePath(/** @type {string} */ left, /** @type {string} */ right) {
-  const a = path.resolve(left), b = path.resolve(right);
-  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
 /** Only the checksum-pinned top-level regular-file/directory cohort is extractable. @param {string} listing @param {string} verbose */
@@ -114,10 +108,9 @@ function stagedFiles(/** @type {string} */ root, /** @type {string} */ platform)
   const extension = platform === "win32" ? ".lib" : ".a", executable = platform === "win32" ? "openssl.exe" : "openssl";
   const expected = { include: [ "openssl" ], lib: [ "libcrypto" + extension, "libssl" + extension ], bin: [ executable ]}, files = Object.create(null);
   for (const [ directory, names ] of Object.entries(expected)) {
-    const selected = path.join(root, directory), stat = fs.lstatSync(selected, { throwIfNoEntry: false });
-    if (!stat?.isDirectory() || stat.isSymbolicLink() || JSON.stringify(fs.readdirSync(selected).sort()) !== JSON.stringify(names.sort())) {
-      throw new Error("Static OpenSSL SDK has unexpected staged members: " + directory);
-    }
+    const selected = path.join(root, directory), stat = existingEntry(selected);
+    checkBuild(stat && isPlainDirectory(stat) && JSON.stringify(fs.readdirSync(selected).sort()) === JSON.stringify(names.sort()),
+      "Static OpenSSL SDK has unexpected staged members: " + directory);
     const found = inventory(selected);
     for (const [ relative, hash ] of Object.entries(found.files)) { files[directory + "/" + relative] = hash; }
   }
@@ -178,9 +171,8 @@ function buildNativeOpenSsl(archive, output, config, environment = process.env, 
   }
   fs.mkdirSync(path.dirname(plan.libraries.crypto));
   const libraryRoot = platform === "win32" ? plan.build : path.join(/** @type {string} */ (plan.stagedPrefix), "lib");
-  const libraryRows = [{ key: "crypto", installed: path.join(libraryRoot, "libcrypto" + (platform === "win32" ? ".lib" : ".a")), staged: plan.libraries.crypto },
-    { key: "ssl", installed: path.join(libraryRoot, "libssl" + (platform === "win32" ? ".lib" : ".a")), staged: plan.libraries.ssl }];
-  for (const { key, installed, staged } of libraryRows) {
+  for (const [ key, staged ] of Object.entries(plan.libraries)) {
+    const installed = path.join(libraryRoot, path.basename(staged));
     regularInputFile(installed, "OpenSSL " + key + " static archive");
     if (!isStaticArchive(installed)) { throw new Error("OpenSSL output is not a static archive: " + key); }
     fs.copyFileSync(installed, staged, fs.constants.COPYFILE_EXCL);
@@ -200,7 +192,7 @@ function buildNativeOpenSsl(archive, output, config, environment = process.env, 
       notice: { path: "source/LICENSE.txt", sha256: fileHash(license) }},
     config: { sha256: configHash }, tools: pins.toolHashes, recipe, configure: plan.configure,
     sourceDateEpoch: plan.sourceDateEpoch, artifacts,
-    ...(sysroot ? { sysroot: linuxSysrootRecord(sysroot) } : {}), buildOnly: true, executed: false, publicationQualified: false,
+    ...(sysroot ? { sysroot: linuxSysrootRecord(sysroot) } : {}), ...buildScopes.buildOnly,
     scope: "Static OpenSSL 3.5.9 libraries, headers and build-only CLI; the CLI is not executed or published." };
   writeJsonExclusive(path.join(selectedOutput, "result.json"), result);
   const inputs = nativeOpenSslInputs(selectedOutput, platform);
@@ -215,7 +207,7 @@ function stageWindowsHeaders(source, build, target) {
   fs.mkdirSync(target);
   for (const root of [ source, build ]) {
     const directory = path.join(root, "include", "openssl"), stat = fs.lstatSync(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error("OpenSSL needs regular public headers"); }
+    if (!isPlainDirectory(stat)) { throw new Error("OpenSSL needs regular public headers"); }
     for (const entry of inventoryEntries(directory)) {
       if (!entry.name.endsWith(".h")) { continue; }
       if (!entry.isFile()) { throw new Error("OpenSSL needs regular public headers"); }
@@ -227,7 +219,7 @@ function stageWindowsHeaders(source, build, target) {
 /** Copy only regular files/directories from the generated OpenSSL header tree. @param {string} source @param {string} target */
 function copyTree(source, target) {
   const stat = fs.lstatSync(source);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) { throw new Error("OpenSSL headers must be a real directory"); }
+  if (!isPlainDirectory(stat)) { throw new Error("OpenSSL headers must be a real directory"); }
   fs.mkdirSync(target, { recursive: true });
   for (const entry of inventoryEntries(source)) {
     const from = path.join(source, entry.name), to = path.join(target, entry.name);
@@ -242,34 +234,33 @@ function copyTree(source, target) {
  * @returns {{include: string, headers: string, libraries: string[], executable: string, artifacts: Record<string, string>,
  * files: Record<string, string>, receipt: string, receiptSha256: string, notices: {component: string, path: string, sha256: string}[]}} */
 function nativeOpenSslInputs(root, platform = process.platform) {
-  if ((platform !== "linux" && platform !== "win32") || !safeAbsolutePath(root) || !samePath(fs.realpathSync(root), root)) { throw new Error("Select a canonical OpenSSL SDK root"); }
-  const receiptPath = path.join(root, "result.json"), { value: receipt, sha256: receiptSha256 } = readBuildJsonSnapshot(receiptPath),
-    extension = platform === "win32" ? ".lib" : ".a";
-  if (receipt.version !== 1 || receipt.platform !== platform || receipt.target !== (platform === "win32" ? "VC-WIN64A" : "linux-x86_64") || receipt.opensslVersion !== opensslPin.version ||
-      receipt.archive?.sha256 !== opensslPin.sha256 || !safeAbsolutePath(receipt.archive?.path) || !Number.isInteger(receipt.archive?.bytes) ||
-      receipt.archive.bytes <= 0 || receipt.archive.bytes > maxArchiveBytes ||
-      !boundedInteger(receipt.archive.members, 1, maxInventoryFiles) ||
-      receipt.sourceDateEpoch !== opensslPin.sourceDateEpoch ||
-      receipt.buildOnly !== true || receipt.executed !== false || receipt.publicationQualified !== false || !isSha256(receipt.config?.sha256) ||
-      !receipt.source || !Number.isInteger(receipt.source.files) || receipt.source.files < 1 || !Number.isInteger(receipt.source.bytes) ||
-      receipt.source.bytes < 1 || !isSha256(receipt.source.sha256) || receipt.source.notice?.path !== "source/LICENSE.txt" || !isSha256(receipt.source.notice.sha256)) {
-    throw new Error("Invalid static OpenSSL SDK receipt");
-  }
+  checkBuild((platform === "linux" || platform === "win32") && safeAbsolutePath(root) &&
+    sameCanonicalPath(path.resolve(fs.realpathSync(root)), path.resolve(root), process.platform === "win32"), "Select a canonical OpenSSL SDK root");
+  const receiptPath = path.join(root, "result.json"), { value: receipt, sha256: receiptSha256 } = readBuildJsonSnapshot(receiptPath);
+  checkBuild(receipt.version === 1 && receipt.platform === platform && receipt.target === (platform === "win32" ? "VC-WIN64A" : "linux-x86_64") && receipt.opensslVersion === opensslPin.version &&
+    receipt.archive?.sha256 === opensslPin.sha256 && safeAbsolutePath(receipt.archive.path) &&
+    boundedInteger(receipt.archive.bytes, 1, maxArchiveBytes) && boundedInteger(receipt.archive.members, 1, maxInventoryFiles) &&
+    receipt.sourceDateEpoch === opensslPin.sourceDateEpoch &&
+    hasBuildScope(receipt, buildScopes.buildOnly) && isSha256(receipt.config?.sha256) &&
+    receipt.source && Number.isInteger(receipt.source.files) && receipt.source.files >= 1 && Number.isInteger(receipt.source.bytes) &&
+    receipt.source.bytes >= 1 && isSha256(receipt.source.sha256) && receipt.source.notice?.path === "source/LICENSE.txt" && isSha256(receipt.source.notice.sha256),
+  "Invalid static OpenSSL SDK receipt");
   if (platform === "linux") { verifyLinuxSysrootRecord(receipt.sysroot, "Static OpenSSL SDK"); }
   const selectedTools = toolNames(platform), recordedTools = receipt.tools;
   if (!hasExactBuildFields(recordedTools, selectedTools) ||
       Object.values(recordedTools).some(row => !row || !safeAbsolutePath(row.path) || !isSha256(row.sha256))) { throw new Error("Static OpenSSL SDK tool receipt is incomplete"); }
-  const expectedConfigure = opensslSdkPlan(root, Object.fromEntries(Object.entries(recordedTools).map(([ name, row ]) => [ name, row.path ])), 1, platform).configure;
-  if (JSON.stringify(receipt.configure) !== JSON.stringify(expectedConfigure)) { throw new Error("Static OpenSSL SDK Configure plan mismatch"); }
+  const toolPaths = Object.fromEntries(Object.entries(recordedTools).map(([ name, row ]) => [ name, row.path ]));
+  const plan = opensslSdkPlan(root, toolPaths, 1, platform);
+  if (JSON.stringify(receipt.configure) !== JSON.stringify(plan.configure)) { throw new Error("Static OpenSSL SDK Configure plan mismatch"); }
   const license = path.join(root, "source", "LICENSE.txt"); regularInputFile(license, "OpenSSL license notice");
   if (fileHash(license) !== receipt.source.notice.sha256) { throw new Error("Static OpenSSL source notice changed"); }
   verifySourceInputs(receipt.recipe, sourceInputs(repo, [], sourceLeaves), "OpenSSL SDK producer");
   const artifacts = stagedFiles(root, platform), expected = receipt.artifacts;
   if (!isRecord(expected) || Object.keys(expected).length !== Object.keys(artifacts).length ||
       Object.entries(artifacts).some(([ file, hash ]) => expected[file] !== hash)) { throw new Error("Static OpenSSL SDK staged membership or bytes changed"); }
-  const headers = path.join(root, "include", "openssl"), libraries = [ path.join(root, "lib", "libcrypto" + extension), path.join(root, "lib", "libssl" + extension) ];
+  const { headers, executable } = plan, libraries = Object.values(plan.libraries);
   for (const file of libraries) { if (!isStaticArchive(file)) { throw new Error("Static OpenSSL SDK library is not an archive"); } }
-  const executable = path.join(root, "bin", platform === "win32" ? "openssl.exe" : "openssl"); executableFormat(executable, platform);
+  executableFormat(executable, platform);
   const versionHeader = fs.readFileSync(path.join(headers, "opensslv.h"), "utf8");
   if (!versionHeader.includes('OPENSSL_VERSION_STR "' + opensslPin.version + '"')) { throw new Error("Static OpenSSL headers have the wrong version"); }
   const notices = [{ component: "OpenSSL LICENSE", path: license, sha256: receipt.source.notice.sha256 }];
@@ -281,15 +272,9 @@ function nativeOpenSslInputs(root, platform = process.platform) {
   return { include: path.join(root, "include"), headers, libraries, executable, artifacts, files, receipt: receiptPath, receiptSha256, notices };
 }
 
-if (require.main === module) {
-  try {
-    const [ archive, output, configFile, ...extra ] = process.argv.slice(2);
-    if (!archive || !output || !configFile || extra.length || !safeAbsolutePath(configFile)) { throw new Error("Usage: MOM_AOT_BUILD_ONLY=1 node scripts/build-native-openssl.js /pinned/openssl-3.5.9.tar.gz /new/sdk /absolute/tools.json"); }
-    regularInputFile(configFile, "OpenSSL tool descriptor");
-    const { value: config, sha256 } = readBuildJsonSnapshot(configFile);
-    buildNativeOpenSsl(archive, output, config, process.env, sha256);
-  } catch (error) { console.error(error instanceof Error ? error.message : "Static OpenSSL build failed"); process.exitCode = 1; }
-}
+runArchiveCli(require.main === module, "Usage: MOM_AOT_BUILD_ONLY=1 node scripts/build-native-openssl.js /pinned/openssl-3.5.9.tar.gz /new/sdk /absolute/tools.json",
+  "Static OpenSSL build failed", safeAbsolutePath, file => regularInputFile(file, "OpenSSL tool descriptor"),
+  (archive, output, config, sha256) => buildNativeOpenSsl(archive, output, config, process.env, sha256));
 
 module.exports = { opensslPin, configureOptions, toolNames, opensslSdkPlan, validateArchive, inventory, opensslBuildRecipe: () => sourceInputs(repo, [], sourceLeaves),
   opensslSdkEnvironment, nativeOpenSslInputs, buildNativeOpenSsl, stageWindowsHeaders };

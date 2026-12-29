@@ -4,10 +4,11 @@
 // complete CUDA SDK nor a redistribution qualification.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
-const { checkBuild, hasExactBuildFields, fileHash, readBuildJson, readBuildJsonSnapshot, sourceInputs, isSha256,
-  hasControlChar, sha256Text, writeJsonExclusive, regularFileSnapshot, verifyFileSnapshot, freezeDirectoryTree,
-  hasBuildDirectoryEntries, freezeTree, writableMode, resolvedPath: absolute, sameIdentity: sameSnapshot,
-  boundedInteger, archiveTools, archiveDestination, verifyHashes } = require("./build-source-inputs");
+const { isPlainFile, commandSucceeded, isPlainDirectory, runPositionalCli, checkBuild, hasExactBuildFields, fileHash,
+  readBuildJson, readBuildJsonSnapshot, sourceInputs, isSha256, hasControlChar, sha256Text, writeJsonExclusive,
+  regularFileSnapshot, verifyFileSnapshot, freezeDirectoryTree, hasBuildDirectoryEntries, freezeTree, writableMode,
+  resolvedPath: absolute, sameIdentity: sameSnapshot, boundedInteger, archiveTools, archiveDestination,
+  verifyHashes } = require("./build-source-inputs");
 
 const repo = path.resolve(__dirname, ".."), catalogFile = path.join(repo, "runtime/windows-cudart.json");
 const catalog = /** @type {CudartCatalog} */ (require("../runtime/windows-cudart.json"));
@@ -22,13 +23,23 @@ const recipeNames = [ "scripts/prepare-native-cudart-windows.js", "runtime/windo
  * license:{name:string,manifestPath:string,member:string,output:string,bytes:number,sha256:string},
  * archive:{fileName:string,url:string,origin:string,bytes:number,sha256:string},
  * cudartStatic:{member:string,output:string,bytes:number,sha256:string}}} CudartCatalog */
-/** @typedef {{kind:"file",bytes:number,sha256:string,source:{archiveSha256:string,member:string}}} CudartOutput */
-/** @typedef {{version:1,target:"windows-cudart",status:"PASS",networked:false,buildOnly:true,compiled:false,
- * vendorPrebuilt:true,publicationQualified:false,redistributionQualified:false,producerSha256:string,
- * recipe:{sha256:string,files:Record<string,string>},tool:{path:string,sha256:string,version:string},
- * source:{archivePath:string,url:string,sha256:string,bytes:number,manifestUrl:string},output:string,
- * files:Record<string,CudartOutput>}} CudartReceipt */
+/** @typedef {ReturnType<typeof memberEvidence>} CudartOutput */
+/** @typedef {ReturnType<typeof prepareWindowsCudart>} CudartReceipt */
 /** @typedef {{receipt:CudartReceipt,receiptFile:string,receiptSha256:string,cudartStatic:string,license:string,files:Record<string,string>}} CudartInputs */
+
+const receiptFields = Object.freeze({ version: 1, target: "windows-cudart", status: "PASS", networked: false,
+  buildOnly: true, compiled: false, vendorPrebuilt: true, publicationQualified: false, redistributionQualified: false });
+
+/** Regenerate every member's evidence from the catalog at both ends of the handoff. @param {CudartMember} row */
+function memberEvidence(row) {
+  return { kind: /** @type {const} */ ("file"), bytes: row.bytes, sha256: row.sha256, source: { archiveSha256: catalog.archive.sha256, member: row.member }};
+}
+
+/** @param {string} archivePath */
+function archiveEvidence(archivePath) {
+  const { url, sha256, bytes } = catalog.archive;
+  return { archivePath, url, sha256, bytes, manifestUrl: catalog.manifestUrl };
+}
 
 /** Producer paths are provenance strings; a Windows consumer must not resolve Linux producer paths. @param {unknown} value */
 function provenancePath(value) { return typeof value === "string" && value.length > 0 && value.length <= 4096 && !hasControlChar(value); }
@@ -36,10 +47,9 @@ function provenancePath(value) { return typeof value === "string" && value.lengt
 /** The distro-owned unzip binary is installed as a zip/unzip hardlink pair. */
 function trustedUnzipSnapshot() {
   const file = "/usr/bin/unzip", stat = fs.lstatSync(file, { bigint: true });
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink < 1n || stat.nlink > 2n || stat.size < 1n ||
-      stat.size > BigInt(128 << 20) || fs.realpathSync(file) !== file) {
-    throw new Error("Windows CUDA Runtime unzip tool must be a bounded canonical regular file with an allowed link count: " + file);
-  }
+  checkBuild(isPlainFile(stat) && stat.nlink >= 1n && stat.nlink <= 2n && stat.size >= 1n &&
+    stat.size <= BigInt(128 << 20) && fs.realpathSync(file) === file,
+  "Windows CUDA Runtime unzip tool must be a bounded canonical regular file with an allowed link count: " + file);
   return stat;
 }
 
@@ -95,14 +105,13 @@ function toolIdentity(/** @type {string} */ tool) {
 
 /** Only literal fixed members are passed to unzip -p; no archive path is ever materialized. @param {string} tool @param {string} archive @param {CudartMember[]} rows */
 function stagePinnedZipMembers(tool, archive, rows) {
-  if (!Array.isArray(rows) || rows.length !== 2 || rows.some(row => !row || typeof row.member !== "string" || typeof row.output !== "string" ||
-      !/^[A-Za-z0-9][A-Za-z0-9._+-]*(?:\/[A-Za-z0-9][A-Za-z0-9._+-]*)+$/.test(row.member) ||
-      !/^[A-Za-z0-9][A-Za-z0-9._+-]*(?:\/[A-Za-z0-9][A-Za-z0-9._+-]*)+$/.test(row.output) ||
-      row.member.split("/").some(part => part === "." || part === "..") || row.output.split("/").some(part => part === "." || part === "..") ||
-      !boundedInteger(row.bytes, 1, memberMaximumBytes) || !isSha256(row.sha256)) ||
-      new Set(rows.map(row => row.member)).size !== rows.length || new Set(rows.map(row => row.output)).size !== rows.length) {
-    throw new Error("Windows CUDA Runtime staging requires exactly two unique pinned members");
-  }
+  const validPath = (/** @type {unknown} */ name) => typeof name === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9._+-]*(?:\/[A-Za-z0-9][A-Za-z0-9._+-]*)+$/.test(name) &&
+    !name.split("/").some(part => part === "." || part === "..");
+  checkBuild(Array.isArray(rows) && rows.length === 2 && rows.every(row => row && validPath(row.member) && validPath(row.output) &&
+    boundedInteger(row.bytes, 1, memberMaximumBytes) && isSha256(row.sha256)) &&
+    new Set(rows.map(row => row.member)).size === rows.length && new Set(rows.map(row => row.output)).size === rows.length,
+  "Windows CUDA Runtime staging requires exactly two unique pinned members");
   const names = capture(tool, [ "-Z1", archive ], "ZIP member listing").split(/\r?\n/).filter(Boolean);
   checkBuild(names.length && names.length <= 4096 && !names.some(name => name.length > 1024 || /[\0\r\n]/.test(name)),
     "Windows CUDA Runtime ZIP listing is invalid or excessive");
@@ -111,7 +120,7 @@ function stagePinnedZipMembers(tool, archive, rows) {
     if (names.filter(name => name === row.member).length !== 1) { throw new Error("Pinned Windows CUDA Runtime ZIP member is missing or duplicated: " + row.member); }
     const result = spawnSync(tool, [ "-p", archive, row.member ], { encoding: null, timeout: commandTimeoutMs, maxBuffer: row.bytes + 1,
       env: { ...process.env, UNZIPOPT: "", UNZIP_OPTS: "", ZIPINFOOPT: "" }});
-    if (result.error || result.signal || result.status !== 0 || !Buffer.isBuffer(result.stdout) || result.stdout.length !== row.bytes ||
+    if (!commandSucceeded(result) || !Buffer.isBuffer(result.stdout) || result.stdout.length !== row.bytes ||
         sha256Text(result.stdout) !== row.sha256) {
       throw new Error("Windows CUDA Runtime ZIP member differs from its bounded pin: " + row.member);
     }
@@ -121,7 +130,7 @@ function stagePinnedZipMembers(tool, archive, rows) {
   return staged;
 }
 
-/** @param {string} archivePath @param {string} output @returns {CudartReceipt} */
+/** @param {string} archivePath @param {string} output */
 function prepareWindowsCudart(archivePath, output) {
   const selected = windowsCudartCatalog();
   if (process.platform !== "linux" || process.env["MOM_AOT_BUILD_ONLY"] !== "1") { throw new Error("Windows CUDA Runtime preparation requires Linux and MOM_AOT_BUILD_ONLY=1"); }
@@ -140,30 +149,25 @@ function prepareWindowsCudart(archivePath, output) {
     if (!Buffer.isBuffer(data) || fileHash(archivePath) !== selected.archive.sha256) { throw new Error("Windows CUDA Runtime source changed before promotion"); }
     fs.writeFileSync(target, data, { flag: "wx", mode: 0o600 });
   }
-  const files = /** @type {Record<string,CudartOutput>} */ (Object.fromEntries(rows.map(row => [ row.output,
-    { kind: "file", bytes: row.bytes, sha256: row.sha256, source: { archiveSha256: selected.archive.sha256, member: row.member }}])));
-  const receipt = /** @type {CudartReceipt} */ ({ version: 1, target: "windows-cudart", status: "PASS", networked: false, buildOnly: true,
-    compiled: false, vendorPrebuilt: true, publicationQualified: false, redistributionQualified: false, producerSha256,
-    recipe: { sha256: recipeSha256, files: recipe.graph }, tool: toolInfo,
-    source: { archivePath, url: selected.archive.url, sha256: selected.archive.sha256, bytes: selected.archive.bytes, manifestUrl: selected.manifestUrl },
-    output: destination, files });
+  const files = Object.fromEntries(rows.map(row => [ row.output, memberEvidence(row) ]));
+  const receipt = { ...receiptFields, producerSha256, recipe: { sha256: recipeSha256, files: recipe.graph },
+    tool: toolInfo, source: archiveEvidence(archivePath), output: destination, files };
   const receiptFile = path.join(destination, "sdk.json");
   writeJsonExclusive(receiptFile, receipt, 0o600);
   freezeDirectoryTree(destination);
   const toolAfter = trustedUnzipSnapshot();
   verifyFileSnapshot(archiveBefore, "Windows CUDA Runtime input archive", archiveMaximumBytes);
-  if (!sameSnapshot(toolBefore, toolAfter) || fileHash(tool) !== toolInfo.sha256 || fileHash(__filename) !== producerSha256 || !isDeepStrictEqual(cudartRecipe(), recipe)) {
-    throw new Error("Windows CUDA Runtime source, extractor or recipe changed during preparation");
-  }
+  checkBuild(sameSnapshot(toolBefore, toolAfter) && fileHash(tool) === toolInfo.sha256 && fileHash(__filename) === producerSha256 && isDeepStrictEqual(cudartRecipe(), recipe),
+    "Windows CUDA Runtime source, extractor or recipe changed during preparation");
   return receipt;
 }
 
 /** @param {string} directory @returns {CudartReceipt} */
 function admitWindowsCudart(directory) {
-  const selected = windowsCudartCatalog();
+  windowsCudartCatalog();
   if (!absolute(directory) || directory === repo || directory.startsWith(repo + path.sep)) { throw new Error("Windows CUDA Runtime admission needs a canonical restored root"); }
   const rootStat = fs.lstatSync(directory);
-  checkBuild(rootStat.isDirectory() && !rootStat.isSymbolicLink() && fs.realpathSync(directory) === directory &&
+  checkBuild(isPlainDirectory(rootStat) && fs.realpathSync(directory) === directory &&
     !writableMode(rootStat) && hasBuildDirectoryEntries(directory, [ "licenses", "runtime", "sdk.json" ]),
   "Windows CUDA Runtime output has an invalid or writable top-level layout");
   /** @type {Array<[string,import("node:fs").Stats]>} */ const directories = [[ directory, rootStat ]];
@@ -172,37 +176,28 @@ function admitWindowsCudart(directory) {
   ]);
   for (const [ relative, children ] of selectedDirectories) {
     const file = path.join(directory, ...relative.split("/")), stat = fs.lstatSync(file);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || writableMode(stat) || !hasBuildDirectoryEntries(file, children)) {
-      throw new Error("Windows CUDA Runtime output has an invalid directory: " + relative);
-    }
+    checkBuild(isPlainDirectory(stat) && !writableMode(stat) && hasBuildDirectoryEntries(file, children),
+      "Windows CUDA Runtime output has an invalid directory: " + relative);
     directories.push([ file, stat ]);
   }
   const receiptFile = path.join(directory, "sdk.json"), receiptSnap = regularFileSnapshot(receiptFile, "Windows CUDA Runtime receipt", 1 << 20),
     { sha256: receiptSha256, value: parsed } = readBuildJsonSnapshot(receiptFile, 1 << 20), receipt = /** @type {CudartReceipt} */ (parsed);
-  const expectedFiles = Object.keys(outputFiles).sort();
-  if (writableMode(receiptSnap.stat) || !hasExactBuildFields(receipt, [ "version", "target", "status", "networked", "buildOnly", "compiled", "vendorPrebuilt",
-    "publicationQualified", "redistributionQualified", "producerSha256", "recipe", "tool", "source", "output", "files" ]) ||
-      receipt.version !== 1 || receipt.target !== "windows-cudart" || receipt.status !== "PASS" || receipt.networked !== false || receipt.buildOnly !== true ||
-      receipt.compiled !== false || receipt.vendorPrebuilt !== true || receipt.publicationQualified !== false || receipt.redistributionQualified !== false ||
-      !isSha256(receipt.producerSha256) || !provenancePath(receipt.output) ||
-      !hasExactBuildFields(receipt.recipe, [ "sha256", "files" ]) || !isSha256(receipt.recipe.sha256) ||
-      !hasExactBuildFields(receipt.recipe.files, recipeNames) || Object.values(receipt.recipe.files).some(hash => !isSha256(hash)) ||
-      !hasExactBuildFields(receipt.source, [ "archivePath", "url", "sha256", "bytes", "manifestUrl" ]) || !provenancePath(receipt.source.archivePath) ||
-      receipt.source.url !== selected.archive.url || receipt.source.sha256 !== selected.archive.sha256 || receipt.source.bytes !== selected.archive.bytes ||
-      receipt.source.manifestUrl !== selected.manifestUrl || !hasExactBuildFields(receipt.tool, [ "path", "sha256", "version" ]) ||
-      !provenancePath(receipt.tool.path) || !isSha256(receipt.tool.sha256) || !provenancePath(receipt.tool.version) ||
-      !hasExactBuildFields(receipt.files, expectedFiles)) {
-    throw new Error("Windows CUDA Runtime receipt is stale, malformed or incomplete");
-  }
+  const { producerSha256, output, recipe, source, tool, files } = receipt || {};
+  checkBuild(!writableMode(receiptSnap.stat) && isSha256(producerSha256) && provenancePath(output) &&
+    hasExactBuildFields(recipe, [ "sha256", "files" ]) && isSha256(recipe.sha256) &&
+    hasExactBuildFields(recipe.files, recipeNames) && Object.values(recipe.files).every(isSha256) &&
+    provenancePath(source?.archivePath) && hasExactBuildFields(tool, [ "path", "sha256", "version" ]) &&
+    provenancePath(tool.path) && isSha256(tool.sha256) && provenancePath(tool.version) &&
+    hasExactBuildFields(files, Object.keys(outputFiles)) &&
+    isDeepStrictEqual(receipt, { ...receiptFields, producerSha256, recipe, tool, source: archiveEvidence(source.archivePath), output, files }),
+  "Windows CUDA Runtime receipt is stale, malformed or incomplete");
   /** @type {ReturnType<typeof regularFileSnapshot>[]} */ const outputs = [];
   for (const [ relative, expected ] of Object.entries(outputFiles)) {
     const file = path.join(directory, ...relative.split("/")), saved = receipt.files[relative],
       actual = regularFileSnapshot(file, "Windows CUDA Runtime member", memberMaximumBytes);
-    if (!saved || !hasExactBuildFields(saved, [ "kind", "bytes", "sha256", "source" ]) || saved.kind !== "file" || saved.bytes !== expected.bytes || saved.sha256 !== expected.sha256 ||
-        !hasExactBuildFields(saved.source, [ "archiveSha256", "member" ]) || saved.source.archiveSha256 !== selected.archive.sha256 || saved.source.member !== expected.member ||
-        actual.size !== expected.bytes || actual.sha256 !== expected.sha256 || writableMode(actual.stat)) {
-      throw new Error("Windows CUDA Runtime output differs from its pinned member: " + relative);
-    }
+    checkBuild(isDeepStrictEqual(saved, memberEvidence(expected)) &&
+      actual.size === expected.bytes && actual.sha256 === expected.sha256 && !writableMode(actual.stat),
+    "Windows CUDA Runtime output differs from its pinned member: " + relative);
     outputs.push(actual);
   }
   const catalogSnap = regularFileSnapshot(catalogFile, "Windows CUDA Runtime catalog", 64 << 10);
@@ -230,13 +225,11 @@ function windowsCudartInputs(output) {
     license: path.join(directory, "licenses/cuda-cudart/LICENSE"), files };
 }
 
-if (require.main === module) {
-  try {
-    const [ archive, output, ...extra ] = process.argv.slice(2);
-    if (!archive || !output || extra.length) { throw new Error("Usage: prepare-native-cudart-windows.js /pinned/cuda_cudart-12.9.79.zip /new/cudart-output"); }
+runPositionalCli(require.main === module, 2, "Usage: prepare-native-cudart-windows.js /pinned/cuda_cudart-12.9.79.zip /new/cudart-output",
+  "Windows CUDA Runtime preparation failed",
+  (archive, output) => {
     const receipt = prepareWindowsCudart(archive, output);
     console.log(`[native-sdk] Prepared only pinned CUDA Runtime ${catalog.vendorVersion} library and license at ${receipt.output}; no full SDK, compilation, or publication qualification.`);
-  } catch (error) { console.error(error instanceof Error ? error.message : "Windows CUDA Runtime preparation failed"); process.exitCode = 1; }
-}
+  });
 
 module.exports = { prepareWindowsCudart, admitWindowsCudart, windowsCudartInputs, windowsCudartCatalog, cudartRecipe, stagePinnedZipMembers, trustedUnzipSnapshot };

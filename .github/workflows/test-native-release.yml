@@ -46,7 +46,6 @@ jobs:
 
       - uses: ./.github/actions/setup
         with:
-          npm: true
           apt: ${{ inputs.platform == 'linux' && matrix.lane == 'cpu-cli' && 'strace' || '' }}
 
       - id: candidate

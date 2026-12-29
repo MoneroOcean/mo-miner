@@ -3,11 +3,12 @@
 // Late native packaging job: re-admit the same-run raw executable, packed executable, packed build
 // bundle and original build handoff, then package and audit through the existing release APIs.
 // The candidate is never executed and nothing is rebuilt.
-const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const ci = require("../native-ci-tar"), { canonicalBuildDirectory, fileHash, hasBuildDirectoryEntries, hasControlChar,
-  hasExactBuildFields, isRecord, isSha256, readBuildJson, writeJsonExclusive } = require("../build-source-inputs");
-const { appendWorkflowOutputs, applicationBuildFiles, releaseArtifactNames, sha256Pin, admitReleaseFile,
-  canonicalExecutable: resolveCanonicalExecutable, runNativeCiCli } = require("../native-ci-job");
+const fs = require("node:fs"), path = require("node:path");
+const ci = require("../native-ci-job"), { checkBuild, canonicalBuildDirectory, fileHash, hasBuildDirectoryEntries, hasControlChar,
+  hasExactBuildFields, isRecord, isSha256, readBuildJson, writeJsonExclusive, runChecked } = require("../build-source-inputs");
+/** @type {import("../build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
+const { appendWorkflowOutputs, applicationFiles, applicationBuildFiles, applicationReceipts, matchesApplicationBuild, releaseArtifactNames, sha256Pin, admitReleaseFile,
+  canonicalExecutable: resolveCanonicalExecutable, ciCommand, runNativeCiCli } = ci;
 const { auditNativeRelease } = require("../check-native-release"), { packageNativeRelease } = require("../package-native-release");
 const { checkNativeNoticeReview } = require("../check-native-notices");
 
@@ -53,13 +54,11 @@ function resolveCmake(env) {
   let cmake;
   try { cmake = fs.realpathSync(found); } catch { throw new Error("CMake on PATH could not be resolved to a canonical file."); }
   if (!canonicalExecutable(cmake)) { throw new Error("CMake on PATH is not a canonical absolute executable file."); }
-  const result = spawnSync(cmake, [ "--version" ], { encoding: "utf8", timeout: 60000, maxBuffer: 1 << 20,
-    stdio: [ "ignore", "pipe", "pipe" ]});
-  if (result.error || result.signal || result.status !== 0) { throw new Error("CMake on PATH failed its version check."); }
+  const result = runChecked(cmake, [ "--version" ], { timeout: 60000, maxBuffer: 1 << 20,
+    stdio: [ "ignore", "pipe", "pipe" ]}, "CMake on PATH failed its version check.");
   const banner = (result.stdout + result.stderr).replace(/\n+$/, "").split("\n")[0] || "";
-  if (!/^cmake version\s[0-9]+(\.[0-9]+){1,2}([+-][0-9A-Za-z.-]+)?$/.test(banner)) {
-    throw new Error("CMake on PATH returned an invalid version banner.");
-  }
+  ensure(/^cmake version\s[0-9]+(\.[0-9]+){1,2}([+-][0-9A-Za-z.-]+)?$/.test(banner),
+    "CMake on PATH returned an invalid version banner.");
   return cmake;
 }
 
@@ -67,9 +66,8 @@ function resolveCmake(env) {
  * then resolve CMake so a missing tool fails before artifact transfer.
  * @param {NodeJS.ProcessEnv} env @param {Pick<PackageIo, "checkNativeNoticeReview">} io */
 function preflightPackage(env, io) {
-  if (packagePlan(env) === null || !path.isAbsolute(env["GITHUB_WORKSPACE"] || "")) {
-    throw new Error("Late native packaging needs the exact platform, workspace and build SHA-256 pins");
-  }
+  ensure(packagePlan(env) !== null && path.isAbsolute(env["GITHUB_WORKSPACE"] || ""),
+    "Late native packaging needs the exact platform, workspace and build SHA-256 pins");
   io.checkNativeNoticeReview();
   const cmake = resolveCmake(env);
   appendWorkflowOutputs(env, { path: cmake });
@@ -97,31 +95,26 @@ function exactDirectory(directory, names, label) {
 function packageNative(env, io) {
   const plan = packagePlan(env), temp = env["RUNNER_TEMP"], cmake = env["MOM_CMAKE_PATH"],
     planMismatch = "Late native package paths, pins, platform or run identity differ from the exact fresh attempt plan";
-  if (!canonicalExecutable(cmake)) {
-    throw new Error("Resolved CMake path is missing, non-executable or non-canonical");
-  }
-  if (plan === null || temp === undefined || !path.isAbsolute(temp) || path.resolve(temp) !== temp || fs.realpathSync(temp) !== temp) {
-    throw new Error(planMismatch);
-  }
-  const { suffix, platform, target, binary } = plan, workspace = fs.realpathSync(io.workspace),
+  ensure(canonicalExecutable(cmake), "Resolved CMake path is missing, non-executable or non-canonical");
+  ensure(plan !== null && temp !== undefined && path.isAbsolute(temp) && path.resolve(temp) === temp && fs.realpathSync(temp) === temp,
+    planMismatch);
+  const { suffix, platform, target, binary, rawSha256 } = plan, workspace = fs.realpathSync(io.workspace),
     inputRoot = path.join(temp, "native-package-inputs"), incoming = path.join(temp, "incoming"),
     inputDirs = { raw: path.join(inputRoot, "raw"), packed: path.join(inputRoot, "packed-executable") },
     tarFiles = { packed: path.join(incoming, plan.packedBuild + ".tar"), original: path.join(incoming, plan.applicationBuild + ".tar") },
     rawDirectory = path.join(temp, "native-raw"), raw = path.join(rawDirectory, binary), producer = path.join(rawDirectory, "result.json"),
     packedRoot = path.join(io.stateRoot, plan.packedBuild), originalRoot = path.join(io.stateRoot, plan.applicationBuild),
     originalEntry = path.join(originalRoot, "entrypoint.json"), originalConfig = path.join(originalRoot, "application-config.json"),
-    runTempConfig = path.join(temp, target === "linux" ?
-      `native-linux-assembly-config-${suffix}.json` : `native-windows-application-config-${suffix}.json`),
+    { configFile: runTempConfig, executable: originSource } = applicationFiles(platform, temp, suffix),
     entrypoint = path.join(packedRoot, "entrypoint.json"), packReceipt = path.join(packedRoot, "result.json"),
     noticeBody = path.join(workspace, "THIRD-PARTY-NOTICES.txt"), noticeManifest = path.join(workspace, "runtime/native-notice-review.json"),
     outputRoot = path.join(temp, `native-${platform}-package-output-${suffix}`),
     metadataName = `native-${platform}-package-metadata-${suffix}`, metadataRoot = path.join(outputRoot, metadataName),
     metadataTar = path.join(temp, metadataName + ".tar"), outputFile = env["GITHUB_OUTPUT"];
-  if (workspace !== path.resolve(io.workspace) || workspace !== path.resolve(env["GITHUB_WORKSPACE"] || "") ||
-      [ rawDirectory, originalRoot, packedRoot, runTempConfig, outputRoot, metadataRoot, metadataTar ].some(file => fs.existsSync(file)) ||
-      outputFile === undefined || !path.isAbsolute(outputFile)) {
-    throw new Error(planMismatch);
-  }
+  ensure(workspace === path.resolve(io.workspace) && workspace === path.resolve(env["GITHUB_WORKSPACE"] || "") &&
+    ![ rawDirectory, originalRoot, packedRoot, runTempConfig, outputRoot, metadataRoot, metadataTar ].some(file => fs.existsSync(file)) &&
+    outputFile !== undefined && path.isAbsolute(outputFile),
+  planMismatch);
   for (const directory of [ ...Object.values(inputDirs), incoming ]) {
     if (directory !== incoming && path.dirname(directory) !== inputRoot) { throw new Error("Native download directory escaped its bounded root"); }
     canonicalBuildDirectory(directory, "Native download root");
@@ -130,24 +123,22 @@ function packageNative(env, io) {
   const noticeReview = io.checkNativeNoticeReview(undefined, noticeBody),
     noticeManifestInfo = admitReleaseFile(noticeManifest, null, 2 << 20, "notice review manifest"),
     reviewedNoticeInfo = admitReleaseFile(noticeBody, noticeReview.notice?.sha256, 8 << 20, "reviewed third-party notices");
-  if (noticeReview.version !== 1 || !isRecord(noticeReview.dependencies) ||
-      noticeReview.notice?.bytes !== reviewedNoticeInfo.bytes) {
-    throw new Error("Native notice review did not admit the tracked notice body and dependency snapshot");
-  }
+  ensure(noticeReview.version === 1 && isRecord(noticeReview.dependencies) &&
+    noticeReview.notice?.bytes === reviewedNoticeInfo.bytes,
+  "Native notice review did not admit the tracked notice body and dependency snapshot");
   const assertNoticeReviewStable = () => {
     const manifest = admitReleaseFile(noticeManifest, null, 2 << 20, "notice review manifest"),
       notice = admitReleaseFile(noticeBody, null, 8 << 20, "reviewed third-party notices");
-    if (manifest.sha256 !== noticeManifestInfo.sha256 || manifest.bytes !== noticeManifestInfo.bytes ||
-        notice.sha256 !== noticeReview.notice.sha256 || notice.bytes !== noticeReview.notice.bytes) {
-      throw new Error("Reviewed notice body or manifest changed during packaging");
-    }
+    ensure(manifest.sha256 === noticeManifestInfo.sha256 && manifest.bytes === noticeManifestInfo.bytes &&
+      notice.sha256 === noticeReview.notice.sha256 && notice.bytes === noticeReview.notice.bytes,
+    "Reviewed notice body or manifest changed during packaging");
   };
   const noticeReviewAudit = { version: 1, manifest: { file: "runtime/native-notice-review.json",
     bytes: noticeManifestInfo.bytes, sha256: noticeManifestInfo.sha256 }, snapshot: noticeReview };
 
   // The raw and packed executables share one file name, so each keeps its own download directory.
   exactDirectory(inputDirs.raw, [ binary ], "raw executable artifact");
-  const rawDownload = path.join(inputDirs.raw, binary), rawInfo = admitReleaseFile(rawDownload, plan.rawSha256, (1 << 30) - 1, "raw executable");
+  const rawDownload = path.join(inputDirs.raw, binary), rawInfo = admitReleaseFile(rawDownload, rawSha256, (1 << 30) - 1, "raw executable");
   exactDirectory(inputDirs.packed, [ binary ], "packed executable artifact");
   const packedInfo = admitReleaseFile(path.join(inputDirs.packed, binary), null, (1 << 30) - 1, "packed executable");
   exactDirectory(incoming, [ plan.packedBuild + ".tar", plan.applicationBuild + ".tar" ], "incoming build bundle");
@@ -170,38 +161,36 @@ function packageNative(env, io) {
     originConfigInfo = admitReleaseFile(originalConfig, null, 8 << 20, "original application config"),
     candidate = readBuildJson(entrypoint), origin = readBuildJson(originalEntry), handoff = readBuildJson(handoffFile),
     packing = readBuildJson(packReceipt);
-  // The Linux producer always assembles under the fixed /tmp root; Windows uses its RUNNER_TEMP output.
-  const originSource = path.join(target === "linux" ? "/tmp" : temp,
-    target === "linux" ? `mom-native-linux-application-${suffix}` : `native-windows-application-output-${suffix}`, binary);
-  if (packedArtifact.sha256 !== packedInfo.sha256 || packedArtifact.bytes !== packedInfo.bytes ||
-      packInfo.sha256 !== candidate.packingReceipt?.sha256 ||
-      candidate.version !== 1 || candidate.target !== target || candidate.buildOnly !== true || candidate.publicationQualified !== false ||
-      candidate.artifact?.path !== path.join(packedRoot, binary) || candidate.artifact.sha256 !== packedArtifact.sha256 ||
-      candidate.artifact.bytes !== packedArtifact.bytes ||
-      candidate.source?.path !== raw || candidate.source.sha256 !== plan.rawSha256 || candidate.source.bytes !== rawInfo.bytes ||
-      candidate.sourceEntrypoint?.path !== originalEntry || candidate.sourceEntrypoint.sha256 !== originInfo.sha256 ||
-      candidate.producerReceipt?.path !== producer || candidate.producerReceipt.sha256 !== originProducerInfo.sha256 ||
-      candidate.packingReceipt?.path !== packReceipt || candidate.packingReceipt.sha256 !== packInfo.sha256 ||
-      candidate.configFile !== runTempConfig || candidate.configHash !== origin.configHash ||
-      !handoff || handoff.version !== 1 || handoff.format !== `mom-${platform}-application-build-handoff-v1` ||
-      handoff.target !== (target === "win32" ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-gnu") ||
-      handoff.buildOnly !== true || handoff.executed !== false || handoff.publicationQualified !== false ||
-      handoff.artifact?.file !== binary || handoff.artifact.sha256 !== plan.rawSha256 || handoff.artifact.bytes !== rawInfo.bytes ||
-      handoff.config?.file !== "application-config.json" || handoff.config.sha256 !== originConfigInfo.sha256 ||
-      handoff.entrypointReceipt?.file !== "entrypoint.json" || handoff.entrypointReceipt.sha256 !== originInfo.sha256 ||
-      handoff.producerReceipt?.file !== "result.json" || handoff.producerReceipt.sha256 !== originProducerInfo.sha256 ||
-      origin.version !== 1 || origin.target !== target || origin.buildOnly !== true || origin.publicationQualified !== false ||
-      origin.source?.path !== originSource ||
-      origin.source.sha256 !== plan.rawSha256 || origin.artifact?.path !== origin.source.path ||
-      origin.artifact.sha256 !== plan.rawSha256 || origin.artifact.bytes !== rawInfo.bytes ||
-      origin.producerReceipt?.sha256 !== originProducerInfo.sha256 || origin.configFile !== runTempConfig ||
-      origin.configHash !== originConfigInfo.sha256 ||
-      packing.source?.path !== raw || packing.source.sha256 !== plan.rawSha256 || packing.source.bytes !== rawInfo.bytes ||
-      packing.artifact?.path !== path.join(packedRoot, binary) || packing.artifact.sha256 !== packedArtifact.sha256 ||
-      packing.artifact.bytes !== packedArtifact.bytes || packing.buildOnly !== true || packing.publicationQualified !== false ||
-      !hasExactBuildFields(packing.logs, [ "integrity", "pack", "restore" ])) {
-    throw new Error("Packed artifact, original handoff, raw executable or retained packing evidence does not join the pinned build");
+  // Both the packed entrypoint and the packer must bind the very same input and output bytes.
+  const packedFile = path.join(packedRoot, binary);
+  /** @typedef {{path:string,sha256:string,bytes:number}} PackedFile */
+  /** @param {PackedFile|undefined} row */
+  function matchesPackedArtifact(row) {
+    return row?.path === packedFile && row.sha256 === packedArtifact.sha256 && row.bytes === packedArtifact.bytes;
   }
+  /** @param {{buildOnly:boolean,publicationQualified:boolean,artifact?:PackedFile,source?:PackedFile}} record */
+  function matchesPacking(record) {
+    return record?.buildOnly === true && record.publicationQualified === false && matchesPackedArtifact(record.artifact) &&
+      record.source?.path === raw && record.source.sha256 === rawSha256 && record.source.bytes === rawInfo.bytes;
+  }
+  ensure(packedArtifact.sha256 === packedInfo.sha256 && packedArtifact.bytes === packedInfo.bytes &&
+    candidate.version === 1 && candidate.target === target && matchesPacking(candidate) &&
+    candidate.sourceEntrypoint?.path === originalEntry && candidate.sourceEntrypoint.sha256 === originInfo.sha256 &&
+    candidate.producerReceipt?.path === producer && candidate.producerReceipt.sha256 === originProducerInfo.sha256 &&
+    candidate.packingReceipt?.path === packReceipt && candidate.packingReceipt.sha256 === packInfo.sha256 &&
+    candidate.configFile === runTempConfig && candidate.configHash === origin.configHash &&
+    handoff && matchesApplicationBuild(handoff, plan, rawInfo.bytes) &&
+    handoff.config?.file === applicationReceipts.config && handoff.config.sha256 === originConfigInfo.sha256 &&
+    handoff.entrypointReceipt?.file === applicationReceipts.entrypointReceipt && handoff.entrypointReceipt.sha256 === originInfo.sha256 &&
+    handoff.producerReceipt?.file === applicationReceipts.producerReceipt && handoff.producerReceipt.sha256 === originProducerInfo.sha256 &&
+    origin.version === 1 && origin.target === target && origin.buildOnly === true && origin.publicationQualified === false &&
+    origin.source?.path === originSource &&
+    origin.source.sha256 === rawSha256 && origin.artifact?.path === origin.source.path &&
+    origin.artifact.sha256 === rawSha256 && origin.artifact.bytes === rawInfo.bytes &&
+    origin.producerReceipt?.sha256 === originProducerInfo.sha256 && origin.configFile === runTempConfig &&
+    origin.configHash === originConfigInfo.sha256 &&
+    matchesPacking(packing) && hasExactBuildFields(packing.logs, [ "integrity", "pack", "restore" ]),
+  "Packed artifact, original handoff, raw executable or retained packing evidence does not join the pinned build");
   for (const stage of [ "pack", "integrity", "restore" ]) {
     const logPath = path.join(packedRoot, stage + ".log"), row = packing.logs[stage];
     if (row?.path !== logPath || !isSha256(row.sha256)) { throw new Error("Packed receipt has an invalid " + stage + " log binding"); }
@@ -211,18 +200,16 @@ function packageNative(env, io) {
   fs.copyFileSync(rawDownload, raw, fs.constants.COPYFILE_EXCL);
   fs.copyFileSync(originProducer, producer, fs.constants.COPYFILE_EXCL);
   fs.copyFileSync(originalConfig, runTempConfig, fs.constants.COPYFILE_EXCL);
-  if (admitReleaseFile(raw, plan.rawSha256, (1 << 30) - 1, "restored raw executable").bytes !== rawInfo.bytes ||
-      admitReleaseFile(producer, originProducerInfo.sha256, 128 << 20, "unchanged producer receipt").sha256 !== originProducerInfo.sha256 ||
-      admitReleaseFile(runTempConfig, originConfigInfo.sha256, 8 << 20, "restored original config").sha256 !== originConfigInfo.sha256) {
-    throw new Error("Restored raw/config/producer bytes differ from their original same-run pins");
-  }
+  ensure(admitReleaseFile(raw, rawSha256, (1 << 30) - 1, "restored raw executable").bytes === rawInfo.bytes &&
+    admitReleaseFile(producer, originProducerInfo.sha256, 128 << 20, "unchanged producer receipt").sha256 === originProducerInfo.sha256 &&
+    admitReleaseFile(runTempConfig, originConfigInfo.sha256, 8 << 20, "restored original config").sha256 === originConfigInfo.sha256,
+  "Restored raw/config/producer bytes differ from their original same-run pins");
   const preAudit = io.auditNativeRelease(entrypoint);
-  if (preAudit.scope !== "build-audit" || preAudit.target !== target || preAudit.buildEvidencePassed !== true ||
-      preAudit.runtimeTested !== false || preAudit.publicationQualified !== false ||
-      preAudit.sourceSha256 !== plan.rawSha256 || preAudit.sha256 !== packedArtifact.sha256 || preAudit.bytes !== packedArtifact.bytes ||
-      fileHash(entrypoint) !== candidateEntryInfo.sha256) {
-    throw new Error("Existing build-only audit did not admit the packed candidate and its original build chain");
-  }
+  ensure(preAudit.scope === "build-audit" && preAudit.target === target && preAudit.buildEvidencePassed === true &&
+    preAudit.runtimeTested === false && preAudit.publicationQualified === false &&
+    preAudit.sourceSha256 === rawSha256 && preAudit.sha256 === packedArtifact.sha256 && preAudit.bytes === packedArtifact.bytes &&
+    fileHash(entrypoint) === candidateEntryInfo.sha256,
+  "Existing build-only audit did not admit the packed candidate and its original build chain");
   const version = readBuildJson(path.join(workspace, "package.json")).version;
   if (typeof version !== "string") { throw new Error("Workspace package.json has no release version"); }
   const archiveName = `mom-v${version}-${target === "win32" ? "win.zip" : "lin.tgz"}`,
@@ -232,34 +219,29 @@ function packageNative(env, io) {
   try { packaged = io.packageNativeRelease(entrypoint, cmake, version, undefined, { output: outputRoot, notices: noticeBody }); } finally {
     assertNoticeReviewStable();
   }
-  if (packaged.archive?.path !== archivePath || packaged.archive.sha256 !== fileHash(archivePath) ||
-      packaged.executable?.path !== path.join(packedRoot, binary) || packaged.executable.sha256 !== packedArtifact.sha256 ||
-      packaged.executable.bytes !== packedArtifact.bytes || packaged.buildOnly !== true || packaged.publicationQualified !== false ||
-      packaged.members?.join("\0") !== [ binary, "THIRD-PARTY-NOTICES.txt" ].join("\0")) {
-    throw new Error("Existing late-notice package API returned a receipt for different bytes or members");
-  }
+  ensure(packaged.archive?.path === archivePath && packaged.archive.sha256 === fileHash(archivePath) &&
+    matchesPackedArtifact(packaged.executable) && packaged.buildOnly === true && packaged.publicationQualified === false &&
+    packaged.members?.join("\0") === [ binary, "THIRD-PARTY-NOTICES.txt" ].join("\0"),
+  "Existing late-notice package API returned a receipt for different bytes or members");
   const archiveInfo = admitReleaseFile(archivePath, packaged.archive.sha256, 1 << 30, "native release archive"),
     packageInfo = admitReleaseFile(packageReceipt, null, 8 << 20, "native package receipt");
-  if (archiveInfo.bytes !== packaged.archive.bytes ||
-      admitReleaseFile(path.join(outputRoot, "THIRD-PARTY-NOTICES.txt"), noticeReview.notice.sha256, 8 << 20,
-        "packaged third-party notices").bytes !== noticeReview.notice.bytes) {
-    throw new Error("Late package archive bytes or selected notice body are missing");
-  }
+  ensure(archiveInfo.bytes === packaged.archive.bytes &&
+    admitReleaseFile(path.join(outputRoot, "THIRD-PARTY-NOTICES.txt"), noticeReview.notice.sha256, 8 << 20,
+      "packaged third-party notices").bytes === noticeReview.notice.bytes,
+  "Late package archive bytes or selected notice body are missing");
   const postAudit = io.auditNativeRelease(entrypoint, { archive: { path: archivePath, tool: cmake }});
-  if (postAudit.scope !== "build-audit" || postAudit.target !== target || postAudit.archiveChecked !== true ||
-      postAudit.buildEvidencePassed !== true || postAudit.runtimeTested !== false || postAudit.publicationQualified !== false ||
-      postAudit.sha256 !== packedArtifact.sha256 || postAudit.archiveSha256 !== packaged.archive.sha256 ||
-      fileHash(entrypoint) !== candidateEntryInfo.sha256) {
-    throw new Error("Existing archive audit did not admit the exact two-member build-only package");
-  }
+  ensure(postAudit.scope === "build-audit" && postAudit.target === target && postAudit.archiveChecked === true &&
+    postAudit.buildEvidencePassed === true && postAudit.runtimeTested === false && postAudit.publicationQualified === false &&
+    postAudit.sha256 === packedArtifact.sha256 && postAudit.archiveSha256 === packaged.archive.sha256 &&
+    fileHash(entrypoint) === candidateEntryInfo.sha256,
+  "Existing archive audit did not admit the exact two-member build-only package");
   fs.mkdirSync(metadataRoot, { mode: 0o700 });
   fs.copyFileSync(packageReceipt, path.join(metadataRoot, "native-package.json"), fs.constants.COPYFILE_EXCL);
   writeJsonExclusive(path.join(metadataRoot, "build-audit.json"), { beforePackaging: preAudit, archive: postAudit }, 0o600);
   writeJsonExclusive(path.join(metadataRoot, "native-notice-review.json"), noticeReviewAudit, 0o600);
   admitReleaseFile(path.join(metadataRoot, "native-notice-review.json"), null, 8 << 20, "notice review snapshot");
-  if (admitReleaseFile(path.join(metadataRoot, "native-package.json"), packageInfo.sha256, 8 << 20, "copied package receipt").sha256 !== packageInfo.sha256) {
-    throw new Error("Package receipt changed while retaining the audit metadata");
-  }
+  ensure(admitReleaseFile(path.join(metadataRoot, "native-package.json"), packageInfo.sha256, 8 << 20, "copied package receipt").sha256 === packageInfo.sha256,
+    "Package receipt changed while retaining the audit metadata");
   const metadataBundle = io.ci.packState(metadataTar, outputRoot, [ metadataName ], 60000),
     metadataBundleInfo = admitReleaseFile(metadataTar, null, 16 << 20, "package metadata tar");
   if (!Number.isSafeInteger(metadataBundle?.bytes) || metadataBundle.bytes < 1 || metadataBundle.bytes > 16 << 20 ||
@@ -274,16 +256,13 @@ function packageNative(env, io) {
 
 /** Run one workflow step: `preflight` before downloads, `package` after them. @param {string | undefined} command */
 function main(command) {
-  if (command === "preflight") {
-    preflightPackage(process.env, { checkNativeNoticeReview });
-  } else if (command === "package") {
-    packageNative(process.env, { stateRoot: "/tmp", workspace: process.cwd(), ci, checkNativeNoticeReview, auditNativeRelease,
-      packageNativeRelease });
-  } else {
-    throw new Error("Usage: node scripts/ci/package-native.js preflight|package");
-  }
+  ciCommand([ command || "" ], "node scripts/ci/package-native.js", {
+    preflight: () => { preflightPackage(process.env, { checkNativeNoticeReview }); },
+    package: () => packageNative(process.env, { stateRoot: "/tmp", workspace: process.cwd(), ci, checkNativeNoticeReview,
+      auditNativeRelease, packageNativeRelease }),
+  });
 }
 
 module.exports = { packagePlan, preflightPackage, packageNative };
 
-if (require.main === module) { runNativeCiCli(() => main(process.argv[2])); }
+runNativeCiCli(require.main === module, ([ command ]) => main(command));

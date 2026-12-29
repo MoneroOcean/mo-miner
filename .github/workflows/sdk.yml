@@ -1,0 +1,63 @@
+name: SDK stages
+
+# Builds the SDK stages of build-release-artifacts.yml (scripts/ci/sdk-stage.js) and stores each as a pre-release
+# asset named by its key; the full build then restores them by SHA-256 from scripts/sdk.lock.json. Dispatch it after a
+# change to an SDK input, then review and commit the lock file it uploads. Once a month every stage is rebuilt and
+# compared with its stored archive: a byte-reproducible stage must match exactly, any other must keep its members and
+# symbol lists, and the lock records which stages are not reproducible yet and why.
+on:
+  workflow_dispatch:
+    inputs:
+      cold:
+        description: Rebuild every stage and compare it with its stored archive
+        type: boolean
+        default: false
+  schedule:
+    - cron: "23 4 1 * *"
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: sdk-stages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/build-release-artifacts.yml
+    with:
+      sdk: ${{ (github.event_name == 'schedule' || inputs.cold) && 'cold' || 'store' }}
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: write # the sdk-* pre-releases
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: sdk-stage-*
+          path: ${{ runner.temp }}/stages
+
+      - name: Publish the stages and write the lock file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/sdk-stage.js publish "$RUNNER_TEMP/stages"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sdk-lock
+          path: ${{ runner.temp }}/sdk.lock.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3

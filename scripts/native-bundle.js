@@ -58,7 +58,7 @@ function nativeAliases(output, readOnly = false) {
     "node:net": path.join(repo, "runtime", "net.js"),
     "node:tls": path.join(repo, "runtime", "tls.js"),
     "node:child_process": path.join(repo, "runtime", "child-process.js"),
-    ...Object.fromEntries([ "fs", "os", "crypto", "zlib", "cluster" ].map((name) =>
+    ...Object.fromEntries([ "fs", "os", "crypto", "zlib" ].map((name) =>
       [ `node:${name}`, path.join(repo, "runtime", `${name}.js`) ])),
   };
 }

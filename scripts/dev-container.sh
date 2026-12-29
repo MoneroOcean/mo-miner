@@ -9,17 +9,13 @@ backend=${MOM_GPU_BACKEND:-intel}
 case "${backend,,}" in intel|intel_igpu) backend=${backend,,} ;; esac
 case "$backend" in intel|intel_igpu|nvidia|amd|opencl|all) ;; *) echo "Unknown MOM_GPU_BACKEND: $backend" >&2; exit 2 ;; esac
 image=mom-build-multicompiler
-name="mom-$backend"
+# One container per checkout and backend, so several worktrees can build and measure at the same time.
+name="mom-$backend-$(printf '%s' "$SCRIPT_DIR" | sha256sum | cut -c1-12)"
 reuse_built_worker=${MOM_REUSE_BUILT_WORKER:-0}
 container_stdin=${MOM_CONTAINER_STDIN:-0}
-sycl_cache_volume=${MOM_SYCL_CACHE_VOLUME:-mom-sycl-cache-$backend}
 
 case "$reuse_built_worker" in 0|1) ;; *) echo "MOM_REUSE_BUILT_WORKER must be 0 or 1" >&2; exit 2 ;; esac
 case "$container_stdin" in 0|1) ;; *) echo "MOM_CONTAINER_STDIN must be 0 or 1" >&2; exit 2 ;; esac
-if [[ ! $sycl_cache_volume =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
-  echo "MOM_SYCL_CACHE_VOLUME must be a valid Docker volume name" >&2
-  exit 2
-fi
 
 # Ordinary runs own the mutable build tree exclusively. Explicit reuse runs take a shared lock,
 # and skip every build mutation in the container. GPU occupancy and ownership must be coordinated
@@ -39,72 +35,24 @@ if ! docker buildx version >/dev/null 2>&1; then
   exit 1
 fi
 
-# BuildKit component stages are cached; only the final multicompiler image is run. CI points
-# MOM_BUILDX_CACHE_DIR at an actions/cache directory. Use independent scopes so an updated compiler
-# does not invalidate the others, and replace an imported cache only after its image built cleanly.
+# Only the final multicompiler image is run; the component images are its build inputs.
 build_image() {
   local tag=$1 dockerfile=$2 scope=$3
-  local -a cache_args=() build_args=() builder_args=()
-  local cache_root=${MOM_BUILDX_CACHE_DIR:-}
-  local enabled_scopes=",${MOM_BUILDX_CACHE_SCOPES:-combined,acpp-cuda,acpp-hip,multicompiler},"
-  if [ -n "$cache_root" ] && [[ "$enabled_scopes" == *",$scope,"* ]]; then
-    local source_cache="$cache_root/$scope" next_cache="$cache_root/.next-$scope"
-    mkdir -p "$cache_root"
-    rm -rf "$next_cache"
-    [ ! -f "$source_cache/index.json" ] || cache_args+=(--cache-from "type=local,src=$source_cache")
-    if [ "${MOM_BUILDX_CACHE_READ_ONLY:-0}" != 1 ]; then
-      # The payload-only component images are sufficient to skip an unchanged compiler rebuild.
-      # Caching every LLVM object or duplicate CUDA/ROCm SDK (mode=max) would exceed GitHub's cache
-      # quota before both source toolchains fit.
-      cache_args+=(--cache-to "type=local,dest=$next_cache,mode=min")
-    fi
-  fi
+  local -a build_args=()
   case "$scope" in
     acpp-cuda|acpp-hip)
       [ -z "${MOM_BUILD_JOBS:-}" ] || build_args+=(--build-arg "MOM_BUILD_JOBS=$MOM_BUILD_JOBS")
       ;;
   esac
-  # CI's setup-buildx action selects a docker-container builder. That is useful while importing the
-  # source-toolchain caches, but building and --load'ing the 25+ GiB combined/final images there
-  # stores their layers once inside BuildKit and again in Docker. Use Docker's default BuildKit
-  # store for the uncached final stages after the source images have been materialized.
-  if [ "${MOM_BUILDX_CACHE_READ_ONLY:-0}" = 1 ] && [ "${MOM_BUILDX_CACHE_DELETE_AFTER_LOAD:-0}" = 1 ]; then
-    case "$scope" in combined|multicompiler) builder_args+=(--builder default) ;; esac
-  fi
-  docker buildx build "${builder_args[@]}" --load --progress=none -t "$tag" --pull=false \
-    "${cache_args[@]}" "${build_args[@]}" -f "$SCRIPT_DIR/$dockerfile" "$SCRIPT_DIR"
-  if [ -n "${next_cache:-}" ] && [ -f "$next_cache/index.json" ]; then
-    rm -rf "$source_cache"
-    mv "$next_cache" "$source_cache"
-  fi
-  # Final CI assembly imports these caches only to materialize the component images. Once --load
-  # succeeds, the restored blob directory can be removed before the large unified image is built;
-  # the loaded Docker image is independent of that directory.
-  if [ "${MOM_BUILDX_CACHE_DELETE_AFTER_LOAD:-0}" = 1 ] && [ -n "${source_cache:-}" ]; then
-    rm -rf "$source_cache"
-  fi
+  docker buildx build --load --progress=none -t "$tag" --pull=false \
+    "${build_args[@]}" -f "$SCRIPT_DIR/$dockerfile" "$SCRIPT_DIR"
 }
-
-case "${MOM_BUILD_ONLY_SCOPE:-}" in
-  acpp-cuda)
-    build_image mom-build-nvidia-adaptivecpp scripts/build-nvidia-adaptivecpp.dockerfile acpp-cuda
-    exit ;;
-  acpp-hip)
-    build_image mom-build-amd-acpp-baseline scripts/build-amd-adaptivecpp.dockerfile acpp-hip
-    exit ;;
-  '') ;;
-  *) echo "Unknown MOM_BUILD_ONLY_SCOPE: $MOM_BUILD_ONLY_SCOPE" >&2; exit 2 ;;
-esac
 
 # A normal source/test iteration uses the existing pinned development image and rebuilds only miner
 # objects through the bind mount. Reconfiguring LLVM merely because MOM_BUILD_JOBS or an unrelated
-# repository file changed wastes tens of minutes. CI component jobs still take the explicit
-# MOM_BUILD_ONLY_SCOPE path above; set MOM_REBUILD_DEV_IMAGE=1 after intentionally changing a
-# compiler/runtime Docker stage. Explicit worker reuse also keeps CI's loaded image after its
-# imported cache directories have been consumed; worker source admission remains in the entrypoint.
-if [ "${MOM_REBUILD_DEV_IMAGE:-0}" != 1 ] && \
-   { [ -z "${MOM_BUILDX_CACHE_DIR:-}" ] || [ "$reuse_built_worker" = 1 ]; } && \
-   docker image inspect "$image" >/dev/null 2>&1; then
+# repository file changed wastes tens of minutes. Set MOM_REBUILD_DEV_IMAGE=1 after intentionally
+# changing a compiler/runtime Docker stage; worker source admission remains in the entrypoint.
+if [ "${MOM_REBUILD_DEV_IMAGE:-0}" != 1 ] && docker image inspect "$image" >/dev/null 2>&1; then
   # Older pinned compiler images may predate release packaging prerequisites. Probe without GPU,
   # network or workspace access, then update only the small final stage if tools are missing.
   if ! docker run --rm --network none --read-only --cap-drop ALL \
@@ -116,15 +64,8 @@ if [ "${MOM_REBUILD_DEV_IMAGE:-0}" != 1 ] && \
       -f "$SCRIPT_DIR/scripts/build-multicompiler.dockerfile" "$SCRIPT_DIR"
   fi
 else
-  # Materialize the cached source toolchains first. In CI this also lets build_image remove each
-  # restored cache directory before the much larger oneAPI/CUDA combined image is downloaded.
   build_image mom-build-nvidia-adaptivecpp scripts/build-nvidia-adaptivecpp.dockerfile acpp-cuda
   build_image mom-build-amd-acpp-baseline scripts/build-amd-adaptivecpp.dockerfile acpp-hip
-  # The source images are now in Docker and no longer depend on the selected BuildKit worker. On
-  # hosted package jobs, discard its imported cache before assembling the two much larger images.
-  if [ "${MOM_BUILDX_CACHE_READ_ONLY:-0}" = 1 ] && [ "${MOM_BUILDX_CACHE_DELETE_AFTER_LOAD:-0}" = 1 ]; then
-    docker buildx prune --all --force >/dev/null
-  fi
   build_image mom-build-combined scripts/build-combined.dockerfile combined
   build_image "$image" scripts/build-multicompiler.dockerfile multicompiler
 fi
@@ -166,10 +107,13 @@ docker_flags=(
   --env "MOM_GPU_BACKEND=$backend"
   --mount "type=bind,source=$SCRIPT_DIR,target=/root/mom"
   # DPC++'s device binaries are keyed by image, driver, and device. Keep that cache across the
-  # disposable development containers so large OpenCL kernels are not recompiled on every run.
+  # disposable development containers so large OpenCL kernels are not recompiled on every run. It lives
+  # in the checkout's build tree, beside the workers' own JIT cache.
   --env "SYCL_CACHE_PERSISTENT=${SYCL_CACHE_PERSISTENT:-1}"
-  --mount "type=volume,source=$sycl_cache_volume,target=/root/.cache/libsycl_cache"
+  --env SYCL_CACHE_DIR=/root/mom/build/lin/.sycl-cache
 )
+# Pin the container to a CPU list (for example 0,4-8): a taskset on this script does not reach the container.
+[ -z "${MOM_CONTAINER_CPUSET:-}" ] || docker_flags+=(--cpuset-cpus "$MOM_CONTAINER_CPUSET")
 if [ -n "${MOM_VERTHASH_DATA:-}" ]; then
   verthash_data=$(realpath "$MOM_VERTHASH_DATA")
   docker_flags+=(--env MOM_VERTHASH_DATA=/verthash.dat --mount "type=bind,source=$verthash_data,target=/verthash.dat,readonly")
@@ -179,6 +123,11 @@ if [ -n "${MOM_SM120A_CUDA_ROOT:-}" ]; then
   sm120a_cuda=$(realpath "$MOM_SM120A_CUDA_ROOT")
   docker_flags+=(--env "MOM_SM120A_CUDA_ROOT=$sm120a_cuda"
     --mount "type=bind,source=$sm120a_cuda,target=$sm120a_cuda,readonly")
+fi
+# An installed NVRTC 13.3.33 (scripts/install-nvrtc-current.sh) for a development image that predates it: the compact
+# RTX 50 PearlHash kernel needs it.
+if [ -n "${MOM_NVRTC_ROOT:-}" ]; then
+  docker_flags+=(--mount "type=bind,source=$(realpath "$MOM_NVRTC_ROOT"),target=/opt/mom/nvrtc-13.3.33,readonly")
 fi
 if [ -n "${MOM_GPU_TEST_VENDORS:-}" ]; then
   docker_flags+=(--env "MOM_GPU_TEST_VENDORS=$MOM_GPU_TEST_VENDORS")
@@ -283,7 +232,7 @@ esac
 # value again would append a second environment entry and override that mapping.
 while IFS= read -r var; do
   case "$var" in
-    MOM_GPU_BACKEND|MOM_GPU_TEST_VENDORS|MOM_VERTHASH_DATA|MOM_SM120A_CUDA_ROOT|MOM_DOCKER_GPUS|MOM_CONTAINER_*)
+    MOM_GPU_BACKEND|MOM_GPU_TEST_VENDORS|MOM_VERTHASH_DATA|MOM_SM120A_CUDA_ROOT|MOM_NVRTC_ROOT|MOM_DOCKER_GPUS|MOM_CONTAINER_*)
       continue ;;
   esac
   docker_flags+=(--env "$var")

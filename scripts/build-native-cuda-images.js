@@ -4,9 +4,12 @@
 // Build-only orchestration for the maintained NVRTC image worker. The selected host C++
 // driver and every SDK file are explicit inputs; this pipeline never searches for CUDA.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"),
-  { checkBuild, fileHash, readBuildJson, boundedInteger, isSha256 } = require("./build-source-inputs");
-const { cudaHeaderInputs, collectHeaders, packHeaders } = require("./native-jit-headers");
-const { sourceSnapshot, planCudaImages, generateCudaImageBundle, cudaImageInputs } = require("./native-cuda-images");
+  { isPlainFile, runProducerCli, checkBuild, fileHash, readBuildJson, boundedInteger, isSha256, isRecord: record,
+    writeJsonExclusive } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
+const { cudaHeaderInputs } = require("./native-jit-headers");
+const { sourceSnapshot, versionKey, supportsCompact, planCudaImages, verifyInputFiles, verifyHeaderRoots,
+  generateCudaImageBundle, cudaImageInputs } = require("./native-cuda-images");
 
 const maxCompilers = 16, maxInputFiles = 4096, maxJobs = 2048;
 const maxImageBytes = 64 << 20, maxCommandOutput = 4 << 20, maxDiagnosticBytes = 4096;
@@ -15,26 +18,22 @@ const defaultTimeoutMs = 900000, maxTimeoutMs = 1800000;
 /** @typedef {{command: string, args: string[], inputs: Record<string, string>, environment?: Record<string, string>}} WorkerRecipe */
 /** @typedef {{worker: WorkerRecipe, headerPack: string}} CompilerRecipe */
 /** @typedef {{repo: string, output: string, compilers: CompilerRecipe[], timeoutMs: number}} BuildConfig */
-/** @typedef {{major: number, minor: number, supportedArchs: number[], inputs: Record<string, string>}} CompilerQuery */
+/** @typedef {{major: number, minor: number, supportedArchs: number[]}} CompilerQuery */
 /** @typedef {{status: number | null, signal: NodeJS.Signals | null, error: Error | undefined, stdout: string, stderr: string}} ProcessResult */
 /** @typedef {{recipe: CompilerRecipe, directory: string, worker: string, command: string,
  * external: Map<string, string>, header: ReturnType<typeof cudaHeaderInputs>, roots: string[], env: NodeJS.ProcessEnv,
- * query?: CompilerQuery, inputs?: Record<string, string>}} BuildState */
-
-/** @param {unknown} value @returns {value is Record<string, unknown>} */
-function record(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
+ * query: CompilerQuery, inputs?: Record<string, string>}} BuildState */
 
 /** @param {unknown} value @param {string} label @returns {string} */
 function absolutePath(value, label) {
-  if (typeof value !== "string" || !path.isAbsolute(value) || /[\0\r\n]/.test(value)) {
-    throw new Error(`${label} must be an absolute path`);
-  }
+  ensure(typeof value === "string" && path.isAbsolute(value) && !/[\0\r\n]/.test(value),
+    `${label} must be an absolute path`);
   return path.resolve(value);
 }
 
 /** @param {unknown} value @param {string} label @param {number} maximum @returns {string[]} */
 function stringList(value, label, maximum) {
-  checkBuild(Array.isArray(value) && value.length && value.length <= maximum &&
+  ensure(Array.isArray(value) && value.length && value.length <= maximum &&
     !value.some((entry) => typeof entry !== "string" || !entry || /[\0\r\n]/.test(entry)),
   `${label} must be a non-empty bounded string list`);
   return /** @type {string[]} */ (value);
@@ -46,10 +45,9 @@ function workerEnvironment(value) {
   if (!record(value) || Object.keys(value).length > 3) { throw new Error("Worker environment may only set compiler/runtime search paths"); }
   /** @type {Record<string, string>} */ const result = {};
   for (const [ key, entry ] of Object.entries(value)) {
-    if (![ "PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH" ].includes(key) || typeof entry !== "string" ||
-        !entry || /[\0\r\n]/.test(entry) || entry.split(path.delimiter).some((root) => !root || !path.isAbsolute(root))) {
-      throw new Error("Worker environment may only set absolute compiler/runtime search roots");
-    }
+    ensure([ "PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH" ].includes(key) && typeof entry === "string" &&
+      entry && !/[\0\r\n]/.test(entry) && !entry.split(path.delimiter).some((root) => !root || !path.isAbsolute(root)),
+    "Worker environment may only set absolute compiler/runtime search roots");
     result[key] = entry;
   }
   return result;
@@ -59,15 +57,12 @@ function workerEnvironment(value) {
 function validateConfig(value) {
   if (!record(value)) { throw new Error("CUDA image build config must be an object"); }
   const repo = absolutePath(value["repo"], "Repository root"), output = absolutePath(value["output"], "Output directory");
-  checkBuild(fs.statSync(repo).isDirectory() && path.basename(output) !== "" && output !== repo,
+  ensure(fs.statSync(repo).isDirectory() && path.basename(output) !== "" && output !== repo,
     "CUDA image build needs an existing source root and a separate output directory");
-  if (!Array.isArray(value["compilers"]) || !value["compilers"].length || value["compilers"].length > maxCompilers) {
-    throw new Error("CUDA image build config needs a directory output and 1–16 compiler recipes");
-  }
+  ensure(Array.isArray(value["compilers"]) && value["compilers"].length && value["compilers"].length <= maxCompilers,
+    "CUDA image build config needs a directory output and 1–16 compiler recipes");
   const timeoutMs = value["timeoutMs"] === undefined ? defaultTimeoutMs : value["timeoutMs"];
-  if (typeof timeoutMs !== "number" || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > maxTimeoutMs) {
-    throw new Error("CUDA worker timeout is outside its 1–1800 second bound");
-  }
+  ensure(boundedInteger(timeoutMs, 1000, maxTimeoutMs), "CUDA worker timeout is outside its 1–1800 second bound");
   const compilers = value["compilers"].map((entry, index) => {
     if (!record(entry) || !record(entry["worker"])) { throw new Error(`Compiler recipe ${index} is incomplete`); }
     const command = absolutePath(entry["worker"]["command"], `Compiler ${index} host tool`);
@@ -83,7 +78,7 @@ function validateConfig(value) {
     }));
     const sourceMarkers = args.reduce((count, arg) => count + arg.split("{source}").length - 1, 0);
     const outputMarkers = args.reduce((count, arg) => count + arg.split("{output}").length - 1, 0);
-    checkBuild(sourceMarkers === 1 && outputMarkers === 1 &&
+    ensure(sourceMarkers === 1 && outputMarkers === 1 &&
       args.some((arg) => arg === "-std=c++20" || arg === "/std:c++20") &&
       Object.keys(inputs).length === inputEntries.length,
     `Compiler ${index} argv must contain one source/output placeholder, C++20, and unique SDK inputs`);
@@ -121,25 +116,8 @@ function snapshotDeclaredInputs(declared, label) {
   return snapshot;
 }
 
-function verifySnapshot(/** @type {ReadonlyMap<string, string>} */ before, /** @type {string} */ label) {
-  for (const [ file, expected ] of before) {
-    if (fileHash(file) !== expected) { throw new Error(`${label} changed during CUDA image production: ${file}`); }
-  }
-}
-
-function verifyHeaderRoots(/** @type {string[]} */ roots, /** @type {Record<string, unknown>} */ manifest) {
-  const entries = collectHeaders(roots, true), packed = packHeaders(entries);
-  const digest = require("node:crypto").createHash("sha256").update(packed).digest("hex");
-  if (digest !== manifest["sha256"] || entries.length !== manifest["count"] || packed.length !== manifest["bytes"]) {
-    throw new Error("Live CUDA filesystem include roots differ from the admitted header pack");
-  }
-}
-
 /** @param {string} file @param {string} contents */
 function writeExclusive(file, contents) { fs.writeFileSync(file, contents, { flag: "wx" }); }
-
-/** @param {string} file @param {unknown} value */
-function writeJsonExclusive(file, value) { writeExclusive(file, JSON.stringify(value, null, 2) + "\n"); }
 
 /** @param {string} label @param {ProcessResult} result @returns {string} */
 function processDiagnostic(label, result) {
@@ -172,19 +150,14 @@ function runWithEvidence(directory, label, command, args, env, timeoutMs) {
   return result;
 }
 
-/** @param {{major: number, minor: number}} value @returns {string} */
-function versionKey(value) { return `${value.major}.${value.minor}`; }
-
 /** @param {unknown} value @returns {CompilerQuery} */
 function queryRecord(value) {
-  if (!record(value) || value["status"] !== "ok") {
-    throw new Error("NVRTC worker --query did not return a valid public compiler query");
-  }
+  ensure(record(value) && value["status"] === "ok", "NVRTC worker --query did not return a valid public compiler query");
   const nvrtc = value["nvrtc"];
   if (!record(nvrtc) || typeof nvrtc["major"] !== "number" || typeof nvrtc["minor"] !== "number" ||
       !Array.isArray(value["supportedArchs"])) { throw new Error("NVRTC worker --query did not return a valid public compiler query"); }
   const supportedArchs = /** @type {number[]} */ (value["supportedArchs"]);
-  return { major: nvrtc["major"], minor: nvrtc["minor"], supportedArchs, inputs: {}};
+  return { major: nvrtc["major"], minor: nvrtc["minor"], supportedArchs };
 }
 
 function parseJsonOutput(/** @type {unknown} */ value, /** @type {string} */ label) {
@@ -210,31 +183,28 @@ function buildCudaImages(input) {
   if (!fs.statSync(parent).isDirectory()) { throw new Error("CUDA image output parent must already be a directory"); }
   fs.mkdirSync(config.output, { mode: 0o700 });
   const source = path.join(config.repo, "scripts/native-cuda-images.cpp"), sourceBefore = sourceSnapshot(config.repo);
-  /** @type {BuildState[]} */ const states = [];
+  /** @type {BuildState[]} */ const queriedStates = [];
   /** @type {string[]} */ const errors = [];
   for (const [ index, recipe ] of config.compilers.entries()) {
     const stage = path.join(config.output, `compiler-${String(index).padStart(2, "0")}`);
     fs.mkdirSync(stage, { mode: 0o700 });
-    const commandInput = regularFile(recipe.worker.command, `Compiler ${index} host tool`);
-    // Execute and record the exact canonical file whose bytes were admitted above.
-    const command = commandInput, header = cudaHeaderInputs(recipe.headerPack);
+    // Execute and record the same canonical file whose bytes enter the input inventory.
+    const command = regularFile(recipe.worker.command, `Compiler ${index} host tool`);
+    const header = cudaHeaderInputs(recipe.headerPack);
     if (!Array.isArray(header.manifest["roots"]) || !header.manifest["roots"].length ||
         header.manifest["roots"].length > 16 || header.manifest["roots"].some((root) => typeof root !== "string" || !path.isAbsolute(root))) {
       throw new Error(`Compiler ${index} header receipt has no bounded absolute filesystem roots`);
     }
     const roots = /** @type {string[]} */ (header.manifest["roots"]);
     verifyHeaderRoots(roots, header.manifest);
-    const declaredInputs = snapshotDeclaredInputs(recipe.worker.inputs, `Compiler ${index} configured SDK input`);
-    const external = new Map(declaredInputs);
-    for (const [ file, hash ] of snapshotFiles([ commandInput, ...Object.keys(header.files),
+    const external = snapshotDeclaredInputs(recipe.worker.inputs, `Compiler ${index} configured SDK input`);
+    for (const [ file, hash ] of snapshotFiles([ command, ...Object.keys(header.files),
       path.join(config.repo, "scripts/build-native-cuda-images.js") ])) {
       if (external.has(file) && external.get(file) !== hash) { throw new Error(`Compiler ${index} input changed while its inventory was captured: ${file}`); }
       external.set(file, hash);
     }
     const worker = path.join(stage, process.platform === "win32" ? "native-cuda-images.exe" : "native-cuda-images");
     const environment = { ...process.env, ...(recipe.worker.environment || {}) };
-    const state = /** @type {BuildState} */ ({ recipe, directory: stage, worker, command, external, header, roots, env: environment });
-    states.push(state);
     const args = recipe.worker.args.map((arg) => arg.replaceAll("{source}", source).replaceAll("{output}", worker));
     const build = runWithEvidence(stage, "build", command, args, environment, config.timeoutMs);
     if (build.status !== 0) {
@@ -242,32 +212,32 @@ function buildCudaImages(input) {
       continue;
     }
     regularFile(worker, `Compiler ${index} worker output`);
-    verifySnapshot(external, `Compiler ${index} host/SDK input`);
+    verifyInputFiles(external, `Compiler ${index} host/SDK input`, "production");
     verifyHeaderRoots(roots, header.manifest);
     const query = runWithEvidence(stage, "query", worker, [ "--query" ], environment, config.timeoutMs);
     if (query.status !== 0) {
       errors.push(processDiagnostic(`NVRTC worker ${index} query`, query));
       continue;
     }
-    try { state.query = queryRecord(parseJsonOutput(query.stdout, `NVRTC worker ${index} query`)); } catch (error) {
+    try {
+      const info = queryRecord(parseJsonOutput(query.stdout, `NVRTC worker ${index} query`));
+      queriedStates.push({ recipe, directory: stage, worker, command, external, header, roots, env: environment, query: info });
+    } catch (error) {
       errors.push(error instanceof Error ? error.message : String(error));
     }
   }
-  const queriedStates = /** @type {Array<BuildState & {query: CompilerQuery}>} */ (states.filter((state) => state.query));
   if (!queriedStates.length) {
     if (errors.length) { throw new Error(`CUDA worker setup failed:\n${errors.map((error) => `- ${error}`).join("\n")}`); }
     throw new Error("No selected compiler returned a public NVRTC query");
   }
   const queries = queriedStates.map((state) => state.query);
   /** @type {ReturnType<typeof planCudaImages>} */ let plan;
-  try { plan = planCudaImages(/** @type {CompilerQuery[]} */ (queries)); } catch (error) {
+  try { plan = planCudaImages(queries); } catch (error) {
     throw new Error(`NVRTC query planning failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
   if (plan.length > maxJobs) { throw new Error("Queried CUDA image plan exceeds the build cap"); }
-  const hasBaseline = queriedStates.some(({ query }) => query.major === 12 && query.minor === 6 && query.supportedArchs.includes(80));
-  const modern = queriedStates.some(({ query }) =>
-    (query.major > 13 || (query.major === 13 && query.minor >= 3)) && query.supportedArchs.includes(120));
-  checkBuild(hasBaseline && modern,
+  const hasBaseline = queries.some((query) => query.major === 12 && query.minor === 6 && query.supportedArchs.includes(80));
+  ensure(hasBaseline && queries.some(supportsCompact),
     "Release image generation requires actual NVRTC 12.6 compute_80 and NVRTC 13.3-or-newer SM120 queries");
   const byVersion = new Map(queriedStates.map((state) => [ versionKey(state.query), state ]));
   const headerPacks = Object.fromEntries(queriedStates.map((state) => [ versionKey(state.query), state.recipe.headerPack ]));
@@ -278,7 +248,7 @@ function buildCudaImages(input) {
     const recipeFile = { format: "mom-cuda-image-worker-v1", command: state.command, args: state.recipe.worker.args,
       worker: state.worker, workerSha256: workerSha, headerPack: state.recipe.headerPack,
       environment: state.recipe.worker.environment || {},
-      roots: state.roots, query: { major: query.major, minor: query.minor, supportedArchs: query.supportedArchs },
+      roots: state.roots, query,
       maintainedSources: sourceBefore, declaredInputs: state.recipe.worker.inputs, inputs: Object.fromEntries(state.external) };
     writeJsonExclusive(recipePath, recipeFile);
     inputs.set(recipePath, fileHash(recipePath));
@@ -290,7 +260,7 @@ function buildCudaImages(input) {
   let rawBytes = 0, suppressedErrors = 0;
   for (const [ planIndex, job ] of plan.entries()) {
     const version = versionKey(job.compiler), state = byVersion.get(version);
-    if (!state?.query) { errors.push(`No queried worker for NVRTC ${version}; skipping ${job.profile} ${job.target}`); continue; }
+    if (!state) { errors.push(`No queried worker for NVRTC ${version}; skipping ${job.profile} ${job.target}`); continue; }
     const roots = job.profile.startsWith("pearl-") ? state.roots : [];
     const artifact = path.join(state.directory, "images", `${String(planIndex).padStart(4, "0")}.${job.format}`);
     const imageDirectory = path.dirname(artifact);
@@ -305,9 +275,9 @@ function buildCudaImages(input) {
     }
     try {
       const metadata = parseJsonOutput(result.stdout, key), stat = fs.lstatSync(artifact);
-      if (!stat.isFile() || stat.isSymbolicLink()) { throw new Error(`${key} did not create a regular image file`); }
+      if (!isPlainFile(stat)) { throw new Error(`${key} did not create a regular image file`); }
       const size = fs.statSync(artifact).size;
-      checkBuild(boundedInteger(size, 1, maxImageBytes) && size <= maxImageBytes - rawBytes,
+      ensure(boundedInteger(size, 1, maxImageBytes) && size <= maxImageBytes - rawBytes,
         `${key} outputs exceed the 64 MiB image data bound`);
       const data = fs.readFileSync(artifact);
       rawBytes += data.length; artifacts.push({ job, metadata, data }); completed.add(key);
@@ -321,20 +291,19 @@ function buildCudaImages(input) {
     writeJsonExclusive(path.join(config.output, "failures.json"), { planned: plan.length, completed: completed.size, errors });
     throw new Error(`CUDA image compilation failed (${completed.size}/${plan.length} images):\n${errors.map((error) => `- ${error}`).join("\n")}`);
   }
-  for (const state of queriedStates) {
-    verifySnapshot(state.external, `NVRTC ${versionKey(state.query)} host/SDK input`);
-    verifyHeaderRoots(state.roots, state.header.manifest);
-    if (fileHash(state.worker) !== state.inputs?.[state.worker]) { throw new Error("NVRTC worker binary changed during image generation"); }
+  function verifyWorkers(/** @type {"generation" | "admission"} */ phase) {
+    for (const state of queriedStates) {
+      verifyInputFiles(state.external, `NVRTC ${versionKey(state.query)} host/SDK input`, "production");
+      verifyHeaderRoots(state.roots, state.header.manifest);
+      if (fileHash(state.worker) !== state.inputs?.[state.worker]) { throw new Error(`NVRTC worker binary changed during image ${phase}`); }
+    }
   }
+  verifyWorkers("generation");
   verifyMaintainedSnapshot(sourceBefore, config.repo);
   const bundle = generateCudaImageBundle({ repo: config.repo, compilers, artifacts, headerPacks });
-  checkBuild(JSON.stringify(bundle.manifest.sources) === JSON.stringify(sourceBefore),
+  ensure(JSON.stringify(bundle.manifest.sources) === JSON.stringify(sourceBefore),
     "Maintained sources changed between worker build and CUDA image admission");
-  for (const state of queriedStates) {
-    verifySnapshot(state.external, `NVRTC ${versionKey(state.query)} host/SDK input`);
-    verifyHeaderRoots(state.roots, state.header.manifest);
-    if (fileHash(state.worker) !== state.inputs?.[state.worker]) { throw new Error("NVRTC worker binary changed during image admission"); }
-  }
+  verifyWorkers("admission");
   const manifestText = JSON.stringify(bundle.manifest, null, 2) + "\n";
   let wroteInclude = false;
   try {
@@ -353,7 +322,7 @@ function buildCudaImages(input) {
 }
 
 function main(/** @type {string[]} */ argv) {
-  checkBuild(argv.length === 1 && path.isAbsolute(argv[0] || ""),
+  ensure(argv.length === 1 && path.isAbsolute(argv[0] || ""),
     "Usage: node scripts/build-native-cuda-images.js <absolute-config.json>");
   const result = buildCudaImages(readBuildJson(argv[0] || ""));
   process.stdout.write(JSON.stringify({ include: result.include, sidecar: result.sidecar,
@@ -362,8 +331,4 @@ function main(/** @type {string[]} */ argv) {
 }
 
 module.exports = { buildCudaImages, validateConfig, verifyHeaderRoots };
-if (require.main === module) {
-  try { main(process.argv.slice(2)); } catch (error) {
-    console.error(error instanceof Error ? error.message : error); process.exitCode = 1;
-  }
-}
+runProducerCli(require.main === module, null, main);

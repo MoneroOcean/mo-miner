@@ -3,20 +3,22 @@
 // Install only the original runtime/link closure, not compiler tools, test executables or
 // build trees. The actual Ninja link edge owns archive membership; no second library list.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"), { isDeepStrictEqual } = require("node:util");
-const { fileHash, readBuildJson, readBuildJsonSnapshot, isSha256, absolutePath: absolute, boundedArray,
-  isRecord } = require("./build-source-inputs");
+const { existingEntry, runPositionalCli, checkBuild, fileHash, readCanonicalBuildJson, isSha256, absolutePath: absolute,
+  relativeMember, isRecord, hasExactBuildFields, hasBuildDirectoryEntries, regularFile, buildPathsOverlap,
+  copyVerifiedFile, writeJsonExclusive } = require("./build-source-inputs");
 const { pins } = require("./native-dpcpp-pins");
 const { verifyLinuxSysrootRecord } = require("./native-linux-sysroot"), { isStaticArchive } = require("./native-audit"),
   { nativeSdkEnvironment } = require("./build-environment");
-const objectNames = [ "cuda-adapter.o", "level-zero-v2-adapter.o", "source-jit.o" ];
-const requiredLibraries = [ "libmom-sycl-static.a", "libur_loader.a", "libur_adapter_level_zero.a", "libur_adapter_opencl.a", "libze_loader.a", "libhwloc.a" ];
+const adapters = { "cuda-adapter.o": "cuda-native/adapter.o", "level-zero-v2-adapter.o": "level-zero-v2-native/adapter.o" };
+const requiredLibraries = [ "libmom-sycl-static.a", "libur_loader.a", "libur_adapter_level_zero.a", "libur_adapter_opencl.a", "libOpenCL.a", "libze_loader.a", "libhwloc.a" ];
 
 /** Read Ninja's dependency graph, not its shell commands. Ignore order-only build targets;
  * only real link inputs can become SDK payloads. The two fixture objects are not SDK code.
- * @param {string} text @param {string} build @param {string} jit */
-function dpcppRuntimeGraph(text, build, jit) {
-  if (Buffer.byteLength(text) > (64 << 10) || !absolute(build) || !absolute(jit)) { throw new Error("Invalid bounded DPC++ link graph"); }
-  const lines = text.trimEnd().split(/\r?\n/), archives = [], objects = new Set(), fixtures = [];
+ * @param {string} text @param {string} build */
+function dpcppRuntimeGraph(text, build) {
+  if (typeof text !== "string" || Buffer.byteLength(text) > (64 << 10) || !absolute(build)) { throw new Error("Invalid bounded DPC++ link graph"); }
+  const lines = text.trimEnd().split(/\r?\n/), archives = [], objects = new Set(Object.values(adapters)),
+    fixtures = new Set([ "native-dpcpp-static.cpp.o", "driver-library.cpp.o" ]);
   if (lines.shift() !== "native-dpcpp-core:" || !/^ {2}input: CXX_EXECUTABLE_LINKER__native-dpcpp-core_Release$/.test(lines.shift() || "")) { throw new Error("Unrecognized DPC++ SDK link edge"); }
   let outputs = false;
   for (const line of lines) {
@@ -24,20 +26,38 @@ function dpcppRuntimeGraph(text, build, jit) {
     if (outputs) { if (line !== "    all") { throw new Error("Unexpected DPC++ graph output"); } continue; }
     if (/^ {4}\|\| [^\r\n\0]+$/.test(line)) { continue; }
     const implicit = line.match(/^ {4}\| (.+)$/), input = implicit?.[1] || line.match(/^ {4}(.+)$/)?.[1];
-    if (!input || !absolute(path.resolve(build, input)) || /[\\\0]/.test(input) || input.split("/").some(p => p === "..")) { throw new Error("Invalid DPC++ graph input"); }
-    if (!implicit && input === jit) { if (objects.has("source-jit.o")) { throw new Error("Duplicate DPC++ source JIT"); } objects.add("source-jit.o"); continue; }
-    if (!implicit && /^CMakeFiles\/native-dpcpp-core\.dir\/.+\/(?:native-dpcpp-static|driver-library)\.cpp\.o$/.test(input)) { fixtures.push(input); continue; }
-    if (path.isAbsolute(input)) { throw new Error("DPC++ runtime graph contains an unexpected external input"); }
+    if (!relativeMember(input, 4096) || !absolute(path.join(build, input))) { throw new Error("Invalid DPC++ graph input"); }
+    if (!implicit && /^CMakeFiles\/native-dpcpp-core\.dir\/.+\//.test(input) && fixtures.delete(path.basename(input))) { continue; }
     if (implicit && /^[A-Za-z0-9_./-]+\.a$/.test(input)) { archives.push(input); continue; }
-    const object = { "cuda-native/adapter.o": "cuda-adapter.o", "level-zero-v2-native/adapter.o": "level-zero-v2-adapter.o" };
-    const name = Reflect.get(object, input);
-    if (!implicit || !name || objects.has(name)) { throw new Error("Unrecognized or duplicate DPC++ runtime object"); } objects.add(name);
+    if (!implicit || !objects.delete(input)) { throw new Error("Unrecognized or duplicate DPC++ runtime object"); }
   }
   const names = archives.map(n => path.basename(n));
-  if (!outputs || fixtures.length !== 2 || new Set(fixtures).size !== 2 || archives.length > 32 || new Set(names).size !== names.length ||
-      requiredLibraries.some(n => !names.includes(n)) || !isDeepStrictEqual([ ...objects ].sort(), [ ...objectNames ].sort())) { throw new Error("Incomplete DPC++ runtime/JIT graph"); }
-  return { archives: archives.map(n => path.join(build, n)), objects: {
-    "cuda-adapter.o": path.join(build, "cuda-native/adapter.o"), "level-zero-v2-adapter.o": path.join(build, "level-zero-v2-native/adapter.o"), "source-jit.o": jit }};
+  checkBuild(outputs && !fixtures.size && !objects.size && archives.length <= 32 && new Set(names).size === names.length &&
+    archives.includes("libmom-sycl-static.a") && !requiredLibraries.some(n => !names.includes(n)),
+  "Incomplete DPC++ runtime graph");
+  return { archives: archives.map(n => path.join(build, n)),
+    objects: Object.fromEntries(Object.entries(adapters).map(([ name, file ]) => [ name, path.join(build, file) ])) };
+}
+
+/** Reconstruct the same ordered installation plan on export and admission. Parsing the
+ * recorded graph after relocation does not require the original SDK to be present.
+ * @param {string} text @param {string} build */
+function runtimePayloads(text, build) {
+  const graph = dpcppRuntimeGraph(text, build);
+  return [ ...graph.archives.map(source => ({ source, name: "lib/" + path.basename(source) })),
+    ...Object.entries(graph.objects).map(([ name, source ]) => ({ source, name: "objects/" + name })) ];
+}
+
+/** Pin the ordered link edge and each input before publishing the producer receipt.
+ * @param {string} ninja @param {string} build @param {NodeJS.ProcessEnv} environment */
+function captureRuntimeGraph(ninja, build, environment) {
+  const query = spawnSync(ninja, [ "-C", build, "-t", "query", "native-dpcpp-core" ], { env: nativeSdkEnvironment(environment), encoding: "utf8", timeout: 30000, maxBuffer: 64 << 10 });
+  if (query.status !== 0 || query.error || query.signal || query.stderr) { throw new Error("DPC++ Ninja link query failed or warned"); }
+  const files = /** @type {Record<string, string>} */ ({});
+  for (const { source, name } of runtimePayloads(query.stdout, build)) {
+    files[name] = fileHash(regularFile(source, "DPC++ runtime input"));
+  }
+  return { graph: query.stdout, files };
 }
 
 /** Namespace-isolated helpers are ordinary x86-64 relocatable objects, never application
@@ -47,33 +67,43 @@ function dpcppObject(file) {
   try { return fs.readSync(fd, data, 0, data.length, 0) === data.length && data.subarray(0, 6).toString("hex") === "7f454c460201" && data.readUInt16LE(16) === 1 && data.readUInt16LE(18) === 62; } finally { fs.closeSync(fd); }
 }
 
-/** Rehash the installed closure on each build. This is local provenance continuity, not a signature authenticating an
- * arbitrary SDK download. No tools/driver/GPU are executed. @param {string} root */
-function dpcppComponentInputs(root) {
+/** Rehash the installed closure on each build. When auditing an intact producer, also
+ * match every installed payload against its original link input. No tools are executed.
+ * @param {string} root @param {{path:string, sha256:string}} [original] */
+function dpcppComponentInputs(root, original) {
   if (!absolute(root) || fs.realpathSync(root) !== root) { throw new Error("Select a canonical DPC++ component root"); }
   const receipt = path.join(root, "component.json"),
-    { value: r, sha256: receiptSha256 } = readBuildJsonSnapshot(receipt);
-  if (r.version !== 1 || r.kind !== "dpcpp-linux" || !isDeepStrictEqual(r.pins, pins) || !isRecord(r.files) ||
-      !boundedArray(r.libraries, 0, 32) || r.libraries.some((/** @type {unknown} */ n) => typeof n !== "string" ||
-      !/^lib\/[A-Za-z0-9_.-]+\.a$/.test(n)) ||
-      new Set(r.libraries).size !== r.libraries.length || requiredLibraries.some(n => !r.libraries.includes("lib/" + n))) { throw new Error("Invalid complete DPC++ component receipt"); }
-  const libraries = /** @type {string[]} */ (r.libraries), expected = [ ...libraries, ...objectNames.map(n => "objects/" + n) ];
-  if (!isDeepStrictEqual(Object.keys(r.files).sort(), [ ...expected ].sort())) { throw new Error("DPC++ component membership differs"); }
+    { value: r, sha256: receiptSha256 } = readCanonicalBuildJson(receipt, 1 << 20, "DPC++ component receipt");
+  if (r?.version !== 1 || r.kind !== "dpcpp-linux" || r.buildOnly !== true || r.publicationQualified !== false ||
+      !isDeepStrictEqual(r.pins, pins) || !isRecord(r.files) || !absolute(r.producer?.path) || !isSha256(r.producer.sha256) ||
+      (original && !isDeepStrictEqual(r.producer, original))) { throw new Error("Invalid complete DPC++ component receipt"); }
+  if (original) {
+    const producer = readCanonicalBuildJson(original.path, 8 << 20, "DPC++ producer");
+    checkBuild(producer.sha256 === original.sha256 && isDeepStrictEqual(producer.value.runtime, { graph: r.graph, files: r.files }),
+      "DPC++ runtime graph differs from its producer");
+  }
+  const payloads = runtimePayloads(r.graph, path.join(path.dirname(r.producer.path), "build")),
+    expected = payloads.map(row => row.name), libraries = expected.filter(name => name.startsWith("lib/"));
+  if (!isDeepStrictEqual(r.libraries, libraries) || !hasExactBuildFields(r.files, expected) ||
+      !hasBuildDirectoryEntries(root, [ "component.json", "lib", "objects" ])) { throw new Error("DPC++ component membership differs"); }
   const files = /** @type {Record<string, string>} */ ({ [receipt]: receiptSha256 });
-  for (const name of expected) {
+  for (const { name, source } of payloads) {
     const file = path.join(root, name), hash = r.files[name], stat = fs.lstatSync(file);
-    if (!stat.isFile() || fs.realpathSync(file) !== file || !isSha256(hash) || fileHash(file) !== hash ||
+    if (!stat.isFile() || stat.nlink !== 1 || fs.realpathSync(file) !== file || !isSha256(hash) || fileHash(file) !== hash ||
         (name.startsWith("lib/") ? !isStaticArchive(file) : !dpcppObject(file))) { throw new Error("DPC++ component bytes/type changed: " + name); }
+    checkBuild(!original || fileHash(regularFile(source, "DPC++ runtime input")) === hash,
+      "DPC++ component differs from original runtime input: " + name);
     files[file] = hash;
   }
   for (const directory of [ "lib", "objects" ]) {
-    const names = fs.readdirSync(path.join(root, directory));
-    if (!isDeepStrictEqual(names.sort(), expected.filter(n => n.startsWith(directory + "/")).map(n => path.basename(n)).sort())) { throw new Error("Unrecorded DPC++ component file"); }
+    const names = expected.filter(n => n.startsWith(directory + "/")).map(n => path.basename(n));
+    if (!hasBuildDirectoryEntries(path.join(root, directory), names)) { throw new Error("Unrecorded DPC++ component file"); }
   }
-  if (fileHash(receipt) !== receiptSha256) { throw new Error("DPC++ component receipt changed during admission"); }
+  checkBuild(fileHash(receipt) === receiptSha256 && (!original || fileHash(original.path) === original.sha256),
+    "DPC++ component receipt changed during admission");
   const host = path.join(root, "lib/libmom-sycl-static.a");
   return { links: [ "-Wl,--whole-archive", host, "-Wl,--no-whole-archive", ...libraries.filter(n => n !== "lib/libmom-sycl-static.a").map(n => path.join(root, n)),
-    "-Wl,-Bstatic", "-lstdc++fs", "-Wl,-Bdynamic" ], sdkObjects: objectNames.map(n => ({ object: path.join(root, "objects", n) })), files };
+    "-Wl,-Bstatic", "-lstdc++fs", "-Wl,-Bdynamic" ], sdkObjects: Object.keys(adapters).map(n => ({ object: path.join(root, "objects", n) })), files };
 }
 
 /** Export a completed original SDK with the SAME Ninja binary that produced it. Running a
@@ -81,41 +111,36 @@ function dpcppComponentInputs(root) {
  * @param {string} producer @param {string} ninja @param {string} output @param {NodeJS.ProcessEnv} [environment] */
 function exportDpcppComponent(producer, ninja, output, environment = process.env) {
   if (process.platform !== "linux" || environment["MOM_AOT_BUILD_ONLY"] !== "1" || ![ producer, ninja, output ].every(absolute)) { throw new Error("DPC++ component export requires Linux, explicit paths and MOM_AOT_BUILD_ONLY=1"); }
-  const { value: r, sha256: sourceSha256 } = readBuildJsonSnapshot(producer), root = path.dirname(fs.realpathSync(producer)), build = path.join(root, "build");
-  if (r.version !== 1 || r.target !== "linux" || r.buildOnly !== true || r.executed !== false || !isDeepStrictEqual(r.pins, pins) ||
+  const { value: r, sha256: sourceSha256 } = readCanonicalBuildJson(producer, 8 << 20, "DPC++ producer"),
+    root = path.dirname(producer), build = path.join(root, "build");
+  if (r?.version !== 1 || r.target !== "linux" || r.buildOnly !== true || r.executed !== false || !isDeepStrictEqual(r.pins, pins) ||
       r.archive !== path.join(build, "libmom-sycl-static.a") || fileHash(r.archive) !== r.sha256 || !r.inputs?.[ninja] || fileHash(ninja) !== r.inputs[ninja]) { throw new Error("DPC++ producer or matching Ninja identity differs"); }
   verifyLinuxSysrootRecord(r.sysroot, "DPC++ static SDK");
-  const before = readBuildJson(path.join(root, "before.json")), commands = before.configure;
-  const prefix = "-DMOM_DPCPP_JIT_OBJECT=", jit = Array.isArray(commands) ? commands.filter(n => typeof n === "string" && n.startsWith(prefix)) : [];
-  const jitObject = jit.length === 1 ? jit[0].slice(prefix.length) : "";
-  if (!absolute(jitObject) || r.inputs[jitObject] !== fileHash(jitObject)) { throw new Error("Missing original source-JIT input"); }
-  if (fs.lstatSync(output, { throwIfNoEntry: false })) { throw new Error("DPC++ component output must be new"); }
-  const target = path.join(fs.realpathSync(path.dirname(output)), path.basename(output)), relative = path.relative(root, target), reverse = path.relative(target, root);
+  if (existingEntry(output)) { throw new Error("DPC++ component output must be new"); }
+  const target = path.join(fs.realpathSync(path.dirname(output)), path.basename(output));
   if (target !== output) { throw new Error("Select a canonical DPC++ component output"); }
-  const nested = (/** @type {string} */ n) => !n || (!path.isAbsolute(n) && n !== ".." && !n.startsWith(".." + path.sep));
-  if (nested(relative) || nested(reverse)) { throw new Error("DPC++ component output overlaps its producer"); }
-  const query = spawnSync(ninja, [ "-C", build, "-t", "query", "native-dpcpp-core" ], { env: nativeSdkEnvironment(environment), encoding: "utf8", timeout: 30000, maxBuffer: 64 << 10 });
-  if (query.status !== 0 || query.error || query.signal || query.stderr) { throw new Error("DPC++ Ninja link query failed or warned"); }
-  const graph = dpcppRuntimeGraph(query.stdout, build, jitObject);
+  if (buildPathsOverlap(root, target)) { throw new Error("DPC++ component output overlaps its producer"); }
+  const runtime = captureRuntimeGraph(ninja, build, environment);
+  if (!isDeepStrictEqual(runtime, r.runtime)) { throw new Error("DPC++ runtime graph changed before export"); }
+  const payloads = runtimePayloads(runtime.graph, build);
   fs.mkdirSync(output, { mode: 0o700 }); fs.mkdirSync(path.join(output, "lib")); fs.mkdirSync(path.join(output, "objects"));
   const files = /** @type {Record<string, string>} */ ({}), libraries = [];
-  for (const [ source, name ] of [ ...graph.archives.map(file => [ file, "lib/" + path.basename(file) ]), ...Object.entries(graph.objects).map(([ name, file ]) => [ file, "objects/" + name ]) ]) {
-    if (!source || !name || !fs.lstatSync(source).isFile() || fs.realpathSync(source) !== source) { throw new Error("DPC++ exported input is not a canonical regular file"); }
-    const hash = fileHash(source), destination = path.join(output, name); fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
-    if (fileHash(destination) !== hash || fileHash(source) !== hash) { throw new Error("DPC++ export input changed during copy"); }
+  for (const { source, name } of payloads) {
+    const hash = runtime.files[name];
+    if (!hash || (source === r.archive && hash !== r.sha256)) { throw new Error("DPC++ export input differs from producer"); }
+    copyVerifiedFile(source, path.join(output, name), hash, "DPC++ export input");
     files[name] = hash; if (name.startsWith("lib/")) { libraries.push(name); }
   }
   if (fileHash(producer) !== sourceSha256 || fileHash(ninja) !== r.inputs[ninja]) { throw new Error("DPC++ export inputs changed"); }
-  fs.writeFileSync(path.join(output, "component.json"), JSON.stringify({ version: 1, kind: "dpcpp-linux", pins, libraries, files,
-    producer: { path: producer, sha256: sourceSha256 }, graph: query.stdout, buildOnly: true, publicationQualified: false }, null, 2) + "\n", { flag: "wx" });
-  return dpcppComponentInputs(output);
+  const original = { path: producer, sha256: sourceSha256 };
+  writeJsonExclusive(path.join(output, "component.json"), { version: 1, kind: "dpcpp-linux", pins, libraries, files,
+    producer: original, graph: runtime.graph, buildOnly: true, publicationQualified: false });
+  return dpcppComponentInputs(output, original);
 }
 
-module.exports = { dpcppRuntimeGraph, dpcppComponentInputs, exportDpcppComponent };
-if (require.main === module) {
-  try {
-    const [ producer, ninja, output, ...extra ] = process.argv.slice(2);
-    if (!producer || !ninja || !output || extra.length) { throw new Error("Usage: native-dpcpp-component.js /producer/result.json /matching/ninja /new/component"); }
-    const r = exportDpcppComponent(producer, ninja, output); console.log("[native-sdk] Exported complete static DPC++ component (" + Object.keys(r.files).length + " bound files); not runtime-qualified.");
-  } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
-}
+module.exports = { captureRuntimeGraph, dpcppRuntimeGraph, dpcppComponentInputs, exportDpcppComponent };
+runPositionalCli(require.main === module, 3, "Usage: native-dpcpp-component.js /producer/result.json /matching/ninja /new/component",
+  null, (producer, ninja, output) => {
+    const r = exportDpcppComponent(producer, ninja, output);
+    console.log("[native-sdk] Exported complete static DPC++ component (" + Object.keys(r.files).length + " bound files); not runtime-qualified.");
+  });

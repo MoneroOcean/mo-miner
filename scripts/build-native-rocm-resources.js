@@ -2,16 +2,17 @@
 
 // Original ROCm device libraries and HIPRTC headers must follow the release target's ABI,
 // not the build host. This CPU-only producer never installs SDKs or initializes a driver.
-const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { revision } = require("./native-comgr-inputs");
+const fs = require("node:fs"), path = require("node:path");
+const { revision } = require("./build-native-comgr-sdk");
 const { sdkStage, selectHostCompilers, sdkHostEnvironment, verifyCompilerEnvironment, hostCompilerEvidence } = require("./build-native-sycl-sdk");
 const { sdkSourceEnvironment, sdkSourceFiles, verifySdkExport } = require("./prepare-native-sdk-sources");
-const { checkBuild, hasExactBuildFields, sourceInputs, verifySourceInputs, fileHash, readBuildJson,
-  completeBuildInputs, nativeBuildJobs, cmakeTargets, validJobs, verifyHashes } = require("./build-source-inputs");
+const { isPlainFile, runPositionalCli, checkBuild, hasExactBuildFields, sourceInputs, verifySourceInputs, fileHash,
+  readBuildJson, completeBuildInputs, nativeBuildJobs, cmakeTargets, validJobs, verifyHashes, containsBuildPath,
+  runChecked, writeJsonExclusive } = require("./build-source-inputs");
 const { comgrDeviceInputs } = require("./build-native-comgr-sdk");
-const clrRevision = "5b591b2ff64aac4c1c08be879b0d5f89fd713d50";
+const clrRevision = require("./pins").selectPin("git", "clr").revision;
 const repo = path.resolve(__dirname, ".."), recipes = [ "scripts/build-native-rocm-resources.js",
-  "scripts/native-comgr-inputs.js", "scripts/build-native-comgr-sdk.js", "scripts/build-native-sycl-sdk.js",
+  "scripts/build-native-comgr-sdk.js", "scripts/build-native-sycl-sdk.js",
   "scripts/prepare-native-sdk-sources.js", "scripts/build-source-inputs.js", "scripts/build-environment.js" ];
 
 /** @typedef {{version: number, target: string, source: string, clr: string, llvm: string, cmake: string, hipHeaders: string, hostCompilers?: {cc: string, cxx: string}}} Config */
@@ -85,8 +86,7 @@ function buildResources(input, output, environment = process.env) {
   if (fs.existsSync(output)) { throw new Error("Select a new output; existing evidence is never overwritten"); }
   const destination = path.join(fs.realpathSync(path.dirname(output)), path.basename(output));
   for (const root of [ repo, c.source, c.clr, c.llvm, c.hipHeaders, ...Object.values(plan.hostCompilers) ]) {
-    const relative = path.relative(fs.realpathSync(root), destination);
-    if (!relative || !relative.startsWith(".." + path.sep) && relative !== ".." && !path.isAbsolute(relative)) { throw new Error("ROCm output overlaps an input root"); }
+    if (containsBuildPath(fs.realpathSync(root), destination)) { throw new Error("ROCm output overlaps an input root"); }
   }
   const env = sdkHostEnvironment(sdkSourceEnvironment(environment), plan.hostCompilers), recipe = sourceInputs(repo, [], recipes);
   verifyCompilerEnvironment(plan.hostCompilers, env);
@@ -95,15 +95,13 @@ function buildResources(input, output, environment = process.env) {
   /** @param {string[]} command @param {string} name */
   function stage(command, name) { commands.push(command); console.log("[rocm-resources] " + name); sdkStage(command, path.join(output, name + ".log"), env); }
   function query(/** @type {string} */ command, /** @type {string[]} */ args) {
-    const r = spawnSync(command, args, { env, encoding: "utf8", timeout: 30000, maxBuffer: 16 << 20 });
-    if (r.error || r.signal || r.status !== 0) { throw new Error("ROCm resource input query failed: " + command, { cause: r.error }); }
-    return r.stdout;
+    return runChecked(command, args, { env, timeout: 30000, maxBuffer: 16 << 20 },
+      "ROCm resource input query failed: " + command).stdout;
   }
   if (!/\bclang version 21\.1\.8\b/.test(query(plan.clang, [ "--version" ]))) { throw new Error("Select the matching LLVM21.1.8 compiler"); }
   const wrapper = fs.lstatSync(plan.hipRuntimeWrapper);
-  if (!wrapper.isFile() || wrapper.isSymbolicLink() || wrapper.nlink !== 1 || fs.realpathSync(plan.hipRuntimeWrapper) !== plan.hipRuntimeWrapper) {
-    throw new Error("Selected LLVM HIP runtime wrapper must be a canonical singly-linked regular file");
-  }
+  checkBuild(isPlainFile(wrapper) && wrapper.nlink === 1 && fs.realpathSync(plan.hipRuntimeWrapper) === plan.hipRuntimeWrapper,
+    "Selected LLVM HIP runtime wrapper must be a canonical singly-linked regular file");
   inputs[plan.hipRuntimeWrapper] = fileHash(plan.hipRuntimeWrapper);
   const { inputs: hostCompilerInputs, versions: compilerVersions } = hostCompilerEvidence(plan.hostCompilers, query);
   Object.assign(inputs, hostCompilerInputs);
@@ -146,16 +144,11 @@ function buildResources(input, output, environment = process.env) {
     hostCompilers: plan.hostCompilers, hostCompilerInputs, compilerVersions,
     header: { path: preprocessed, sha256: fileHash(preprocessed) }, object: { path: object, sha256: fileHash(object) },
     buildOnly: true, publicationQualified: false, scope: "Pinned original device libraries and HIPRTC builtins with matching target ABI. Not a complete SDK, application link or GPU/runtime qualification." };
-  fs.writeFileSync(path.join(output, "result.json"), JSON.stringify(result, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(path.join(output, "result.json"), result);
   console.log("[rocm-resources] Built original " + c.target + " resources; application/runtime qualification remains separate.");
   return result;
 }
-if (require.main === module) {
-  try {
-    const [ config, output, ...extra ] = process.argv.slice(2);
-    if (!config || !output || extra.length) { throw new Error("Usage: build-native-rocm-resources.js /config.json /new-output"); }
-    buildResources(readBuildJson(config), output);
-  } catch (error) { console.error(error instanceof Error ? error.message : "ROCm resources failed"); process.exitCode = 1; }
-}
+runPositionalCli(require.main === module, 2, "Usage: build-native-rocm-resources.js /config.json /new-output",
+  "ROCm resources failed", (config, output) => buildResources(readBuildJson(config), output));
 
 module.exports = { validateConfig, hiprtcHeaders, resourcePlan, buildResources };

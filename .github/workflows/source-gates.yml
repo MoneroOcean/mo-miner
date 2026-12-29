@@ -21,7 +21,6 @@ jobs:
 
       - uses: ./.github/actions/setup
         with:
-          npm: true
           apt: cmake ninja-build patchelf libboost-dev libuv1-dev libssl-dev strace unzip
 
       - name: Validate release tag matches package version
@@ -53,8 +52,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup
-        with:
-          npm: true
 
       - name: PowerShell syntax, logic and script-safety tests
         shell: powershell

@@ -3,7 +3,8 @@
 // Build-only virtual includes. Keep filesystem discovery out of the release executable.
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto"),
   { gzipSync } = require("node:zlib"), nativeResources = require("./native-resources");
-const { fileHash, readBuildJsonSnapshot, boundedInteger, isSha256 } = require("./build-source-inputs");
+const { runProducerCli, checkBuild, fileHash, readBuildJsonSnapshot, boundedInteger,
+  isSha256 } = require("./build-source-inputs");
 const maxBytes = 64 << 20, maxFiles = 16384;
 const cudaRequiredHeaders = [ "cuda_runtime.h", "cute/tensor.hpp", "cuda/std/cstdint" ];
 
@@ -43,9 +44,8 @@ function collectHeaders(roots, canonicalRoots = false) {
   /** @param {string} root @param {string} directory @param {string} prefix @param {Set<string>} parents */
   function visit(root, directory, prefix, parents) {
     const actual = fs.realpathSync(directory), relative = path.relative(root, actual);
-    if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative) || parents.has(actual) || parents.size > 32) {
-      throw new Error("JIT header link escapes its root or cycles");
-    }
+    checkBuild(relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative) && !parents.has(actual) && parents.size <= 32,
+      "JIT header link escapes its root or cycles");
     const ancestors = new Set(parents).add(actual);
     for (const entry of fs.readdirSync(actual, { withFileTypes: true })) {
       const file = path.join(actual, entry.name), name = prefix + entry.name;
@@ -114,24 +114,20 @@ function cudaHeaderInputs(file) {
   const metadata = file + ".json";
   if (!fs.statSync(metadata).isFile()) { throw new Error("CUDA JIT header metadata is not a regular file"); }
   const { value: manifest, sha256: metadataSha256 } = readBuildJsonSnapshot(metadata, 8 << 20), sha256 = fileHash(file);
-  if (!manifest || !Array.isArray(manifest.requiredHeaders) || manifest.requiredHeaders.length !== cudaRequiredHeaders.length ||
-      !cudaRequiredHeaders.every(name => manifest.requiredHeaders.includes(name)) || manifest.sourceSha256 !== sha256 ||
-      !Number.isSafeInteger(manifest.count) || manifest.count < 3 || manifest.count > maxFiles ||
-      !Number.isSafeInteger(manifest.bytes) || manifest.bytes < 12 || manifest.bytes > maxBytes ||
-      !boundedInteger(manifest.compressedBytes, 1, maxBytes) ||
-      !isSha256(manifest.sha256) || fileHash(metadata) !== metadataSha256) {
-    throw new Error("Incomplete or changed CUDA JIT header pack; regenerate it with native-jit-headers.js");
-  }
+  checkBuild(manifest && Array.isArray(manifest.requiredHeaders) && manifest.requiredHeaders.length === cudaRequiredHeaders.length &&
+    cudaRequiredHeaders.every(name => manifest.requiredHeaders.includes(name)) && manifest.sourceSha256 === sha256 &&
+    Number.isSafeInteger(manifest.count) && manifest.count >= 3 && manifest.count <= maxFiles &&
+    Number.isSafeInteger(manifest.bytes) && manifest.bytes >= 12 && manifest.bytes <= maxBytes &&
+    boundedInteger(manifest.compressedBytes, 1, maxBytes) &&
+    isSha256(manifest.sha256) && fileHash(metadata) === metadataSha256,
+  "Incomplete or changed CUDA JIT header pack; regenerate it with native-jit-headers.js");
   return { manifest, files: { [file]: sha256, [metadata]: metadataSha256 }};
 }
 
 module.exports = { validName, packHeaders, collectHeaders, headerResources, cudaHeaderResources, cudaHeaderInputs };
-if (require.main === module) {
-  try {
-    const [ output, ...roots ] = process.argv.slice(2);
-    if (!output || !roots.length) { throw new Error("Usage: native-jit-headers.js <output.inc> <include-root> [include-root ...]"); }
-    const { source, ...report } = cudaHeaderResources(roots);
-    fs.writeFileSync(output, source);
-    fs.writeFileSync(output + ".json", JSON.stringify(report, null, 2) + "\n");
-  } catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
-}
+runProducerCli(require.main === module, null, ([ output, ...roots ]) => {
+  if (!output || !roots.length) { throw new Error("Usage: native-jit-headers.js <output.inc> <include-root> [include-root ...]"); }
+  const { source, ...report } = cudaHeaderResources(roots);
+  fs.writeFileSync(output, source);
+  fs.writeFileSync(output + ".json", JSON.stringify(report, null, 2) + "\n");
+});

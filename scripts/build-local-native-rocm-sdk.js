@@ -2,65 +2,56 @@
 
 // Continue an admitted local Linux LLVM slice through the public CPU-only ROCm producers.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"),
-  { createHash } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
+  { isDeepStrictEqual } = require("node:util");
 const local = require("./build-local-native-sdk"), ciRocm = require("./native-ci-linux-rocm"),
   ciSources = require("./native-ci-linux-sources"), rocmProducer = require("./build-native-rocm-host-runtime");
-const { regularFile, canonicalBuildDirectory, hasExactBuildFields, hasBuildDirectoryEntries, fileHash, readBuildJson,
-  writeJsonExclusive } = require("./build-source-inputs");
-const { buildLibdrmSdk } = require("./native-linux-support");
-const { sdkSourceFiles } = require("./prepare-native-sdk-sources");
+const { buildScopes, commandSucceeded, isPlainFile, existingEntry, regularFile, canonicalBuildDirectory,
+  hasExactBuildFields, hasBuildDirectoryEntries, fileHash, scriptIdentity, readBuildJson, writeJsonExclusive,
+  toolFingerprints, checkBuild, sha256Text, runChecked, containedPath, runCliMain } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
+const { buildLibdrmSdk } = require("./native-ci-linux-sources");
+const { applyLinuxSysrootEnvironment } = require("./native-linux-sysroot");
+const { sdkSourceFiles, verifyPreparedRoots } = require("./prepare-native-sdk-sources");
 const { verifyLinuxLlvmAdmission } = require("./build-native-llvm-sdk");
 const { hipHeaderOutputs, validateHipHeaders } = require("./native-rocm-hip-headers");
 const { isStaticArchive } = require("./native-audit");
-const { verifyPreparedRoots } = require("./native-linux-jit");
 
 const repo = fs.realpathSync(path.resolve(__dirname, "..")), oneapiCompilerRoot = "/opt/intel/oneapi/compiler",
   hostPrerequisiteMessage = "ROCm host SDK needs the pinned Python 3.12.3 / CppHeaderParser 2.7.4 / PLY 3.11 environment, meson for the pinned libdrm source build, and the GL/EGL/X11 development headers; install/validate these explicitly before retrying (this local command never invokes sudo or APT).";
 
+const stage = local.compilerStage(__filename, "ROCm SDK", "Local Linux ROCm/COMGR and host SDK build-only slice",
+  [ "cmake", "cc", "cxx" ]);
+
 /** Stable workspace-owned ROCm roots; no CI run IDs, /tmp transports, or generation directories.
  * @param {string} workspace */
 function localRocmSdkPaths(workspace) {
-  if (typeof workspace !== "string" || !path.isAbsolute(workspace) || path.resolve(workspace) !== workspace) {
-    throw new Error("Local ROCm SDK workspace must be a canonical absolute path");
-  }
-  const source = path.join(workspace, "rocm-sources"), hipHeadersRoot = path.join(workspace, "rocm-hip-headers"),
-    resourcesRoot = path.join(workspace, "rocm-resources"), sdkRoot = path.join(workspace, "rocm-comgr-sdk"),
-    hostSdkRoot = path.join(workspace, "rocm-host-sdk");
-  return { workspace, ...ciSources.rocmSourceFiles(source), ...hipHeaderOutputs(hipHeadersRoot), resourcesRoot, sdkRoot,
-    resourcesConfig: path.join(workspace, "rocm-resources-config.json"),
-    hostSdkRoot, runtimeOutput: path.join(hostSdkRoot, "runtime"), hostConfig: path.join(hostSdkRoot, "rocm-host.json"),
-    libdrmSource: path.join(workspace, "libdrm-fetch"), libdrmSdk: path.join(workspace, "libdrm-sdk"),
-    comgrAdmission: path.join(workspace, "rocm-comgr-admission.json"), hostAdmission: path.join(workspace, "rocm-host-admission.json") };
+  ensure(typeof workspace === "string" && path.isAbsolute(workspace) && path.resolve(workspace) === workspace,
+    "Local ROCm SDK workspace must be a canonical absolute path");
+  const source = path.join(workspace, "rocm-sources"), hipHeadersRoot = path.join(workspace, "rocm-hip-headers");
+  return { workspace, ...ciSources.rocmSourceFiles(source), ...hipHeaderOutputs(hipHeadersRoot), ...local.localPaths(workspace, {
+    resourcesRoot: "rocm-resources", sdkRoot: "rocm-comgr-sdk", resourcesConfig: "rocm-resources-config.json",
+    hostSdkRoot: "rocm-host-sdk", runtimeOutput: "rocm-host-sdk/runtime", hostConfig: "rocm-host-sdk/rocm-host.json",
+    libdrmSource: "libdrm-fetch", libdrmSdk: "libdrm-sdk",
+    comgrAdmission: "rocm-comgr-admission.json", hostAdmission: "rocm-host-admission.json",
+  }) };
 }
 
 /** Construct the single accepted input context from a completed source/LLVM workspace.
  * @param {string} workspace */
 function localRocmSdkContextFromWorkspace(workspace) {
-  const paths = local.supportPaths(workspace);
-  return { source: { workspace, compilerFetch: paths.compilerFetch, compilerSources: paths.compilerSources,
-    buildInputs: paths.buildInputs, llvmSdk: paths.llvmSdk }};
+  return { source: local.localCompilerContextFromWorkspace(workspace).source };
 }
 
 /** Reject fabricated, redirected, or cross-workspace prior-stage results. Also accepts this
  * function's own result (callers pass it on to the auditors), re-validating its source paths.
  * @param {unknown} value */
 function localRocmSdkContext(value) {
-  if (!hasExactBuildFields(value, [ "source" ]) && !hasExactBuildFields(value, [ "paths", "source", "workspace" ])) {
-    throw new Error("Local ROCm SDK needs only an admitted source-LLVM stage result");
-  }
-  const row = /** @type {{source?:{workspace?:unknown,compilerFetch?:unknown,compilerSources?:unknown,buildInputs?:unknown,llvmSdk?:unknown}}} */ (value),
-    source = row.source;
-  if (!source || typeof source.workspace !== "string") {
-    throw new Error("Local ROCm SDK source result is incomplete");
-  }
-  canonicalBuildDirectory(source.workspace, "Admitted native SDK workspace");
-  const workspace = local.admitWorkspace(source.workspace, repo), expected = localRocmSdkContextFromWorkspace(workspace),
-    paths = localRocmSdkPaths(workspace);
-  if (source.compilerFetch !== expected.source.compilerFetch || source.compilerSources !== expected.source.compilerSources ||
-      source.buildInputs !== expected.source.buildInputs || source.llvmSdk !== expected.source.llvmSdk) {
-    throw new Error("Local ROCm SDK inputs do not match the exact admitted workspace paths");
-  }
-  return { workspace, source: expected.source, paths };
+  ensure(hasExactBuildFields(value, [ "source" ]) || hasExactBuildFields(value, [ "paths", "source", "workspace" ]),
+    "Local ROCm SDK needs only an admitted source-LLVM stage result");
+  const { workspace, source } = local.admitSourceContext(/** @type {{source?:unknown}} */ (value).source,
+    "Local ROCm SDK source result is incomplete",
+    "Local ROCm SDK inputs do not match the exact admitted workspace paths");
+  return { workspace, source, paths: localRocmSdkPaths(workspace) };
 }
 
 /** Re-admit the exact LLVM receipt and prepared compiler source root map. @param {ReturnType<typeof localRocmSdkContext>} context
@@ -77,10 +68,9 @@ function verifyRocmBuildInputs(context, dependencies = {}) {
 function auditLocalHipHeaders(state, tools, git = "/usr/bin/git") {
   canonicalBuildDirectory(state.hipHeadersRoot, "Local ROCm HIP header root");
   canonicalBuildDirectory(state.hipIncludeRoot, "Local ROCm HIP include root");
-  if (!hasBuildDirectoryEntries(state.hipHeadersRoot,
-    [ "archives", "build", "cmake-configure.log", "configure-plan.json", "header-package.json", "include", "patches", "source" ])) {
-    throw new Error("Local ROCm HIP header root has missing or unexpected producer outputs");
-  }
+  ensure(hasBuildDirectoryEntries(state.hipHeadersRoot,
+    [ "archives", "build", "cmake-configure.log", "configure-plan.json", "header-package.json", "include", "patches", "source" ]),
+  "Local ROCm HIP header root has missing or unexpected producer outputs");
   for (const directory of [ state.hipCommonRoot, state.clrHipamdRoot ]) { canonicalBuildDirectory(directory, "Local ROCm HIP source export"); }
   const packageFile = path.join(state.hipHeadersRoot, "header-package.json");
   regularFile(packageFile, "ROCm HIP header package receipt", true);
@@ -91,49 +81,46 @@ function auditLocalHipHeaders(state, tools, git = "/usr/bin/git") {
   for (const file of packagePaths) { regularFile(file, "ROCm HIP header package member", true); }
   canonicalBuildDirectory(state.hipPatchRoot, "ROCm HIP patch evidence root");
   const expectedConfigure = ciRocm.hipHeaderConfigureCommand(state, tools), patch = record.patch;
-  if (!isDeepStrictEqual(record.configure.command, expectedConfigure)) {
-    throw new Error("Local ROCm HIP configure receipt does not match its public configure-only recipe");
-  }
+  ensure(isDeepStrictEqual(record.configure.command, expectedConfigure),
+    "Local ROCm HIP configure receipt does not match its public configure-only recipe");
   regularFile(state.hipConfigurePlan, "ROCm HIP configure plan", true); regularFile(state.hipConfigureLog, "ROCm HIP configure log", true);
-  if (!isDeepStrictEqual(readBuildJson(state.hipConfigurePlan), { version: 1, command: expectedConfigure,
-    environment: { GIT_DIR: path.join(state.source, "roots/clr") }, configureOnly: true, buildInvoked: false, installInvoked: false })) {
-    throw new Error("Local ROCm HIP configure plan is not configure-only");
-  }
+  ensure(isDeepStrictEqual(readBuildJson(state.hipConfigurePlan), { version: 1, command: expectedConfigure,
+    environment: { GIT_DIR: path.join(state.source, "roots/clr") }, configureOnly: true, buildInvoked: false, installInvoked: false }),
+  "Local ROCm HIP configure plan is not configure-only");
   /** @param {string} root @param {string} treeish @param {string} expected @param {string} label */
   const verifyTree = (root, treeish, expected, label) => {
-    const result = spawnSync(git, [ "-C", root, "ls-tree", "-rz", treeish ],
-      { encoding: "utf8", env: { ...process.env, GIT_ALLOW_PROTOCOL: "file", GIT_NO_LAZY_FETCH: "1" }, timeout: 60000, maxBuffer: 32 << 20 });
-    if (result.error || result.signal || result.status !== 0 || createHash("sha256").update(result.stdout || "").digest("hex") !== expected) {
-      throw new Error("Local ROCm HIP " + label + " no longer matches its pinned Git tree", { cause: result.error });
-    }
+    const result = runChecked(git, [ "-C", root, "ls-tree", "-rz", treeish ],
+      { env: { ...process.env, GIT_ALLOW_PROTOCOL: "file", GIT_NO_LAZY_FETCH: "1" }, timeout: 60000, maxBuffer: 32 << 20 },
+      "Local ROCm HIP " + label + " no longer matches its pinned Git tree");
+    ensure(sha256Text(result.stdout || "") === expected, "Local ROCm HIP " + label + " no longer matches its pinned Git tree");
   };
   verifyTree(path.join(state.source, "roots/hip"), hipRevision || "", hipRevision ? record.sourceExports.hipCommon.treeSha256 : "", "common headers");
   verifyTree(path.join(state.source, "roots/clr"), clrRevision + ":hipamd", record.sourceExports.clrHipamd.treeSha256, "CLR headers");
   const original = spawnSync(git, [ "-C", path.join(state.source, "roots/clr"), "show", clrRevision + ":hipamd/CMakeLists.txt" ],
     { timeout: 60000, maxBuffer: 8 << 20 });
-  if (original.error || original.signal || original.status !== 0 || !Buffer.isBuffer(original.stdout) ||
-      createHash("sha256").update(original.stdout).digest("hex") !== patch.originalSha256) {
+  if (!commandSucceeded(original) || !Buffer.isBuffer(original.stdout) ||
+      sha256Text(original.stdout) !== patch.originalSha256) {
     throw new Error("Local ROCm HIP patch receipt does not bind its original pinned CLR bytes", { cause: original.error });
   }
   return { package: packageFile, packageSha256: fileHash(packageFile), include: state.hipIncludeRoot,
     files: Object.fromEntries(packagePaths.map(file => [ file, fileHash(file) ])) };
 }
 
+/** @param {string} file */
+function filePin(file) { return { path: file, sha256: fileHash(file) }; }
+
 /** Keep the local admission small; underlying public auditors recompute full producer inputs.
  * @param {ReturnType<typeof localRocmSdkContext>} context @param {{cc:string,cxx:string,cmake:string}} tools
  * @param {{hip:ReturnType<typeof auditLocalHipHeaders>,comgr:unknown}} admitted */
 function localComgrAdmission(context, tools, admitted) {
-  const state = localRocmBuildState(context), compilerReceipt = path.join(context.source.compilerSources, "sources.json"),
-    llvmReceipt = path.join(context.source.llvmSdk, "result.json"), resourcesReceipt = path.join(state.resourcesRoot, "result.json"),
-    sdkReceipt = path.join(state.sdkRoot, "result.json");
+  const state = localRocmBuildState(context);
   return { version: 1, target: "linux-rocm-comgr", roots: { source: state.source, llvm: state.llvmSdk, hip: state.hipHeadersRoot,
     resources: state.resourcesRoot, sdk: state.sdkRoot }, inputs: {
-    fetchReceipt: { path: state.fetchReceipt, sha256: fileHash(state.fetchReceipt) }, rootsReceipt: { path: state.rootsFile, sha256: fileHash(state.rootsFile) },
-    parserReceipt: { path: state.pythonSourceReceipt, sha256: fileHash(state.pythonSourceReceipt) },
-    compilerSources: { path: compilerReceipt, sha256: fileHash(compilerReceipt) }, llvmReceipt: { path: llvmReceipt, sha256: fileHash(llvmReceipt) },
-    tools: Object.fromEntries(Object.entries(tools).map(([ name, file ]) => [ name, { path: file, sha256: fileHash(file) }])) },
-  hip: admitted.hip, resourcesReceipt: { path: resourcesReceipt, sha256: fileHash(resourcesReceipt) },
-  sdkReceipt: { path: sdkReceipt, sha256: fileHash(sdkReceipt) }, buildOnly: true, executed: false, publicationQualified: false };
+    fetchReceipt: filePin(state.fetchReceipt), rootsReceipt: filePin(state.rootsFile), parserReceipt: filePin(state.pythonSourceReceipt),
+    compilerSources: filePin(path.join(context.source.compilerSources, "sources.json")),
+    llvmReceipt: filePin(path.join(context.source.llvmSdk, "result.json")), tools: toolFingerprints(tools) },
+  hip: admitted.hip, resourcesReceipt: filePin(path.join(state.resourcesRoot, "result.json")),
+  sdkReceipt: filePin(path.join(state.sdkRoot, "result.json")), ...buildScopes.buildOnly };
 }
 
 /** @param {ReturnType<typeof localRocmSdkContext>} context */
@@ -182,9 +169,7 @@ function localRocmHostState(context) {
 /** This check is intentionally non-mutating; the public builder performs exact hash/version admission.
  * @param {Pick<ReturnType<typeof ciRocm.rocmHostBuildTools>, "python3">} tools @param {NodeJS.ProcessEnv} env */
 function checkRocmHostPrerequisites(tools, env) {
-  const result = spawnSync(tools.python3, [ "-c", "import CppHeaderParser, ply, ply.lex" ],
-    { encoding: "utf8", env, timeout: 30000, maxBuffer: 1 << 20 });
-  if (result.error || result.signal || result.status !== 0) { throw new Error(hostPrerequisiteMessage, { cause: result.error }); }
+  runChecked(tools.python3, [ "-c", "import CppHeaderParser, ply, ply.lex" ], { env, timeout: 30000, maxBuffer: 1 << 20 }, hostPrerequisiteMessage);
 }
 
 /** Resolve only existing host-runtime prerequisites; this never provisions packages or Python.
@@ -202,10 +187,9 @@ function localRocmHostInputs(context, tools, env, dependencies = {}) {
     if (!dependencies.hostConfig) { buildLibdrmSdk(state, env); }
     config = (dependencies.hostConfig || ciRocm.rocmHostBuildConfig)(state, hostTools, env);
   } catch (error) { throw new Error(hostPrerequisiteMessage, { cause: error }); }
-  if (tools.cmake !== hostTools.cmake || fs.realpathSync(hostTools.cc) !== hostTools.cc || fs.realpathSync(hostTools.cxx) !== hostTools.cxx ||
-      fs.realpathSync(tools.cc) !== hostTools.cc || fs.realpathSync(tools.cxx) !== hostTools.cxx) {
-    throw new Error("ROCm host-runtime compiler identities differ from the COMGR build tools");
-  }
+  ensure(tools.cmake === hostTools.cmake && fs.realpathSync(hostTools.cc) === hostTools.cc && fs.realpathSync(hostTools.cxx) === hostTools.cxx &&
+    fs.realpathSync(tools.cc) === hostTools.cc && fs.realpathSync(tools.cxx) === hostTools.cxx,
+  "ROCm host-runtime compiler identities differ from the COMGR build tools");
   (dependencies.verifyHostPrerequisites || checkRocmHostPrerequisites)(hostTools, env);
   try {
     for (const file of Object.values(config.dependencies)) {
@@ -223,8 +207,12 @@ function localRocmHostInputs(context, tools, env, dependencies = {}) {
  *   hostTools?:(state:ReturnType<typeof localRocmHostState>)=>ReturnType<typeof ciRocm.rocmHostBuildTools>,
  *   hostConfig?:(state:ReturnType<typeof localRocmHostState>,tools:ReturnType<typeof ciRocm.rocmHostBuildTools>,env:NodeJS.ProcessEnv)=>ReturnType<typeof ciRocm.rocmHostBuildConfig>}} [dependencies] */
 function auditLocalRocmSdkInputs(context, tools, dependencies = {}) {
-  const selected = localRocmSdkContext(context), comgrTools = localRocmTools(tools), comgr = auditLocalRocmComgrInputs(selected, comgrTools, dependencies),
-    host = localRocmHostInputs(selected, comgrTools, process.env, dependencies),
+  const selected = localRocmSdkContext(context), env = process.env,
+    // WSL re-admits in the parent. Validate the workspace sysroot before any libdrm work.
+    hostEnv = Object.hasOwn(env, "MOM_LINUX_SYSROOT") ? env :
+      applyLinuxSysrootEnvironment({ ...env, MOM_LINUX_SYSROOT: local.supportPaths(selected.workspace).sysroot }),
+    comgrTools = localRocmTools(tools), comgr = auditLocalRocmComgrInputs(selected, comgrTools, dependencies),
+    host = localRocmHostInputs(selected, comgrTools, hostEnv, dependencies),
     audit = (dependencies.auditHost || ciRocm.auditRocmHostSdk)(host.state, host.config), paths = selected.paths,
     expected = localHostAdmission(selected, host.tools, audit);
   return { context: selected, comgr, state: host.state, hostTools: host.tools, config: host.config, audit, receipt: expected, paths };
@@ -233,9 +221,8 @@ function auditLocalRocmSdkInputs(context, tools, dependencies = {}) {
 /** Keep Intel driver spellings for COMGR; aliases may resolve only inside the pinned SDK.
  * @param {unknown} value @param {string} [compilerBin] @returns {{cc:string,cxx:string,cmake:string}} */
 function localRocmTools(value, compilerBin = path.join(oneapiCompilerRoot, "2026.2/bin")) {
-  if (!hasExactBuildFields(value, [ "cc", "cmake", "cxx" ])) {
-    throw new Error("Local ROCm COMGR SDK requires only its pinned host compiler and CMake paths");
-  }
+  ensure(hasExactBuildFields(value, stage.names),
+    "Local ROCm COMGR SDK requires only its pinned host compiler and CMake paths");
   const tools = /** @type {{cc?:unknown,cxx?:unknown,cmake?:unknown}} */ (value), selected = { cc: tools.cc, cxx: tools.cxx, cmake: tools.cmake };
   if (!path.isAbsolute(compilerBin) || path.resolve(compilerBin) !== compilerBin) { throw new Error("Pinned Intel compiler directory must be canonical"); }
   canonicalBuildDirectory(compilerBin, "Pinned Intel 2026.2 compiler directory");
@@ -246,18 +233,15 @@ function localRocmTools(value, compilerBin = path.join(oneapiCompilerRoot, "2026
     const stat = fs.statSync(file, { throwIfNoEntry: false });
     let real;
     try { real = fs.realpathSync(file); } catch { throw new Error(label + " is missing or resolves outside the pinned Intel 2026.2 SDK"); }
-    const relative = path.relative(compilerRoot, real);
-    if (!stat?.isFile() || !real || relative === "" || path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep)) {
-      throw new Error(label + " is missing or resolves outside the pinned Intel 2026.2 SDK");
-    }
+    ensure(stat?.isFile() && Boolean(real) && containedPath(compilerRoot, real),
+      label + " is missing or resolves outside the pinned Intel 2026.2 SDK");
     fs.accessSync(file, fs.constants.X_OK);
   };
-  if (typeof selected.cc !== "string" || typeof selected.cxx !== "string" || typeof selected.cmake !== "string" ||
-      selected.cc !== path.join(compilerBin, "icx") || selected.cxx !== path.join(compilerBin, "icpx") ||
-      !path.isAbsolute(selected.cmake) || path.resolve(selected.cmake) !== selected.cmake ||
-      path.basename(selected.cxx) !== "icpx") {
-    throw new Error("Local ROCm SDK requires Intel oneAPI 2026.2 icx/icpx and a canonical CMake executable");
-  }
+  ensure(typeof selected.cc === "string" && typeof selected.cxx === "string" && typeof selected.cmake === "string" &&
+    selected.cc === path.join(compilerBin, "icx") && selected.cxx === path.join(compilerBin, "icpx") &&
+    path.isAbsolute(selected.cmake) && path.resolve(selected.cmake) === selected.cmake &&
+    path.basename(selected.cxx) === "icpx",
+  "Local ROCm SDK requires Intel oneAPI 2026.2 icx/icpx and a canonical CMake executable");
   compilerFile(selected.cc, "Intel icx"); compilerFile(selected.cxx, "Intel icpx alias");
   regularFile(selected.cmake, "ROCm SDK CMake"); fs.accessSync(selected.cmake, fs.constants.X_OK);
   return /** @type {{cc:string,cxx:string,cmake:string}} */ (selected);
@@ -266,12 +250,11 @@ function localRocmTools(value, compilerBin = path.join(oneapiCompilerRoot, "2026
 /** @param {ReturnType<typeof localRocmSdkContext>} context @param {ReturnType<typeof ciRocm.rocmHostBuildTools>} tools
  * @param {ReturnType<typeof ciRocm.auditRocmHostSdk>} audit */
 function localHostAdmission(context, tools, audit) {
-  const state = localRocmHostState(context), configPath = context.paths.hostConfig, resultPath = path.join(state.runtimeOutput, "result.json");
+  const state = localRocmHostState(context), { comgrAdmission, hostConfig } = context.paths;
   return { version: 1, target: "linux-rocm-host", root: state.hostSdkRoot,
-    comgrAdmission: { path: context.paths.comgrAdmission, sha256: fileHash(context.paths.comgrAdmission) },
-    config: { path: configPath, sha256: fileHash(configPath) }, tools: Object.fromEntries(Object.entries(tools).map(([ name, file ]) =>
-      [ name, { path: file, sha256: fileHash(file) }])), receipt: { path: resultPath, sha256: fileHash(resultPath) },
-    prefix: audit.sdk.prefix, buildOnly: true, executed: false, publicationQualified: false };
+    comgrAdmission: filePin(comgrAdmission), config: filePin(hostConfig), tools: toolFingerprints(tools),
+    receipt: filePin(path.join(state.runtimeOutput, "result.json")),
+    prefix: audit.sdk.prefix, ...buildScopes.buildOnly };
 }
 
 /** Keep local host production inside the existing memory scope and propagate producer errors directly.
@@ -307,7 +290,7 @@ function runLocalRocmSdkChild(context, tools, dependencies = {}) {
   const sourceState = ciSources.rocmSourceFiles(paths.source);
   const reusedSources = canonicalBuildDirectory(paths.source, "Local ROCm sources", true);
   if (!reusedSources) {
-    if (fs.lstatSync(paths.pythonSourceRoot, { throwIfNoEntry: false })) { throw new Error("ROCm parser source exists without its ROCm source cohort; preserve the workspace"); }
+    if (existingEntry(paths.pythonSourceRoot)) { throw new Error("ROCm parser source exists without its ROCm source cohort; preserve the workspace"); }
     const fetcher = path.join(repo, "scripts/fetch-native-sdk-sources.js");
     run(process.execPath, [ fetcher, ...ciSources.rocmSourceFetchArgs(sourceState, git) ],
       { label: "Pinned ROCm Git source acquisition", env, cwd: repo });
@@ -315,23 +298,22 @@ function runLocalRocmSdkChild(context, tools, dependencies = {}) {
     regularFile(paths.fetchReceipt, "Pinned ROCm source fetch receipt", true);
     regularFile(paths.rootsFile, "Pinned ROCm source roots receipt", true);
     assertFetch(readBuildJson(paths.fetchReceipt), readBuildJson(paths.rootsFile), "rocm", paths.source,
-      fileHash(fetcher), { path: git, sha256: fileHash(git) });
+      scriptIdentity(fetcher), filePin(git));
     fetchParser(sourceState, env);
   }
   verifyLocalRocmSources(paths, env, git, verifySources);
 
   const buildState = localRocmBuildState(selected), outputFlags = [ paths.hipHeadersRoot, paths.resourcesRoot, paths.sdkRoot ],
-    outputExists = outputFlags.map(root => canonicalBuildDirectory(root, "Local ROCm COMGR output", true)), configExists = Boolean(fs.lstatSync(paths.resourcesConfig, { throwIfNoEntry: false })),
-    admissionStat = fs.lstatSync(paths.comgrAdmission, { throwIfNoEntry: false });
+    outputExists = outputFlags.map(root => canonicalBuildDirectory(root, "Local ROCm COMGR output", true)), configExists = Boolean(existingEntry(paths.resourcesConfig)),
+    admissionStat = existingEntry(paths.comgrAdmission);
   const reusedComgr = outputExists.every(Boolean);
   if (!outputExists.some(Boolean)) {
     if (admissionStat || configExists) { throw new Error("ROCm COMGR admission or config exists without all producer outputs; preserve the workspace"); }
     (dependencies.buildComgr || ciRocm.buildRocmComgrFromInputs)(buildState, comgrTools, env, () =>
       verifyInputs(selected));
   } else {
-    if (!reusedComgr || configExists || !admissionStat?.isFile() || admissionStat.isSymbolicLink()) {
-      throw new Error("ROCm COMGR output is partial or lacks its immutable local admission; preserve the workspace");
-    }
+    ensure(reusedComgr && !configExists && admissionStat && isPlainFile(admissionStat),
+      "ROCm COMGR output is partial or lacks its immutable local admission; preserve the workspace");
     regularFile(paths.comgrAdmission, "Local ROCm COMGR admission receipt", true);
   }
   const comgr = auditLocalRocmComgrInputs(selected, comgrTools, dependencies);
@@ -342,19 +324,17 @@ function runLocalRocmSdkChild(context, tools, dependencies = {}) {
 
   const hostState = host.state, hostTools = host.tools, hostConfig = host.config,
     hostPaths = [ paths.hostSdkRoot, paths.runtimeOutput ],
-    hostExists = hostPaths.map(root => canonicalBuildDirectory(root, "Local ROCm host SDK output", true)), hostAdmissionStat = fs.lstatSync(paths.hostAdmission, { throwIfNoEntry: false });
+    hostExists = hostPaths.map(root => canonicalBuildDirectory(root, "Local ROCm host SDK output", true)), hostAdmissionStat = existingEntry(paths.hostAdmission);
   if (hostExists.some(Boolean)) {
-    if (!hostExists.every(Boolean) || !hostAdmissionStat?.isFile() || hostAdmissionStat.isSymbolicLink() ||
-        !fs.lstatSync(paths.hostConfig, { throwIfNoEntry: false })?.isFile()) {
-      throw new Error("ROCm host SDK output is partial or lacks its immutable local admission; preserve the workspace");
-    }
+    ensure(hostExists.every(Boolean) && hostAdmissionStat && isPlainFile(hostAdmissionStat) &&
+      existingEntry(paths.hostConfig)?.isFile(),
+    "ROCm host SDK output is partial or lacks its immutable local admission; preserve the workspace");
     regularFile(paths.hostAdmission, "Local ROCm host SDK admission receipt", true);
     regularFile(paths.hostConfig, "Local ROCm host SDK config", true);
     const audited = auditLocalRocmSdkInputs(selected, comgrTools, dependencies);
-    if (!isDeepStrictEqual(readBuildJson(paths.hostAdmission), audited.receipt) ||
-        !isDeepStrictEqual(readBuildJson(paths.hostConfig), hostConfig)) {
-      throw new Error("Local ROCm host SDK cache fingerprints changed; preserve the workspace");
-    }
+    ensure(isDeepStrictEqual(readBuildJson(paths.hostAdmission), audited.receipt) &&
+      isDeepStrictEqual(readBuildJson(paths.hostConfig), hostConfig),
+    "Local ROCm host SDK cache fingerprints changed; preserve the workspace");
     return rocmSdkResult(selected, { reusedSources, reusedComgr, reusedHost: true });
   }
   if (hostAdmissionStat) { throw new Error("ROCm host admission exists without its output; preserve the workspace"); }
@@ -372,7 +352,18 @@ function rocmSdkResult(context, reused) {
   return { workspace: context.workspace, sources: p.source, hipHeaders: p.hipHeadersRoot, resources: p.resourcesRoot,
     comgrSdk: p.sdkRoot, comgrReceipt: path.join(p.sdkRoot, "result.json"), runtimeOutput: p.runtimeOutput,
     rocmSdk: path.join(p.runtimeOutput, "sdk"), rocmReceipt: path.join(p.runtimeOutput, "result.json"), reused,
-    buildOnly: true, executed: false, publicationQualified: false };
+    ...buildScopes.buildOnly };
+}
+
+/** Capture reuse before launching a child. Actual SDK admission still requires the original proofs.
+ * @param {ReturnType<typeof localRocmSdkContext>} context */
+function observedRocmResult(context) {
+  const p = context.paths;
+  /** @param {string} directory */
+  const exists = directory => Boolean(existingEntry(directory));
+  return rocmSdkResult(context, { reusedSources: canonicalBuildDirectory(p.source, "Local ROCm sources", true),
+    reusedComgr: [ p.hipHeadersRoot, p.resourcesRoot, p.sdkRoot, p.comgrAdmission ].every(exists),
+    reusedHost: [ p.hostSdkRoot, p.runtimeOutput, p.hostAdmission ].every(exists) });
 }
 
 /** @typedef {import("./build-local-native-sdk").StageDependencies & {
@@ -382,44 +373,30 @@ function rocmSdkResult(context, reused) {
  * @param {unknown} context @param {LocalRocmWrapperDependencies} [dependencies] */
 function buildLocalLinuxRocmSdk(context, dependencies = {}) {
   if (process.platform !== "linux" || process.arch !== "x64") { throw new Error("Local Linux ROCm SDK currently requires Linux x64"); }
-  const selected = localRocmSdkContext(context), { runnerTools: resolved,
-      invoke } = local.localStageRunner(dependencies),
+  const selected = localRocmSdkContext(context), { runnerTools: resolved, invoke } = local.localStageRunner(dependencies),
     tools = { cc: resolved.cc, cxx: resolved.cxx, cmake: resolved.cmake }, validateTools = dependencies.validateTools || localRocmTools,
-    selectedTools = validateTools(tools), p = selected.paths,
-    reusedSources = canonicalBuildDirectory(p.source, "Local ROCm sources", true),
-    reusedComgr = [ p.hipHeadersRoot, p.resourcesRoot, p.sdkRoot, p.comgrAdmission ].every(file => Boolean(fs.lstatSync(file, { throwIfNoEntry: false }))),
-    reusedHost = [ p.hostSdkRoot, p.runtimeOutput, p.hostAdmission ].every(file => Boolean(fs.lstatSync(file, { throwIfNoEntry: false })));
-  invoke("systemd memory-limit preflight", process.execPath, [ __filename, "--memory-probe" ]);
-  invoke("Local Linux ROCm/COMGR and host SDK build-only slice", process.execPath,
-    [ __filename, "--local-rocm-sdk", selected.workspace, selectedTools.cmake, selectedTools.cc, selectedTools.cxx ]);
-  return rocmSdkResult(selected, { reusedSources, reusedComgr, reusedHost });
+    selectedTools = validateTools(tools), observed = observedRocmResult(selected);
+  stage.launch(invoke, selected.workspace, selectedTools);
+  return observed;
 }
 
 /** @param {string[]} argv @param {()=>unknown} [verifyScope]
  * @param {Parameters<typeof runLocalRocmSdkChild>[2]} [dependencies] */
 function main(argv, verifyScope = local.verifyCurrentMemoryScope, dependencies = {}) {
-  const [ command, ...args ] = argv;
-  if (command === "--memory-probe" && args.length === 0) { verifyScope(); return; }
-  if (command === "--workspace" && args.length === 1 && args[0]) { return buildLocalLinuxRocmSdk(localRocmSdkContextFromWorkspace(args[0])); }
-  if (command !== "--local-rocm-sdk" || args.length !== 4 || args.some(value => !value)) {
-    throw new Error("Usage: node scripts/build-local-native-rocm-sdk.js --workspace /workspace\n" +
-      "       node scripts/build-local-native-rocm-sdk.js --local-rocm-sdk /workspace /cmake /icx /icpx");
-  }
-  const [ workspace, cmake, cc, cxx ] = args;
-  if (![ workspace, cmake, cc, cxx ].every(value => path.isAbsolute(value || "") && path.resolve(value || "") === value)) {
-    throw new Error("Local ROCm SDK internal paths must be canonical and absolute");
-  }
-  verifyScope();
-  const selected = localRocmSdkContextFromWorkspace(workspace || ""), expected = local.localTools(process.env), tools = { cmake, cc, cxx };
-  if (cmake !== expected.cmake || cc !== expected.cc || cxx !== expected.cxx) { throw new Error("Local ROCm SDK internal tools differ from the pinned oneAPI 2026.2 tool selection"); }
-  return runLocalRocmSdkChild(selected, tools, { ...dependencies, verifyScope });
+  return stage.cli(argv, verifyScope,
+    workspace => buildLocalLinuxRocmSdk(localRocmSdkContextFromWorkspace(workspace)),
+    (workspace, tools) => {
+      verifyScope();
+      const selected = localRocmSdkContextFromWorkspace(workspace), expected = local.localTools(process.env);
+      ensure(stage.names.every(key => tools[key] === expected[key]),
+        "Local ROCm SDK internal tools differ from the pinned oneAPI 2026.2 tool selection");
+      return runLocalRocmSdkChild(selected, tools, { ...dependencies, verifyScope });
+    });
 }
 
-if (require.main === module) {
-  try { main(process.argv.slice(2)); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
-}
+runCliMain(require.main === module, main);
 
 module.exports = { buildLocalRocmHost, localRocmSdkPaths, localRocmSdkContextFromWorkspace, localRocmSdkContext,
   localRocmBuildState,
   verifyRocmBuildInputs, auditLocalRocmComgrInputs, auditLocalRocmSdkInputs, localRocmTools,
-  localRocmHostState, localRocmHostInputs, runLocalRocmSdkChild, rocmSdkResult, buildLocalLinuxRocmSdk, main };
+  localRocmHostState, localRocmHostInputs, runLocalRocmSdkChild, rocmSdkResult, observedRocmResult, buildLocalLinuxRocmSdk, main };

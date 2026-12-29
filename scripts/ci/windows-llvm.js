@@ -1,8 +1,8 @@
 "use strict";
 
 const { runNativeCiCli } = require("../native-ci-job");
-const { runWindowsLlvmCiJob, stages: phases } = require("../run-native-windows-llvm-ci");
-const { chainContext, windowsPhaseEnvironment } = require("./chain");
+const { runWindowsLlvmCiJob, stages: phases } = require("../native-ci-windows-llvm");
+const { chainContext, windowsPhaseEnvironment } = require("./job");
 
 /** @param {NodeJS.ProcessEnv} [environment] */
 function runWindowsLlvmChain(environment = process.env) {
@@ -12,9 +12,7 @@ function runWindowsLlvmChain(environment = process.env) {
 
 module.exports = { phases, runWindowsLlvmChain };
 
-if (require.main === module) {
-  runNativeCiCli(() => {
-    if (process.argv.length !== 2) { throw new Error("Usage: windows-llvm.js"); }
-    return runWindowsLlvmChain();
-  });
-}
+runNativeCiCli(require.main === module, args => {
+  if (args.length) { throw new Error("Usage: windows-llvm.js"); }
+  return runWindowsLlvmChain();
+});

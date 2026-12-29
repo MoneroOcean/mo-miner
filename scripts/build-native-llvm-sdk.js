@@ -2,14 +2,16 @@
 
 // Build the public Linux LLVM 21 static SDK from its pinned upstream source archive.
 // Distribution membership and phase targets come from CMake's generated graph.
-const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { createHash, randomUUID } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
-const { checkBuild, hasExactBuildFields, buildPathsOverlap, containsBuildPath, fileHash, buildFileInputs,
-  readBuildBytes, readBuildJson, verifyStableBuildBytes, spawnLoggedPhase, boundedInteger, boundedArray,
-  inventoryEntries } = require("./build-source-inputs");
+const fs = require("node:fs"), path = require("node:path");
+const { randomUUID } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
+const { buildScopes, checkCommand, checkBuild, checkFields, hasExactBuildFields, buildPathsOverlap, containsBuildPath,
+  fileHash, buildFileInputs, readBuildBytes, readBuildJson, verifyStableBuildBytes, spawnLoggedPhase, boundedInteger,
+  invokeCli, requireLinuxBuild, boundedArray, buildTree, cmakeDefinitions, parseCMakeCache, verifyCMakeCache: checkCMakeCache, sha256Text, runChecked,
+  copyVerifiedFile, freshCanonicalOutput, writeJsonExclusive: writeExclusiveJson } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
 const { isStaticArchive } = require("./native-audit");
 const { literal, archiveName, archiveSha256, tarTool, sourceDirectories, amdgpulibCallsSource, llvmSourceSnapshot,
-  verifyArchiveCatalog,
+  verifyArchiveCatalog, verifyLlvmBuildPath: verifyBuildPath,
   llvmCmakeModel, llvmAmdgpulibCallsCompileOptionsShim, verifyCmakeVersion, verifyLlvmHostCompileFlag } = require("./native-llvm-sdk");
 const { applyLinuxSysrootEnvironment, requireLinuxSysroot, linuxSysrootRecord, verifyLinuxSysrootRecord, compilerIdentityText } = require("./native-linux-sysroot");
 
@@ -71,42 +73,34 @@ function linuxLlvmRecipe(source, output, tools, jobs) {
  * selectedComponents: string[], phases: BuildPhase[]}} LlvmPlan */
 /** @typedef {Omit<LlvmPlan, "selectedComponents" | "phases">} LlvmBasePlan */
 
-/** Check each lexical component without following symlinks outside the selected Ninja tree.
- * Only executable leaves may be a direct relative sibling alias, as with clang -> clang-21.
- * @param {string} build @param {string} file @param {"file" | "directory" | "executable"} finalKind @param {boolean} [optional] */
-function verifyBuildPath(build, file, finalKind, optional = false) {
-  const root = fs.realpathSync(build);
-  checkBuild(root === build && path.resolve(file) === file && containsBuildPath(build, file),
-    "LLVM build path escaped or aliased its selected tree: " + file);
-  const parts = path.relative(build, file).split(path.sep);
-  let current = build;
-  for (const [ index, part ] of parts.entries()) {
-    current = path.join(current, part);
-    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (!stat) {
-      if (optional) { return false; }
-      throw new Error("LLVM build path is missing: " + file);
-    }
-    const final = index === parts.length - 1;
-    if (final && finalKind === "executable" && stat.isSymbolicLink()) {
-      const target = fs.readlinkSync(current);
-      if (!target || target === "." || target === ".." || path.basename(target) !== target ||
-          path.dirname(current) !== path.join(build, "bin")) { throw new Error("LLVM executable alias escapes its sibling directory: " + current); }
-      return verifyBuildPath(build, path.join(path.dirname(current), target), "file");
-    }
-    const real = fs.realpathSync(current);
-    const wrongKind = final ? (finalKind === "directory" ? !stat.isDirectory() : !stat.isFile()) : !stat.isDirectory();
-    checkBuild(!stat.isSymbolicLink() && real === current && containsBuildPath(root, real) && !wrongKind,
-      "LLVM build path is a symlink, special file or escapes its selected tree: " + current);
-  }
-  return true;
+/** One ordered recipe drives both configure and admission. Always reconstruct it from the
+ * validated tool paths, never from the command recorded in an untrusted receipt.
+ * @param {Pick<LlvmBasePlan, "tools" | "prefix" | "sourceOptionsFile" | "toolchain">} plan */
+function llvmDefinitions({ tools, prefix, toolchain, sourceOptionsFile }) {
+  return {
+    CMAKE_BUILD_TYPE: "Release", CMAKE_INSTALL_PREFIX: prefix,
+    CMAKE_C_COMPILER: tools.cc, CMAKE_CXX_COMPILER: tools.cxx, CMAKE_TOOLCHAIN_FILE: toolchain,
+    CMAKE_EXPORT_COMPILE_COMMANDS: "ON", CMAKE_SUPPRESS_REGENERATION: "ON",
+    CMAKE_PROJECT_TOP_LEVEL_INCLUDES: sourceOptionsFile, CMAKE_EXE_LINKER_FLAGS: "-Wl,--export-dynamic",
+    LLVM_ENABLE_PROJECTS: "clang;lld", LLVM_TARGETS_TO_BUILD: "X86;NVPTX;AMDGPU",
+    LLVM_DISTRIBUTIONS: "MoM", LLVM_STRICT_DISTRIBUTIONS: "ON",
+    BUILD_SHARED_LIBS: "OFF", CLANG_LINK_CLANG_DYLIB: "OFF", LLVM_BUILD_LLVM_DYLIB: "OFF",
+    LLVM_LINK_LLVM_DYLIB: "OFF", LLVM_BUILD_RUNTIME: "ON",
+    LLVM_BUILD_TOOLS: "ON", CLANG_BUILD_TOOLS: "ON", LLD_BUILD_TOOLS: "ON",
+    LLVM_ENABLE_RTTI: "ON", LLVM_ENABLE_EH: "ON", LLVM_ENABLE_PIC: "ON", LLVM_ENABLE_LTO: "OFF",
+    LLVM_ENABLE_PLUGINS: "OFF", LLVM_EXPORT_SYMBOLS_FOR_PLUGINS: "OFF",
+    LLVM_INCLUDE_TESTS: "OFF", CLANG_INCLUDE_TESTS: "OFF", LLVM_INCLUDE_DOCS: "OFF", CLANG_INCLUDE_DOCS: "OFF",
+    LLVM_INCLUDE_EXAMPLES: "OFF", CLANG_BUILD_EXAMPLES: "OFF", LLVM_INCLUDE_BENCHMARKS: "OFF",
+    LLVM_ENABLE_ZLIB: "OFF", LLVM_ENABLE_ZSTD: "OFF", LLVM_ENABLE_CURL: "OFF", LLVM_ENABLE_LIBXML2: "OFF",
+    LLVM_ENABLE_LIBEDIT: "OFF", LLVM_ENABLE_LIBPFM: "OFF", LLVM_USE_PERF: "OFF",
+  };
 }
 
 /** The sysroot toolchain file keeps CMake's header/library searches inside the glibc 2.31 sysroot.
  * @param {string} archive @param {string} output @param {{cmake: string, ninja: string, cc: string, cxx: string}} tools @param {number} jobs
  * @param {string} toolchain @returns {LlvmBasePlan} */
 function linuxLlvmSdkPlan(archive, output, tools, jobs, toolchain) {
-  checkBuild([ archive, output, toolchain, ...Object.values(tools || {}) ].every(literal) && tools &&
+  ensure([ archive, output, toolchain, ...Object.values(tools || {}) ].every(literal) && tools &&
     hasExactBuildFields(tools, [ "cc", "cmake", "cxx", "ninja" ]) && path.basename(archive) === archiveName &&
     path.normalize(output) === output && path.basename(tools.cc) === "icx" && path.basename(tools.cxx) === "icpx" &&
     path.basename(tools.cmake) === "cmake" && path.basename(tools.ninja) === "ninja" && boundedInteger(jobs, 1, 32),
@@ -116,35 +110,21 @@ function linuxLlvmSdkPlan(archive, output, tools, jobs, toolchain) {
     if (buildPathsOverlap(input, output)) { throw new Error("Linux LLVM 21 output must not overlap a source, tool or repository input"); }
   }
   const prefix = path.join(output, "sdk"), sourceOptionsFile = path.join(output, "llvm-host-source-options.cmake");
-  const definitions = [ "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=" + prefix,
-    "-DCMAKE_C_COMPILER=" + tools.cc, "-DCMAKE_CXX_COMPILER=" + tools.cxx, "-DCMAKE_TOOLCHAIN_FILE=" + toolchain,
-    "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_SUPPRESS_REGENERATION=ON",
-    "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=" + sourceOptionsFile,
-    "-DCMAKE_EXE_LINKER_FLAGS=-Wl,--export-dynamic", "-DLLVM_ENABLE_PROJECTS=clang;lld",
-    "-DLLVM_TARGETS_TO_BUILD=X86;NVPTX;AMDGPU", "-DLLVM_DISTRIBUTIONS=MoM", "-DLLVM_STRICT_DISTRIBUTIONS=ON",
-    "-DBUILD_SHARED_LIBS=OFF", "-DCLANG_LINK_CLANG_DYLIB=OFF",
-    "-DLLVM_BUILD_LLVM_DYLIB=OFF", "-DLLVM_LINK_LLVM_DYLIB=OFF", "-DLLVM_BUILD_RUNTIME=ON",
-    "-DLLVM_BUILD_TOOLS=ON", "-DCLANG_BUILD_TOOLS=ON", "-DLLD_BUILD_TOOLS=ON",
-    "-DLLVM_ENABLE_RTTI=ON", "-DLLVM_ENABLE_EH=ON", "-DLLVM_ENABLE_PIC=ON", "-DLLVM_ENABLE_LTO=OFF",
-    "-DLLVM_ENABLE_PLUGINS=OFF", "-DLLVM_EXPORT_SYMBOLS_FOR_PLUGINS=OFF",
-    "-DLLVM_INCLUDE_TESTS=OFF", "-DCLANG_INCLUDE_TESTS=OFF",
-    "-DLLVM_INCLUDE_DOCS=OFF", "-DCLANG_INCLUDE_DOCS=OFF", "-DLLVM_INCLUDE_EXAMPLES=OFF",
-    "-DCLANG_BUILD_EXAMPLES=OFF", "-DLLVM_INCLUDE_BENCHMARKS=OFF",
-    "-DLLVM_ENABLE_ZLIB=OFF", "-DLLVM_ENABLE_ZSTD=OFF", "-DLLVM_ENABLE_CURL=OFF",
-    "-DLLVM_ENABLE_LIBXML2=OFF", "-DLLVM_ENABLE_LIBEDIT=OFF", "-DLLVM_ENABLE_LIBPFM=OFF", "-DLLVM_USE_PERF=OFF" ];
-  const configure = [ tools.cmake, "-G", "Ninja", "-S", path.join(source, "llvm"), "-B", build, ...definitions ];
+  const definitions = llvmDefinitions({ tools, prefix, toolchain, sourceOptionsFile });
+  const configure = [ tools.cmake, "-G", "Ninja", "-S", path.join(source, "llvm"), "-B", build,
+    ...cmakeDefinitions(definitions) ];
   return { archive, output, source, build, prefix, jobs, tools: { ...tools }, toolchain, sourceOptionsFile, configure,
     selectedConfigure: [ ...configure, "-DLLVM_MoM_DISTRIBUTION_COMPONENTS=<generated-components>" ]};
 }
 
 function verifySourceVersion(/** @type {string} */ source) {
   const llvmCmake = readBounded(path.join(source, "llvm", "CMakeLists.txt"), 2 << 20);
-  checkBuild(/set\(\s*LLVM_COMMON_CMAKE_UTILS\s+\$\{CMAKE_CURRENT_SOURCE_DIR\}\/\.\.\/cmake\s*\)/.test(llvmCmake) &&
+  ensure(/set\(\s*LLVM_COMMON_CMAKE_UTILS\s+\$\{CMAKE_CURRENT_SOURCE_DIR\}\/\.\.\/cmake\s*\)/.test(llvmCmake) &&
     /include\(\s*\$\{LLVM_COMMON_CMAKE_UTILS\}\/Modules\/LLVMVersion\.cmake\s*\)/.test(llvmCmake),
   "LLVM CMake does not include the pinned version module");
   const text = readBounded(path.join(source, "cmake", "Modules", "LLVMVersion.cmake"), 2 << 20);
   for (const [ name, value ] of [[ "LLVM_VERSION_MAJOR", "21" ], [ "LLVM_VERSION_MINOR", "1" ], [ "LLVM_VERSION_PATCH", "8" ]]) {
-    checkBuild(new RegExp("^\\s*set\\(\\s*" + name + "\\s+" + value + "\\s*\\)", "m").test(text),
+    ensure(new RegExp("^\\s*set\\(\\s*" + name + "\\s+" + value + "\\s*\\)", "m").test(text),
       "Pinned LLVM source version is not 21.1.8: " + name);
   }
 }
@@ -189,18 +169,16 @@ function llvmStaticTargets(/** @type {string} */ build, /** @type {string} */ so
       throw new Error("Invalid LLVM 21 target metadata: " + (target.name || "unnamed"));
     }
     const artifact = path.isAbsolute(targetArtifact) ? targetArtifact : path.resolve(modelBuild, targetArtifact);
-    if (!containsBuildPath(buildRoot, artifact) || target.type === "STATIC_LIBRARY" && !artifact.endsWith(".a") ||
-        target.type === "EXECUTABLE" && !artifact.startsWith(path.join(buildRoot, "bin") + path.sep)) {
-      throw new Error("LLVM 21 target artifact escaped its selected build kind: " + artifact);
-    }
+    ensure(containsBuildPath(buildRoot, artifact) && (target.type !== "STATIC_LIBRARY" || artifact.endsWith(".a")) &&
+      (target.type !== "EXECUTABLE" || artifact.startsWith(path.join(buildRoot, "bin") + path.sep)),
+    "LLVM 21 target artifact escaped its selected build kind: " + artifact);
     verifyBuildPath(build, artifact, target.type === "EXECUTABLE" ? "executable" : "file", true);
     targets.push({ name: target.name, project, projectRoot: path.join(sourceRoot, project), sourceDirectory: targetSource, artifact, type: target.type || "" });
   }
   targets.sort((a, b) => a.project.localeCompare(b.project) || a.name.localeCompare(b.name));
-  if (!targets.length || targets.length > 1024 || new Set(targets.map(row => row.name)).size !== targets.length ||
-      [ "llvm", "clang", "lld" ].some(project => !targets.some(row => row.project === project && row.type === "STATIC_LIBRARY"))) {
-    throw new Error("LLVM 21 static target graph is incomplete or ambiguous");
-  }
+  ensure(targets.length && targets.length <= 1024 && new Set(targets.map(row => row.name)).size === targets.length &&
+    ![ "llvm", "clang", "lld" ].some(project => !targets.some(row => row.project === project && row.type === "STATIC_LIBRARY")),
+  "LLVM 21 static target graph is incomplete or ambiguous");
   return targets;
 }
 
@@ -212,9 +190,8 @@ function linuxDistributionSelection(targets, ninjaTargets, build) {
   if (!archives.length) { throw new Error("LLVM 21 distribution graph has no installable static targets"); }
   const selectedTools = toolsComponents.map(name => {
     const target = byName.get(name);
-    if (!target || target.type !== "EXECUTABLE" || !ninjaTargets.has("install-" + name)) {
-      throw new Error("LLVM 21 distribution omitted required source tool: " + name);
-    }
+    ensure(target && target.type === "EXECUTABLE" && ninjaTargets.has("install-" + name),
+      "LLVM 21 distribution omitted required source tool: " + name);
     return target;
   });
   const components = [ ...new Set([ ...archives, ...selectedTools ].map(row => row.name)) ].sort();
@@ -249,7 +226,7 @@ function linuxDistributionSelection(targets, ninjaTargets, build) {
     phases.push({ name, targets: rows.map(row => row.name), artifacts: rows.map(row => row.artifact) });
   }
   const seen = phases.flatMap(phase => phase.targets);
-  checkBuild(isDeepStrictEqual([ ...seen ].sort(), components.slice().sort()) && new Set(seen).size === seen.length,
+  ensure(isDeepStrictEqual([ ...seen ].sort(), components.slice().sort()) && new Set(seen).size === seen.length,
     "LLVM 21 generated phase groups do not cover the distribution exactly once");
   const distributionComponents = [ ...new Set([ ...components, ...installAliasComponents ]) ].sort();
   return { components, distributionComponents, archives: archives.map(row => ({ name: row.name, artifact: row.artifact,
@@ -270,7 +247,7 @@ function verifyDistributionGraph(/** @type {string} */ build, /** @type {Distrib
     const aliasTarget = targets.get(aliasName), aliasEdgeName = aliasTarget?.length === 1 ? aliasTarget[0] : undefined,
       aliasEdge = aliasEdgeName ? targets.get(aliasEdgeName) : undefined,
       backingPath = selection.tools.find(row => row.name === backingName)?.relativeArtifact;
-    checkBuild(aliasEdgeName && aliasEdge?.includes(aliasPath) && backingPath && aliasEdge.includes(backingPath) &&
+    ensure(aliasEdgeName && aliasEdge?.includes(aliasPath) && backingPath && aliasEdge.includes(backingPath) &&
       targets.has("install-" + aliasName),
     "Generated LLVM distribution omitted a selected source tool alias: " + aliasName);
     // CMake represents a custom alias component by its directory-qualified phony edge.
@@ -281,10 +258,9 @@ function verifyDistributionGraph(/** @type {string} */ build, /** @type {Distrib
     expected.push(distributionEdge);
   }
   expected.sort();
-  if (!distribution || !install || !isDeepStrictEqual(distribution.slice().sort(), expected) ||
-      distributionComponents.some(name => !targets.has("install-" + name)) || metadataInstallTargets.some(name => !targets.has(name))) {
-    throw new Error("Generated LLVM MoM distribution does not match its target/install graph");
-  }
+  ensure(distribution && install && isDeepStrictEqual(distribution.slice().sort(), expected) &&
+    !distributionComponents.some(name => !targets.has("install-" + name)) && !metadataInstallTargets.some(name => !targets.has(name)),
+  "Generated LLVM MoM distribution does not match its target/install graph");
   return { buildNinjaSha256: fileHash(path.join(build, "build.ninja")), distribution: "mom-distribution",
     install: "install-mom-distribution", components: distributionComponents };
 }
@@ -313,31 +289,16 @@ function configuredGraphFiles(/** @type {string} */ build) {
   return [ ...new Set(files) ];
 }
 
-function cmakeCache(/** @type {string} */ file) {
-  const values = new Map();
-  for (const line of readBounded(file, 2 << 20).split(/\r?\n/)) {
-    const match = line.match(/^([^#/:][^:=]*):[^=]*=(.*)$/);
-    if (match) { values.set(match[1] || "", match[2] || ""); }
-  }
-  return values;
-}
+function cmakeCache(/** @type {string} */ file) { return parseCMakeCache(readBounded(file, 2 << 20)); }
 
 /** @param {string} build @param {Pick<LlvmPlan, "tools" | "prefix" | "sourceOptionsFile" | "toolchain">} plan @param {string[]} components */
 function verifyCMakeCache(build, plan, components) {
-  const values = cmakeCache(path.join(build, "CMakeCache.txt")), expected = {
-    CMAKE_BUILD_TYPE: "Release", CMAKE_C_COMPILER: plan.tools.cc, CMAKE_CXX_COMPILER: plan.tools.cxx, CMAKE_TOOLCHAIN_FILE: plan.toolchain,
-    CMAKE_INSTALL_PREFIX: plan.prefix, CMAKE_EXE_LINKER_FLAGS: "-Wl,--export-dynamic",
-    LLVM_ENABLE_PROJECTS: "clang;lld", LLVM_TARGETS_TO_BUILD: "X86;NVPTX;AMDGPU", LLVM_DISTRIBUTIONS: "MoM",
-    LLVM_MoM_DISTRIBUTION_COMPONENTS: components.join(";"), LLVM_ENABLE_PIC: "ON", LLVM_ENABLE_PLUGINS: "OFF",
-    LLVM_EXPORT_SYMBOLS_FOR_PLUGINS: "OFF", LLVM_ENABLE_RTTI: "ON", LLVM_ENABLE_EH: "ON", LLVM_ENABLE_LTO: "OFF",
-    BUILD_SHARED_LIBS: "OFF", LLVM_BUILD_LLVM_DYLIB: "OFF", LLVM_LINK_LLVM_DYLIB: "OFF", CLANG_LINK_CLANG_DYLIB: "OFF",
-    LLVM_INCLUDE_TESTS: "OFF", CLANG_INCLUDE_TESTS: "OFF", LLVM_INCLUDE_DOCS: "OFF",
-    CLANG_INCLUDE_DOCS: "OFF", LLVM_INCLUDE_EXAMPLES: "OFF", CLANG_BUILD_EXAMPLES: "OFF", LLVM_INCLUDE_BENCHMARKS: "OFF",
-    LLVM_ENABLE_ZLIB: "OFF", LLVM_ENABLE_ZSTD: "OFF", LLVM_ENABLE_CURL: "OFF", LLVM_ENABLE_LIBXML2: "OFF",
-    LLVM_ENABLE_LIBEDIT: "OFF", LLVM_ENABLE_LIBPFM: "OFF", LLVM_USE_PERF: "OFF",
-    LLVM_BUILD_TOOLS: "ON", CLANG_BUILD_TOOLS: "ON", LLVM_BUILD_RUNTIME: "ON", CMAKE_PROJECT_TOP_LEVEL_INCLUDES: plan.sourceOptionsFile,
-  };
-  for (const [ name, value ] of Object.entries(expected)) { if (values.get(name) !== value) { throw new Error("LLVM 21 CMake cache changed required value: " + name); } }
+  // These four command-line switches are not part of the recorded cache contract.
+  const { CMAKE_EXPORT_COMPILE_COMMANDS: _export, CMAKE_SUPPRESS_REGENERATION: _regen,
+    LLVM_STRICT_DISTRIBUTIONS: _strict, LLD_BUILD_TOOLS: _lld, ...cache } = llvmDefinitions(plan);
+  const expected = { ...cache, LLVM_MoM_DISTRIBUTION_COMPONENTS: components.join(";") };
+  const values = checkCMakeCache(readBounded(path.join(build, "CMakeCache.txt"), 2 << 20), expected,
+    "LLVM 21 CMake cache changed required value: ");
   return Object.fromEntries(Object.keys(expected).sort().map(name => [ name, values.get(name) || "" ]));
 }
 
@@ -346,7 +307,7 @@ function runLogged(file, command, args, cwd, env, timeout) {
   const result = spawnLoggedPhase(file, command, args, cwd, env, timeout, 0o600);
   const record = { command, args, cwd, timeoutMs: timeout, status: result.status, signal: result.signal || null, error: result.error?.message || null,
     log: file, logSha256: fileHash(file) };
-  if (result.error || result.signal || result.status !== 0) { throw new Error("LLVM 21 phase failed; inspect " + file, { cause: result.error }); }
+  checkCommand(result, "LLVM 21 phase failed; inspect " + file);
   return record;
 }
 
@@ -357,7 +318,7 @@ function phaseBuildArgs(/** @type {string} */ build, /** @type {number} */ jobs,
 }
 
 /** @param {string} file @param {unknown} value */
-function writeJsonExclusive(file, value) { fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n", { flag: "wx", mode: 0o600 }); }
+function writeJsonExclusive(file, value) { writeExclusiveJson(file, value, 0o600); }
 
 /** Every saved build input still has its recorded bytes. @param {Record<string, string>} expected */
 function buildInputsCurrent(expected) { return isDeepStrictEqual(expected, buildFileInputs(Object.keys(expected || {}))); }
@@ -367,8 +328,7 @@ function evidenceFile(file, bytes) { return { path: file, sha256: fileHash(file)
 
 /** @param {string} tool @param {string[]} args */
 function toolVersion(tool, args = [ "--version" ]) {
-  const result = spawnSync(tool, args, { encoding: "utf8", timeout: 30000, maxBuffer: 1 << 20 });
-  if (result.error || result.signal || result.status !== 0) { throw new Error("Cannot identify selected LLVM build tool: " + tool, { cause: result.error }); }
+  const result = runChecked(tool, args, { timeout: 30000, maxBuffer: 1 << 20 }, "Cannot identify selected LLVM build tool: " + tool);
   return (result.stdout || "") + (result.stderr || "");
 }
 
@@ -406,16 +366,11 @@ function cleanBuildEnvironment(/** @type {LlvmPlan["tools"]} */ tools, /** @type
 
 /** @param {string} output @param {string} archive @param {LlvmPlan["tools"]} tools @param {number} jobs @param {NodeJS.ProcessEnv} environment */
 function configureLinuxLlvmSdk(output, archive, tools, jobs, environment = process.env) {
-  checkBuild(process.platform === "linux" && process.arch === "x64" && environment["MOM_AOT_BUILD_ONLY"] === "1",
-    "Linux LLVM 21 source build requires Linux x64 and MOM_AOT_BUILD_ONLY=1");
+  requireLinuxBuild(environment, "Linux LLVM 21 source build");
   // The sysroot compiler configuration reaches icx/icpx through ICXCFG/ICPXCFG (cleanBuildEnvironment).
-  const sysroot = requireLinuxSysroot(environment), plan = linuxLlvmSdkPlan(archive, output, tools, jobs, sysroot.toolchain),
-    outputParent = fs.realpathSync(path.dirname(output));
-  if (path.join(outputParent, path.basename(output)) !== output || fs.existsSync(output)) { throw new Error("Select a new canonical LLVM 21 output directory"); }
-  for (const input of [ repo, archive, ...Object.values(tools) ]) {
-    if (buildPathsOverlap(fs.realpathSync(input), path.join(outputParent, path.basename(output)))) { throw new Error("LLVM 21 output overlaps a frozen input"); }
-  }
-  if (fileHash(archive) !== archiveSha256) { throw new Error("LLVM 21.1.8 source archive SHA256 mismatch"); }
+  const sysroot = requireLinuxSysroot(environment), plan = linuxLlvmSdkPlan(archive, output, tools, jobs, sysroot.toolchain);
+  freshCanonicalOutput(output, "LLVM 21 output", [ repo, archive, ...Object.values(tools) ]);
+  ensure(fileHash(archive) === archiveSha256, "LLVM 21.1.8 source archive SHA256 mismatch");
   const toolIdentity = verifyToolIdentity(tools), env = cleanBuildEnvironment(tools, environment);
   const inputFiles = buildFileInputs([ archive, tarTool, ...Object.values(tools).map(file => fs.realpathSync(file)),
     ...recipeFiles.map(name => path.join(repo, name)), sysroot.toolchain, sysroot.compilerConfig, sysroot.receipt ]);
@@ -424,18 +379,16 @@ function configureLinuxLlvmSdk(output, archive, tools, jobs, environment = proce
   fs.writeFileSync(plan.sourceOptionsFile, sourceOptionsShim, { flag: "wx", mode: 0o600 });
   inputFiles[plan.sourceOptionsFile] = verifyStableBuildBytes(plan.sourceOptionsFile, sourceOptionsShim, "LLVM source-options shim");
   fs.mkdirSync(plan.source, { mode: 0o700 });
-  fs.copyFileSync(archive, path.join(output, archiveName), fs.constants.COPYFILE_EXCL);
   const archiveCopy = path.join(output, archiveName);
-  if (fileHash(archiveCopy) !== archiveSha256 || fileHash(archive) !== archiveSha256) { throw new Error("Pinned LLVM archive changed while copying"); }
-  inputFiles[archiveCopy] = fileHash(archiveCopy);
+  copyVerifiedFile(archive, archiveCopy, archiveSha256, "Pinned LLVM archive");
+  inputFiles[archiveCopy] = archiveSha256;
   const catalog = verifyArchiveCatalog(archiveCopy);
   const members = [ ...sourceDirectories.map(name => "llvm-project-21.1.8.src/" + name + "/"), "llvm-project-21.1.8.src/LICENSE.TXT" ];
   runLogged(path.join(output, "extract.log"), tarTool,
     [ "-xJf", archiveCopy, "--directory", plan.source, "--strip-components=1", "--no-same-owner", "--no-same-permissions", "--", ...members ], output, env, extractTimeout);
   const sourceState = llvmSourceSnapshot(plan.source); verifySourceVersion(plan.source);
-  const producerSnapshot = path.join(output, "producer-snapshot.js");
-  fs.copyFileSync(path.join(repo, "scripts/build-native-llvm-sdk.js"), producerSnapshot, fs.constants.COPYFILE_EXCL);
-  if (fileHash(producerSnapshot) !== inputFiles[path.join(repo, "scripts/build-native-llvm-sdk.js")]) { throw new Error("LLVM producer changed during configure"); }
+  const producerFile = path.join(repo, "scripts/build-native-llvm-sdk.js"), producerSnapshot = path.join(output, "producer-snapshot.js");
+  copyVerifiedFile(producerFile, producerSnapshot, inputFiles[producerFile] || "", "LLVM producer");
   const queryDirectory = path.join(plan.build, ".cmake", "api", "v1", "query"), queryFile = path.join(queryDirectory, "codemodel-v2");
   fs.mkdirSync(queryDirectory, { recursive: true });
   fs.writeFileSync(queryFile, "", { flag: "wx" });
@@ -463,7 +416,7 @@ function configureLinuxLlvmSdk(output, archive, tools, jobs, environment = proce
     producerSnapshot: evidenceFile(producerSnapshot, fs.statSync(producerSnapshot).size),
     configure: { discovery, selected, cache, distributionGraph, targetCount: targets.length, selection, hostSourceFlag,
       files: configuredFiles, compileCommands: evidenceFile(path.join(plan.build, "compile_commands.json"), fs.statSync(path.join(plan.build, "compile_commands.json")).size) },
-    buildOnly: true, compiled: false, executed: false, publicationQualified: false };
+    ...buildScopes.uncompiled };
   writeJsonExclusive(path.join(output, "configured.json"), record);
   if (!isDeepStrictEqual(sourceState, llvmSourceSnapshot(plan.source)) || fileHash(archive) !== archiveSha256 ||
       !isDeepStrictEqual(inputFiles, buildFileInputs(Object.keys(inputFiles)))) { throw new Error("LLVM 21 source/tool inputs changed during configure"); }
@@ -478,37 +431,34 @@ function verifyConfigured(/** @type {string} */ output) {
   if (plan.sourceOptionsFile !== path.join(output, "llvm-host-source-options.cmake")) { throw new Error("LLVM source-options shim is outside its output"); }
   const sourceOptionsSha256 = verifyStableBuildBytes(plan.sourceOptionsFile,
     Buffer.from(llvmAmdgpulibCallsCompileOptionsShim(plan.source)), "LLVM source-options shim");
-  checkBuild(receipt.inputFiles[plan.sourceOptionsFile] === sourceOptionsSha256,
+  ensure(receipt.inputFiles[plan.sourceOptionsFile] === sourceOptionsSha256,
     "LLVM source-options shim is not the expected generated build input");
   verifySourceVersion(plan.source);
   for (const graphFile of Object.keys(receipt.configure.files)) { verifyBuildPath(plan.build, graphFile, "file"); }
-  if (receipt.version !== 1 || receipt.role !== "linux-llvm21-source-sdk" || receipt.stage !== "configured" ||
-      receipt.buildOnly !== true || receipt.compiled !== false || receipt.executed !== false || receipt.publicationQualified !== false ||
-      !plan || plan.output !== output || fileHash(path.join(output, "plan.json")) !== receipt.planSha256 ||
-      fileHash(plan.archive) !== archiveSha256 || fileHash(path.join(output, archiveName)) !== archiveSha256 ||
-      receipt.producerSnapshot?.path !== producerSnapshot || receipt.producerSnapshot.sha256 !== fileHash(producerSnapshot) ||
-      receipt.inputFiles[producerFile] !== receipt.producerSnapshot.sha256 ||
-      !isDeepStrictEqual(receipt.sourceState, llvmSourceSnapshot(plan.source)) ||
-      !buildInputsCurrent(receipt.inputFiles) ||
-      !isDeepStrictEqual(Object.fromEntries(Object.entries(receipt.toolIdentity || {}).map(([ name, row ]) =>
-        [ name, { ...row, version: compilerIdentityText(String(row?.version)) }])), verifyToolIdentity(plan.tools)) ||
-      !isDeepStrictEqual(receipt.configure.files, buildFileInputs(Object.keys(receipt.configure.files || {})))) {
-    throw new Error("LLVM 21 configure receipt is stale or incomplete; use a new output directory");
-  }
+  checkFields(receipt, { version: 1, role: "linux-llvm21-source-sdk", stage: "configured", ...buildScopes.uncompiled },
+    "LLVM 21 configure receipt is stale or incomplete; use a new output directory");
+  ensure(plan.output === output && fileHash(path.join(output, "plan.json")) === receipt.planSha256 &&
+    fileHash(plan.archive) === archiveSha256 && fileHash(path.join(output, archiveName)) === archiveSha256 &&
+    receipt.producerSnapshot?.path === producerSnapshot && receipt.producerSnapshot.sha256 === fileHash(producerSnapshot) &&
+    receipt.inputFiles[producerFile] === receipt.producerSnapshot.sha256 &&
+    isDeepStrictEqual(receipt.sourceState, llvmSourceSnapshot(plan.source)) && buildInputsCurrent(receipt.inputFiles) &&
+    isDeepStrictEqual(Object.fromEntries(Object.entries(receipt.toolIdentity || {}).map(([ name, row ]) =>
+      [ name, { ...row, version: compilerIdentityText(String(row?.version)) }])), verifyToolIdentity(plan.tools)) &&
+    buildInputsCurrent(receipt.configure.files),
+  "LLVM 21 configure receipt is stale or incomplete; use a new output directory");
   const targets = llvmStaticTargets(plan.build, plan.source), selection = linuxDistributionSelection(targets, ninjaPhonyTargets(plan.build), plan.build),
     hostSourceFlag = verifyAmdgpulibCallsCompileFlag(plan.build, plan.source);
-  if (!isDeepStrictEqual(selection, receipt.configure.selection) || !isDeepStrictEqual(plan.phases, selection.phases) ||
-      !isDeepStrictEqual(verifyDistributionGraph(plan.build, selection), receipt.configure.distributionGraph) ||
-      !isDeepStrictEqual(verifyCMakeCache(plan.build, plan, selection.distributionComponents), receipt.configure.cache) ||
-      !isDeepStrictEqual(hostSourceFlag, receipt.configure.hostSourceFlag)) {
-    throw new Error("LLVM 21 configure graph or distribution selection changed");
-  }
+  ensure(isDeepStrictEqual(selection, receipt.configure.selection) && isDeepStrictEqual(plan.phases, selection.phases) &&
+    isDeepStrictEqual(verifyDistributionGraph(plan.build, selection), receipt.configure.distributionGraph) &&
+    isDeepStrictEqual(verifyCMakeCache(plan.build, plan, selection.distributionComponents), receipt.configure.cache) &&
+    isDeepStrictEqual(hostSourceFlag, receipt.configure.hostSourceFlag),
+  "LLVM 21 configure graph or distribution selection changed");
   return { file, receipt, plan, selection, targets };
 }
 
 /** @param {string} output @param {string} phaseName @param {NodeJS.ProcessEnv} environment */
 function buildLinuxLlvmSdkPhase(output, phaseName, environment = process.env) {
-  checkBuild(environment["MOM_AOT_BUILD_ONLY"] === "1", "Linux LLVM 21 build requires MOM_AOT_BUILD_ONLY=1");
+  ensure(environment["MOM_AOT_BUILD_ONLY"] === "1", "Linux LLVM 21 build requires MOM_AOT_BUILD_ONLY=1");
   const { receipt, plan, selection } = verifyConfigured(output), phaseIndex = selection.phases.findIndex(row => row.name === phaseName);
   if (phaseIndex < 0) { throw new Error("Select a generated LLVM 21 build phase"); }
   for (let index = 0; index < phaseIndex; index++) {
@@ -557,16 +507,13 @@ function buildLinuxLlvmSdkPhase(output, phaseName, environment = process.env) {
 /** @param {string} output @param {LlvmPlan} plan @param {ReturnType<typeof readBuildJson>} receipt @param {BuildPhase} phase */
 function verifyPhaseReceipt(output, plan, receipt, phase) {
   const file = path.join(output, "phase-" + phase.name + ".json"), saved = readBuildJson(file),
-    log = path.join(output, "build-" + phase.name + ".log"), graphFiles = Object.keys(receipt.configure.files);
-  const expectedArgs = phaseBuildArgs(plan.build, plan.jobs, phase);
-  if (saved.version !== 1 || saved.role !== receipt.role || saved.runId !== receipt.runId ||
-      !isDeepStrictEqual(saved.phase, phase) || saved.buildOnly !== true || saved.compiled !== true || saved.executed !== false ||
-      saved.run?.command !== plan.tools.cmake || saved.run.timeoutMs !== phaseTimeout || !isDeepStrictEqual(saved.run.args, expectedArgs) || saved.run.status !== 0 ||
-      saved.run.signal !== null || saved.run.log !== log || saved.run.logSha256 !== fileHash(log) ||
-      saved.sourceSha256 !== receipt.sourceState.sha256 || !isDeepStrictEqual(saved.graphFiles, receipt.configure.files) ||
-      !isDeepStrictEqual(buildFileInputs(graphFiles), receipt.configure.files)) {
-    throw new Error("LLVM 21 phase receipt is missing or stale: " + phase.name);
-  }
+    log = path.join(output, "build-" + phase.name + ".log"),
+    stale = "LLVM 21 phase receipt is missing or stale: " + phase.name;
+  checkFields(saved, { version: 1, role: receipt.role, runId: receipt.runId, phase, buildOnly: true, compiled: true,
+    executed: false, sourceSha256: receipt.sourceState.sha256, graphFiles: receipt.configure.files }, stale);
+  checkFields(saved.run, { command: plan.tools.cmake, timeoutMs: phaseTimeout, args: phaseBuildArgs(plan.build, plan.jobs, phase),
+    status: 0, signal: null, log, logSha256: fileHash(log) }, stale);
+  ensure(buildInputsCurrent(receipt.configure.files), stale);
   const targets = llvmStaticTargets(plan.build, plan.source), byName = new Map(targets.map(row => [ row.name, row ]));
   if (!Array.isArray(saved.outputs) || saved.outputs.length !== phase.targets.length) { throw new Error("LLVM 21 phase output inventory is incomplete"); }
   for (const [ index, name ] of phase.targets.entries()) {
@@ -587,19 +534,18 @@ function findClangLinkCommand(output, phases, compiler) {
   const commands = text => text.split(/\r?\n/).filter(line => line.includes(compiler) && line.includes("-Wl,--export-dynamic") &&
     /(?:^|\s)-o\s+\S*bin\/clang(?:-21)?(?:\s|$)/.test(line));
   const lines = phases.flatMap(phase => commands(readBounded(path.join(output, "build-" + phase.name + ".log"), 256 << 20)));
-  if (lines.length !== 1 || !lines[0]?.includes("-fPIC") || lines[0]?.includes("-shared")) {
-    throw new Error("LLVM tools phase did not record exactly one PIC Intel clang link with export-dynamic");
-  }
-  return { command: lines[0], sha256: createHash("sha256").update(lines[0]).digest("hex") };
+  const [ command ] = lines;
+  ensure(lines.length === 1 && command && command.includes("-fPIC") && !command.includes("-shared"),
+    "LLVM tools phase did not record exactly one PIC Intel clang link with export-dynamic");
+  return { command, sha256: sha256Text(command) };
 }
 
 function verifyBuildComplete(/** @type {string} */ output) {
   const configured = verifyConfigured(output), { receipt, plan, selection } = configured,
     file = path.join(output, "build-complete.json"), result = readBuildJson(file);
-  if (result.version !== 1 || result.role !== receipt.role || result.runId !== receipt.runId || result.buildOnly !== true ||
-      result.compiled !== true || result.executed !== false || result.phases?.length !== selection.phases.length) {
-    throw new Error("LLVM 21 build phase receipts are incomplete or stale");
-  }
+  checkFields(result, { version: 1, role: receipt.role, runId: receipt.runId, buildOnly: true, compiled: true, executed: false },
+    "LLVM 21 build phase receipts are incomplete or stale");
+  ensure(result.phases?.length === selection.phases.length, "LLVM 21 build phase receipts are incomplete or stale");
   for (const [ index, phase ] of selection.phases.entries()) {
     const file = path.join(output, "phase-" + phase.name + ".json"), reference = result.phases[index];
     if (!reference || reference.path !== file || reference.sha256 !== fileHash(file)) {
@@ -608,10 +554,9 @@ function verifyBuildComplete(/** @type {string} */ output) {
     verifyPhaseReceipt(output, plan, receipt, phase);
   }
   const currentGraph = buildFileInputs(Object.keys(receipt.configure.files));
-  if (!isDeepStrictEqual(currentGraph, receipt.configure.files) || !isDeepStrictEqual(receipt.sourceState, llvmSourceSnapshot(receipt.plan.source)) ||
-      !buildInputsCurrent(receipt.inputFiles)) {
-    throw new Error("LLVM 21 inputs changed after the final build phase");
-  }
+  ensure(isDeepStrictEqual(currentGraph, receipt.configure.files) && isDeepStrictEqual(receipt.sourceState, llvmSourceSnapshot(receipt.plan.source)) &&
+    buildInputsCurrent(receipt.inputFiles),
+  "LLVM 21 inputs changed after the final build phase");
   const link = findClangLinkCommand(output, selection.phases, receipt.plan.tools.cxx);
   if (!isDeepStrictEqual(link, result.clangLinkCommand)) { throw new Error("LLVM 21 clang linker evidence changed"); }
   return { configured, result };
@@ -620,23 +565,21 @@ function verifyBuildComplete(/** @type {string} */ output) {
 function treeSnapshot(/** @type {string} */ root) {
   const base = fs.realpathSync(root), /** @type {Record<string, {type: "symlink", target: string} | {type: "file", bytes: number, sha256: string}>} */ files = {};
   let bytes = 0, entries = 0;
-  function visit(/** @type {string} */ directory, /** @type {number} */ depth) {
+  function enter(/** @type {string} */ _directory, /** @type {number} */ depth) {
     if (depth > 64) { throw new Error("LLVM SDK output inventory exceeds bounds"); }
-    for (const entry of inventoryEntries(directory)) {
-      const file = path.join(directory, entry.name), relative = path.relative(base, file).split(path.sep).join("/");
-      if (++entries > 200000 || relative.length > 4096) { throw new Error("LLVM SDK output inventory exceeds bounds"); }
-      if (entry.isDirectory()) { visit(file, depth + 1); continue; }
-      if (entry.isSymbolicLink()) {
-        const link = fs.readlinkSync(file), resolved = path.resolve(path.dirname(file), link);
-        if (path.isAbsolute(link) || /[\r\n\0]/.test(link) || !containsBuildPath(base, resolved)) { throw new Error("LLVM SDK contains an escaping symlink: " + relative); }
-        files[relative] = { type: "symlink", target: link }; bytes += Buffer.byteLength(link);
-      } else if (entry.isFile()) {
-        const size = fs.statSync(file).size; files[relative] = { type: "file", bytes: size, sha256: fileHash(file) }; bytes += size;
-      } else { throw new Error("LLVM SDK contains a special file: " + relative); }
-      if (bytes > (8 * 1024 * 1024 * 1024)) { throw new Error("LLVM SDK output exceeds byte limit"); }
-    }
   }
-  visit(base, 0);
+  for (const { entry, file, relative } of buildTree(base, { enter })) {
+    if (++entries > 200000 || relative.length > 4096) { throw new Error("LLVM SDK output inventory exceeds bounds"); }
+    if (entry.isDirectory()) { continue; }
+    if (entry.isSymbolicLink()) {
+      const link = fs.readlinkSync(file), resolved = path.resolve(path.dirname(file), link);
+      if (path.isAbsolute(link) || /[\r\n\0]/.test(link) || !containsBuildPath(base, resolved)) { throw new Error("LLVM SDK contains an escaping symlink: " + relative); }
+      files[relative] = { type: "symlink", target: link }; bytes += Buffer.byteLength(link);
+    } else if (entry.isFile()) {
+      const size = fs.statSync(file).size; files[relative] = { type: "file", bytes: size, sha256: fileHash(file) }; bytes += size;
+    } else { throw new Error("LLVM SDK contains a special file: " + relative); }
+    if (bytes > (8 * 1024 * 1024 * 1024)) { throw new Error("LLVM SDK output exceeds byte limit"); }
+  }
   return { files, bytes };
 }
 
@@ -659,7 +602,7 @@ function auditLinuxLlvmPrefix(/** @type {string} */ prefix, /** @type {Distribut
   /** @param {string} alias @param {string} target */
   const verifyAlias = (alias, target, description = "required tool alias") => {
     const row = snapshot.files[alias], targetRelative = selection.tools.find(tool => tool.name === target)?.relativeArtifact;
-    checkBuild(targetRelative && row?.type === "symlink" && row.target === path.basename(targetRelative) &&
+    ensure(targetRelative && row?.type === "symlink" && row.target === path.basename(targetRelative) &&
       fs.realpathSync(path.join(root, alias)) === fs.realpathSync(path.join(root, targetRelative)),
     "LLVM SDK omitted or redirected the " + description + ": " + alias);
   };
@@ -700,18 +643,15 @@ function installLinuxLlvmSdk(output, environment = process.env) {
 /** @param {string} output @param {ReturnType<typeof verifyConfigured>} configured */
 function verifyInstallReceipt(output, configured) {
   const { receipt, plan } = configured, file = path.join(output, "install.json"), saved = readBuildJson(file);
-  if (saved.version !== 1 || saved.role !== receipt.role || saved.runId !== receipt.runId ||
-      !isDeepStrictEqual(saved.installTargets, installTargets) || !Array.isArray(saved.runs) || saved.runs.length !== installTargets.length ||
-      saved.buildOnly !== true || saved.compiled !== true || saved.executed !== false ||
-      saved.buildCompleteSha256 !== fileHash(path.join(output, "build-complete.json")) ||
-      !isDeepStrictEqual(saved.graphFiles, receipt.configure.files)) { throw new Error("LLVM 21 install receipt is incomplete or stale"); }
+  checkFields(saved, { version: 1, role: receipt.role, runId: receipt.runId, installTargets, buildOnly: true,
+    compiled: true, executed: false, buildCompleteSha256: fileHash(path.join(output, "build-complete.json")),
+    graphFiles: receipt.configure.files }, "LLVM 21 install receipt is incomplete or stale");
+  ensure(Array.isArray(saved.runs) && saved.runs.length === installTargets.length, "LLVM 21 install receipt is incomplete or stale");
   for (const [ index, target ] of installTargets.entries()) {
-    const run = saved.runs[index], log = path.join(output, target + ".log"), args = [ "--build", plan.build, "--target", target,
-      "--parallel", String(plan.jobs), "--", "-k", "0" ];
-    if (!run || run.target !== target || run.command !== plan.tools.cmake || run.timeoutMs !== installTimeout ||
-        !isDeepStrictEqual(run.args, args) || run.status !== 0 || run.signal !== null || run.log !== log || run.logSha256 !== fileHash(log)) {
-      throw new Error("LLVM 21 install target evidence is missing or stale: " + target);
-    }
+    const log = path.join(output, target + ".log"),
+      args = [ "--build", plan.build, "--target", target, "--parallel", String(plan.jobs), "--", "-k", "0" ];
+    checkFields(saved.runs[index], { target, command: plan.tools.cmake, timeoutMs: installTimeout, args, status: 0,
+      signal: null, log, logSha256: fileHash(log) }, "LLVM 21 install target evidence is missing or stale: " + target);
   }
   return saved;
 }
@@ -720,15 +660,10 @@ function auditLinuxLlvmSdk(/** @type {string} */ output) {
   const { configured, result: buildComplete } = verifyBuildComplete(output), { receipt, selection, plan } = configured;
   const installed = verifyInstallReceipt(output, configured), currentAudit = auditLinuxLlvmPrefix(plan.prefix, selection),
     snapshot = currentAudit.snapshot;
-  if (installed.version !== 1 || installed.role !== receipt.role || installed.runId !== receipt.runId ||
-      !isDeepStrictEqual(installed.installTargets, installTargets) || !Array.isArray(installed.runs) || installed.runs.length !== installTargets.length ||
-      installed.buildOnly !== true ||
-      installed.compiled !== true || installed.executed !== false || installed.buildCompleteSha256 !== fileHash(path.join(output, "build-complete.json")) ||
-      !isDeepStrictEqual(installed.audit, currentAudit) || !isDeepStrictEqual(installed.graphFiles, receipt.configure.files) ||
-      !isDeepStrictEqual(receipt.sourceState, llvmSourceSnapshot(plan.source)) ||
-      !isDeepStrictEqual(receipt.inputFiles, buildFileInputs(Object.keys(receipt.inputFiles)))) {
-    throw new Error("LLVM 21 installed SDK or source receipt is stale");
-  }
+  ensure(isDeepStrictEqual(installed.audit, currentAudit) &&
+    isDeepStrictEqual(receipt.sourceState, llvmSourceSnapshot(plan.source)) &&
+    isDeepStrictEqual(receipt.inputFiles, buildFileInputs(Object.keys(receipt.inputFiles))),
+  "LLVM 21 installed SDK or source receipt is stale");
   const finalFile = path.join(output, "result.json");
   if (fs.existsSync(finalFile)) { throw new Error("LLVM 21 final admission is immutable; use a new output directory"); }
   const final = { version: 1, role: receipt.role, runId: receipt.runId, stage: "audited", archiveSha256, catalog: receipt.catalog,
@@ -736,7 +671,7 @@ function auditLinuxLlvmSdk(/** @type {string} */ output) {
     planSha256: receipt.planSha256, configure: receipt.configure, buildComplete: { path: path.join(output, "build-complete.json"), sha256: fileHash(path.join(output, "build-complete.json")) },
     install: { path: path.join(output, "install.json"), sha256: fileHash(path.join(output, "install.json")) },
     clangLinkCommand: buildComplete.clangLinkCommand, archives: currentAudit.archives, sdk: { path: plan.prefix, files: currentAudit.files,
-      bytes: currentAudit.bytes, snapshot }, buildOnly: true, compiled: true, executed: false, publicationQualified: false };
+      bytes: currentAudit.bytes, snapshot }, ...buildScopes.compiled };
   writeJsonExclusive(finalFile, final);
   return final;
 }
@@ -745,25 +680,20 @@ function auditLinuxLlvmSdk(/** @type {string} */ output) {
 function verifyLinuxLlvmAdmission(output) {
   const final = readBuildJson(path.join(output, "result.json")), configured = verifyConfigured(output),
     audit = auditLinuxLlvmPrefix(configured.plan.prefix, configured.selection);
-  const { receipt, plan } = configured;
-  if (final.version !== 1 || final.role !== "linux-llvm21-source-sdk" || final.stage !== "audited" || final.plan.output !== output ||
-      final.archiveSha256 !== archiveSha256 || final.buildOnly !== true || final.compiled !== true || final.executed !== false ||
-      final.publicationQualified !== false || !isDeepStrictEqual(final.sdk.snapshot, audit.snapshot) ||
-      final.buildComplete.path !== path.join(output, "build-complete.json") || final.install.path !== path.join(output, "install.json") ||
-      final.buildComplete.sha256 !== fileHash(final.buildComplete.path) || final.install.sha256 !== fileHash(final.install.path) ||
-      !isDeepStrictEqual(final.sourceState, llvmSourceSnapshot(configured.plan.source)) ||
-      !buildInputsCurrent(final.sourceInputs) ||
-      !isDeepStrictEqual(final.plan, plan) || final.planSha256 !== receipt.planSha256 ||
-      !isDeepStrictEqual(final.configure, receipt.configure) || !isDeepStrictEqual(final.sourceInputs, receipt.inputFiles) ||
-      !isDeepStrictEqual(final.sourceState, receipt.sourceState) || !isDeepStrictEqual(final.toolIdentity, receipt.toolIdentity) ||
-      !isDeepStrictEqual(final.catalog, receipt.catalog)) {
-    throw new Error("Linux LLVM 21 SDK admission is stale or incomplete");
-  }
+  const { receipt, plan } = configured, stale = "Linux LLVM 21 SDK admission is stale or incomplete",
+    buildCompletePath = path.join(output, "build-complete.json"), installPath = path.join(output, "install.json");
+  checkFields(final, { version: 1, role: "linux-llvm21-source-sdk", stage: "audited", archiveSha256, ...buildScopes.compiled,
+    plan, planSha256: receipt.planSha256,
+    configure: receipt.configure, sourceInputs: receipt.inputFiles, sourceState: receipt.sourceState,
+    toolIdentity: receipt.toolIdentity, catalog: receipt.catalog,
+    buildComplete: { path: buildCompletePath, sha256: fileHash(buildCompletePath) },
+    install: { path: installPath, sha256: fileHash(installPath) }}, stale);
+  ensure(final.plan.output === output && isDeepStrictEqual(final.sdk?.snapshot, audit.snapshot) &&
+    isDeepStrictEqual(final.sourceState, llvmSourceSnapshot(plan.source)) && buildInputsCurrent(final.sourceInputs), stale);
   const { result: buildComplete } = verifyBuildComplete(output), installed = verifyInstallReceipt(output, configured);
-  if (!isDeepStrictEqual(installed.audit, audit) || final.archives !== audit.archives || !isDeepStrictEqual(final.sdk, { path: configured.plan.prefix,
-    files: audit.files, bytes: audit.bytes, snapshot: audit.snapshot }) || !isDeepStrictEqual(final.clangLinkCommand, buildComplete.clangLinkCommand)) {
-    throw new Error("Linux LLVM 21 SDK admission no longer matches its installed/build evidence");
-  }
+  ensure(isDeepStrictEqual(installed.audit, audit) && final.archives === audit.archives && isDeepStrictEqual(final.sdk, { path: configured.plan.prefix,
+    files: audit.files, bytes: audit.bytes, snapshot: audit.snapshot }) && isDeepStrictEqual(final.clangLinkCommand, buildComplete.clangLinkCommand),
+  "Linux LLVM 21 SDK admission no longer matches its installed/build evidence");
   return final;
 }
 
@@ -772,21 +702,15 @@ module.exports = { linuxLlvmTools, linuxLlvmPhases, linuxLlvmRecipe, archiveSha2
   llvmSourceSnapshot, verifyArchiveCatalog, llvmStaticTargets, linuxDistributionSelection, verifyDistributionGraph, cmakeCache,
   verifyAmdgpulibCallsCompileFlag, auditLinuxLlvmPrefix, phaseBuildArgs, findClangLinkCommand, verifyLinuxLlvmAdmission };
 
-if (require.main === module) {
-  try {
-    const [ command, ...args ] = process.argv.slice(2);
-    if (command === "configure" && args.length === 7) {
-      const [ archive, output, cmake, ninja, cc, cxx, jobs ] = args;
-      configureLinuxLlvmSdk(output || "", archive || "", { cmake: cmake || "", ninja: ninja || "", cc: cc || "", cxx: cxx || "" }, Number(jobs));
-    } else if (command === "build" && args.length === 2) {
-      buildLinuxLlvmSdkPhase(args[0] || "", args[1] || "");
-    } else if (command === "install" && args.length === 1) {
-      installLinuxLlvmSdk(args[0] || "");
-    } else if (command === "audit" && args.length === 1) {
-      auditLinuxLlvmSdk(args[0] || "");
-    } else { throw new Error("Usage: build-native-llvm-sdk.js configure /archive.tar.xz /new-output /cmake /ninja /icx /icpx /jobs | build /configured-output phase | install /built-output | audit /installed-output"); }
-  } catch (error) {
-    console.error("[native-llvm21] " + (error instanceof Error ? error.message : String(error)));
-    process.exitCode = 1;
-  }
-}
+invokeCli(require.main === module, ([ command, ...args ]) => {
+  if (command === "configure" && args.length === 7) {
+    const [ archive, output, cmake, ninja, cc, cxx, jobs ] = args;
+    configureLinuxLlvmSdk(output || "", archive || "", { cmake: cmake || "", ninja: ninja || "", cc: cc || "", cxx: cxx || "" }, Number(jobs));
+  } else if (command === "build" && args.length === 2) {
+    buildLinuxLlvmSdkPhase(args[0] || "", args[1] || "");
+  } else if (command === "install" && args.length === 1) {
+    installLinuxLlvmSdk(args[0] || "");
+  } else if (command === "audit" && args.length === 1) {
+    auditLinuxLlvmSdk(args[0] || "");
+  } else { throw new Error("Usage: build-native-llvm-sdk.js configure /archive.tar.xz /new-output /cmake /ninja /icx /icpx /jobs | build /configured-output phase | install /built-output | audit /installed-output"); }
+}, error => console.error("[native-llvm21] " + (error instanceof Error ? error.message : String(error))));

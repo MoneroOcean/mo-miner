@@ -2,24 +2,29 @@
 
 // Produce the original Windows LLVM 21 host-library closure from its pinned source archive.
 // GPU frontend/plugin artifacts and final application linking are deliberately separate lanes.
-const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { createHash, randomUUID } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
-const { validateWindowsLlvmSdkConfig, windowsToolEnvironment, vfsFiles } = require("./build-native-windows-controller");
-const { checkBuild, cmakeCompilerIdentities, hasExactBuildFields, buildPathsOverlap, containsBuildPath, fileHash,
-  buildFileInputs, readBuildBytes, readBuildJson, readBuildJsonSnapshot, readBuildText, verifyStableBuildBytes,
-  writeBuildReceipt, spawnLoggedPhase, validJobs, hashesMatch, safeAbsolutePath,
-  inventoryEntries } = require("./build-source-inputs");
-const { windowsIntelRuleOverride } = require("./prepare-native-jit-toolchain"),
-  { jitBuildOutputs } = require("./native-jit-stages"), { isStaticArchive } = require("./native-audit");
+const fs = require("node:fs"), path = require("node:path");
+const { randomUUID } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
+const { windowsTarget: targetTriple, sdkCompilerInputs, sdkIncludeFlags, sdkLibraries,
+  validateWindowsLlvmSdkConfig, windowsToolEnvironment, windowsIntelRuleOverride, sdkHeaders } = require("./build-native-windows-controller");
+const { buildScopes, isPlainFile, existingEntry, checkCommand, checkBuild, checkFields, cmakeCompilerIdentities, cmakeDefinitions,
+  hasExactBuildFields, buildPathsOverlap, containsBuildPath, fileHash, buildFileInputs, readBuildBytes, readBuildJson,
+  readBuildJsonSnapshot, readBuildText, verifyStableBuildBytes, writeBuildReceipt, writeJsonExclusive, spawnLoggedPhase,
+  validJobs, hashesMatch, safeAbsolutePath, isSha256, sha256Text, verifyCMakeCache: checkCMakeCache, runChecked, freshCanonicalOutput,
+  copyVerifiedFile, runCliMain, buildTree, hasControlChar } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
+const { isStaticArchive } = require("./native-audit");
 const { archiveName, archiveSha256, tarTool, sourceDirectories, amdgpulibCallsSource, llvmSourceSnapshot, verifyArchiveCatalog,
-  llvmCmakeModel, llvmAmdgpulibCallsCompileOptionsShim, verifyCmakeVersion, commandArguments, verifyLlvmHostCompileFlag } = require("./native-llvm-sdk");
+  verifyLlvmBuildPath, llvmCmakeModel, llvmAmdgpulibCallsCompileOptionsShim, verifyCmakeVersion, commandArguments,
+  verifyLlvmHostCompileFlag } = require("./native-llvm-sdk");
 
-const repo = path.resolve(__dirname, ".."), targetTriple = "x86_64-pc-windows-msvc", expectedStaticArchiveCount = 164;
+const repo = path.resolve(__dirname, ".."), expectedStaticArchiveCount = 164;
 const maximumCompileCommandsBytes = 256 << 20, sourceProjects = Object.freeze([ "llvm", "clang", "lld" ]);
-const recipeFiles = Object.freeze([ "scripts/build-native-windows-llvm-sdk.js", "scripts/build-native-windows-controller.js",
-  "scripts/build-source-inputs.js", "scripts/prepare-native-jit-toolchain.js", "scripts/native-jit-stages.js", "scripts/native-audit.js",
-  "scripts/native-llvm-sdk.js" ]);
+const producerFile = path.join(repo, "scripts/build-native-windows-llvm-sdk.js");
+const recipeHelpers = Object.freeze([ "scripts/build-native-windows-controller.js", "scripts/build-source-inputs.js",
+  "scripts/native-audit.js", "scripts/native-llvm-sdk.js" ].map(name => path.join(repo, name)));
 const phaseTimeout = 3600000;
+const hostAbi = Object.freeze({ CMAKE_C_COMPILER_TARGET: targetTriple, CMAKE_CXX_COMPILER_TARGET: targetTriple,
+  CMAKE_MSVC_RUNTIME_LIBRARY: "MultiThreaded", CMAKE_INCLUDE_SYSTEM_FLAG_C: "/external:I", CMAKE_INCLUDE_SYSTEM_FLAG_CXX: "/external:I" });
 const buildPhases = Object.freeze([
   Object.freeze({ name: "llvm-amdgpu", target: "lib/Target/AMDGPU/all" }),
   Object.freeze({ name: "llvm-nvptx", target: "lib/Target/NVPTX/all" }),
@@ -28,6 +33,48 @@ const buildPhases = Object.freeze([
   Object.freeze({ name: "clang", target: "tools/clang/clang-libraries" }),
   Object.freeze({ name: "lld", target: "tools/lld/lld-libraries" }),
 ]);
+
+/** Walk the explicitly selected compiler output tree without following symlinks. A checkpoint
+ * binds all bytes. A current admission needs names only, since its separately verified object
+ * and archive receipts already carry hashes. Keep the original path rules and diagnostics.
+ * @param {string} build @param {boolean} namesOnly */
+function compilerOutputInventory(build, namesOnly) {
+  const prefix = namesOnly ? "LLVM 21 build output" : "Compiler build";
+  /** @type {Record<string,string>} */ const files = {};
+  /** @type {string[]} */ const names = [];
+  let entries = 0, metadata = 0;
+  function enter(/** @type {string} */ _directory, /** @type {number} */ depth) {
+    ensure(depth <= 32, prefix + (namesOnly ? "" : " directory") + " nesting exceeds bounds");
+  }
+  for (const { entry, file, relative: name } of buildTree(build, { enter })) {
+    ensure(++entries <= 65536 && name.length <= 4096 && !(namesOnly ? /[\r\n\0]/.test(name) : hasControlChar(name)),
+      prefix + " inventory exceeds bounds");
+    if (entry.isDirectory()) { continue; }
+    ensure(entry.isFile() || entry.isSymbolicLink(), namesOnly ?
+      "LLVM 21 build output is not a file or directory" : "Compiler build output is not a regular file or link");
+    if (namesOnly) { names.push(name); continue; }
+    let value;
+    if (entry.isFile()) {
+      value = "mode:" + (fs.statSync(file).mode & 0o777).toString(8) + ":sha256:" + fileHash(file);
+    } else {
+      const link = fs.readlinkSync(file);
+      if (link.length > 4096 || hasControlChar(link)) { throw new Error("Invalid compiler output link"); }
+      value = "link:" + link;
+    }
+    metadata += Buffer.byteLength(name) + Buffer.byteLength(value) + 16;
+    ensure(metadata <= (6 << 20), "Compiler build metadata exceeds bounds");
+    files[name] = value;
+  }
+  return { files, names };
+}
+
+/** @param {string} build */
+function llvmBuildOutputs(build) {
+  ensure(path.isAbsolute(build) && fs.lstatSync(build).isDirectory(), "Select a real absolute compiler build directory");
+  const { files } = compilerOutputInventory(build, false);
+  ensure(Object.keys(files).length, "Compiler build output inventory is empty");
+  return files;
+}
 
 /** @typedef {{name: string, project: string, sourceDirectory: string, artifact: string, id: string, sources: number}} StaticTarget */
 /** @typedef {{name: string, target: string}} BuildPhase */
@@ -53,7 +100,7 @@ const literal = value => safeAbsolutePath(value, /[;"$`\\]/);
 /** Quote one value as a CMake bracket argument whose `=` run is longer than any `]=*]` inside it, so the value can
  * never close the bracket early. Shared with the COMGR and ACPP producers. @param {string} value */
 function cmake(value) {
-  checkBuild(typeof value === "string" && value.length <= 65536 && !/[\r\n\0]/.test(value),
+  ensure(typeof value === "string" && value.length <= 65536 && !/[\r\n\0]/.test(value),
     "Windows CMake values must be bounded literal strings");
   let equals = "==";
   for (const match of value.matchAll(/\](=*)\]/g)) {
@@ -64,12 +111,6 @@ function cmake(value) {
 
 /** @typedef {ReturnType<typeof validateWindowsLlvmSdkConfig>["windowsSdk"]} WindowsSdk */
 
-/** The target VFS includes only OS headers from the declared include roots. @param {WindowsSdk} sdk */
-function sdkHeaders(sdk) {
-  return [ ...vfsFiles(sdk.overlay) ].filter(([ name ]) => sdk.includeRoots.some(root =>
-    name.toLowerCase().startsWith(root.replace(/\/+$/, "").toLowerCase() + "/")));
-}
-
 function sdkOverlay(/** @type {ReturnType<typeof sdkHeaders>} */ virtual) {
   return JSON.stringify({ version: 0, "case-sensitive": false, "use-external-names": true,
     roots: virtual.map(([ name, file ]) => ({ type: "file", name, "external-contents": file })) });
@@ -78,7 +119,7 @@ function sdkOverlay(/** @type {ReturnType<typeof sdkHeaders>} */ virtual) {
 /** Preserve MSVC, UCRT and import library order for all three cross-builds. @param {WindowsSdk} sdk */
 function sdkLinkRules(sdk) {
   const links = [ "/MACHINE:X64", "/INCREMENTAL:NO", ...sdk.libraryRoots.map(root => '/LIBPATH:"' + root + '"') ],
-    linkFlags = links.join(" "), libraries = [ ...sdk.msvcLibraries, ...sdk.ucrtLibraries, ...sdk.importLibraries ];
+    linkFlags = links.join(" "), libraries = sdkLibraries(sdk);
   // Intel ignores -imsvc under -nostdinc. CMake joins /external:I to each explicit include directory.
   return { linkFlags, rules: windowsIntelRuleOverride(linkFlags, libraries),
     includes: "set(CMAKE_INCLUDE_SYSTEM_FLAG_C /external:I)\nset(CMAKE_INCLUDE_SYSTEM_FLAG_CXX /external:I)\n" };
@@ -140,68 +181,45 @@ function writeToolchain(plan, overlay) {
   fs.writeFileSync(plan.toolchainFile, plan.toolchain, { flag: "wx" });
 }
 
-/** @param {Map<string,string>} cache @param {Record<string,string>} expected @param {string} message */
-function verifyCacheValues(cache, expected, message) {
-  for (const [ name, value ] of Object.entries(expected)) {
-    if (cache.get(name) !== value) { throw new Error(message + name); }
-  }
-}
-
-/** `NAME:TYPE=value` entries of a CMakeCache.txt; comments and blank lines are skipped and a
- * repeated name keeps its last value. @param {string} text */
-function cmakeCacheValues(text) {
-  const values = new Map();
-  for (const line of text.split(/\r?\n/)) {
-    const entry = line.match(/^([^/#][^:]*):[^=]*=(.*)$/);
-    if (entry) { values.set(entry[1], entry[2]); }
-  }
-  return values;
-}
-
 /** Upper-cased `/switch` and `-switch` tokens of a compile command, for runtime-library audits. */
 function commandSwitches(/** @type {string} */ command) {
   const switches = /(?:^|[\s"])(\/(?:[A-Za-z][A-Za-z0-9_:+.=-]*)|-[A-Za-z][A-Za-z0-9_:+.=-]*)(?=[\s"]|$)/g;
   return [ ...command.matchAll(switches) ].map(match => (match[1] || "").toUpperCase());
 }
 
-/** Check each existing cache path component without following symlinks out of the Ninja tree.
- * @param {string} build @param {string} file @param {"file" | "directory"} finalKind @param {boolean} [optional] */
+/** Both downstream CMake projects build with a selected cross-compiler, without OpenMP.
+ * Each project has its own rules for repeated switches, generated sources and object paths.
+ * @param {any} entry @param {string} compiler @param {string} message */
+function hostCompileSwitches(entry, compiler, message) {
+  const command = entry?.command;
+  ensure(typeof command === "string" && typeof entry.file === "string" &&
+    typeof entry.output === "string" && typeof entry.directory === "string" &&
+    command.length <= (1 << 20) && !/[\r\n\0]/.test(command) &&
+    (command.startsWith(compiler + " ") || command.startsWith('"' + compiler + '" ')) &&
+    command.includes("--target=" + targetTriple) && !/libgomp/i.test(command), message);
+  const switches = commandSwitches(command);
+  ensure(!switches.some(flag => flag.startsWith("-FOPENMP") || flag.startsWith("/OPENMP")), message);
+  return switches;
+}
+
+/** @param {string} build @param {string} file @param {"file" | "directory"} finalKind @param {boolean} [optional] */
 function verifyWindowsBuildPath(build, file, finalKind, optional = false) {
-  const root = fs.realpathSync(build);
-  checkBuild(root === build && path.resolve(file) === file && containsBuildPath(build, file),
-    "Windows LLVM build path escaped or aliased its selected tree: " + file);
-  const parts = path.relative(build, file).split(path.sep); let current = build;
-  for (const [ index, part ] of parts.entries()) {
-    current = path.join(current, part);
-    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
-    if (!stat) {
-      if (optional) { return false; }
-      throw new Error("Windows LLVM build path is missing: " + file);
-    }
-    const final = index === parts.length - 1;
-    if (stat.isSymbolicLink() || (finalKind === "directory" || !final) && !stat.isDirectory() || final && finalKind === "file" && !stat.isFile()) {
-      throw new Error("Windows LLVM build path is not a regular in-tree " + (final ? finalKind : "directory") + ": " + file);
-    }
-  }
-  if (!containsBuildPath(root, fs.realpathSync(file))) { throw new Error("Windows LLVM build path resolves outside its selected tree: " + file); }
-  return true;
+  return verifyLlvmBuildPath(build, file, finalKind, optional, "Windows LLVM");
 }
 
 /** @param {string} directory @param {string} label @param {boolean} [ownerOnly] */
 function verifyWindowsPrivateDirectory(directory, label, ownerOnly = false) {
-  const stat = fs.lstatSync(directory, { throwIfNoEntry: false }), uid = typeof process.getuid === "function" ? process.getuid() : -1;
-  if (!stat || stat.isSymbolicLink() || !stat.isDirectory() || fs.realpathSync(directory) !== directory || stat.uid !== uid ||
-      (stat.mode & (ownerOnly ? 0o077 : 0o022)) !== 0) {
-    throw new Error("Windows LLVM cache " + label + " must be a canonical, privately owned directory");
-  }
+  const stat = existingEntry(directory), uid = typeof process.getuid === "function" ? process.getuid() : -1;
+  ensure(stat && !stat.isSymbolicLink() && stat.isDirectory() && fs.realpathSync(directory) === directory && stat.uid === uid &&
+    (stat.mode & (ownerOnly ? 0o077 : 0o022)) === 0,
+  "Windows LLVM cache " + label + " must be a canonical, privately owned directory");
 }
 
 /** Re-derive the source/build layout before any read from a recorded build path. @param {ReturnType<typeof windowsLlvmSdkPlan>} plan */
 function verifyWindowsCacheRoots(plan) {
-  if (!literal(plan.output) || path.normalize(plan.output) !== plan.output || plan.source !== path.join(plan.output, "source") ||
-      plan.build !== path.join(plan.output, "build") || [ repo, plan.archive, ...Object.values(plan.tools) ].some(input => buildPathsOverlap(input, plan.output))) {
-    throw new Error("Windows LLVM build roots do not match their recorded generation");
-  }
+  ensure(literal(plan.output) && path.normalize(plan.output) === plan.output && plan.source === path.join(plan.output, "source") &&
+    plan.build === path.join(plan.output, "build") && ![ repo, plan.archive, ...Object.values(plan.tools) ].some(input => buildPathsOverlap(input, plan.output)),
+  "Windows LLVM build roots do not match their recorded generation");
   verifyWindowsPrivateDirectory(plan.output, "generation output", true);
   verifyWindowsPrivateDirectory(plan.source, "source"); verifyWindowsPrivateDirectory(plan.build, "build");
   verifyWindowsConfiguration(plan);
@@ -219,7 +237,7 @@ function verifyWindowsConfiguration(/** @type {ReturnType<typeof windowsLlvmSdkP
 
 /** Bind the host-only source hook to the selected generation root. @param {ReturnType<typeof windowsLlvmSdkPlan>} plan */
 function verifyWindowsSourceOptionsFile(plan) {
-  checkBuild(plan.sourceOptionsFile === path.join(plan.output, "llvm-host-source-options.cmake") &&
+  ensure(plan.sourceOptionsFile === path.join(plan.output, "llvm-host-source-options.cmake") &&
     plan.sourceOptionsText === llvmAmdgpulibCallsCompileOptionsShim(plan.source),
   "Windows LLVM source-options hook differs from the frozen plan");
   return { path: plan.sourceOptionsFile, sha256: verifyStableBuildBytes(plan.sourceOptionsFile,
@@ -234,31 +252,23 @@ function windowsBuildInputsCurrent(expected) { return isDeepStrictEqual(expected
  * @param {string} output @param {{cmake: string, ninja: string}} tools @param {number} jobs */
 function windowsLlvmSdkPlan(descriptor, archive, output, tools, jobs) {
   const config = validateWindowsLlvmSdkConfig(descriptor), { windowsSdk, tools: selected } = config;
-  if (!tools || !hasExactBuildFields(tools, [ "cmake", "ninja" ]) ||
-      ![ archive, output, tools.cmake, tools.ninja, selected.clangCl, selected.lldLink, selected.llvmNm, tarTool,
-        selected.clangResourceInclude, windowsSdk.overlay, windowsSdk.sourceRoot, ...windowsSdk.includeRoots,
-        ...windowsSdk.libraryRoots, ...windowsSdk.msvcLibraries, ...windowsSdk.ucrtLibraries ].every(literal) ||
-      path.basename(archive) !== archiveName || path.normalize(output) !== output || !validJobs(jobs)) {
-    throw new Error("Windows LLVM 21 SDK needs the pinned source, explicit tools/roots and jobs in 1..16");
-  }
-  const generatedRoot = output, source = path.join(output, "source"), archiveCopy = path.join(output, archiveName);
-  const utilityRoot = path.dirname(selected.llvmNm), build = path.join(output, "build"),
-    overlay = path.join(generatedRoot, "windows-sdk-vfs.json"),
-    sourceOptionsFile = path.join(generatedRoot, "llvm-host-source-options.cmake"),
+  ensure(tools && hasExactBuildFields(tools, [ "cmake", "ninja" ]) &&
+    [ archive, output, tools.cmake, tools.ninja, selected.clangCl, selected.lldLink, selected.llvmNm, tarTool,
+      ...sdkCompilerInputs(config) ].every(literal) &&
+    path.basename(archive) === archiveName && path.normalize(output) === output && validJobs(jobs),
+  "Windows LLVM 21 SDK needs the pinned source, explicit tools/roots and jobs in 1..16");
+  const source = path.join(output, "source"), archiveCopy = path.join(output, archiveName);
+  const { build, overlay, ruleOverride, toolchainFile } = hostBuildPaths(output);
+  const utilityRoot = path.dirname(selected.llvmNm), sourceOptionsFile = path.join(output, "llvm-host-source-options.cmake"),
     sourceOptionsText = llvmAmdgpulibCallsCompileOptionsShim(source);
-  const ruleOverride = path.join(generatedRoot, "intel-link-rules.cmake"), toolchainFile = path.join(generatedRoot, "toolchain.cmake");
-  const nativeTools = /** @type {Record<"llvm-lib" | "llvm-ranlib" | "llvm-rc" | "llvm-ml" | "llvm-tblgen" | "clang-tblgen", string>} */
-    (Object.fromEntries([ "llvm-lib", "llvm-ranlib", "llvm-rc", "llvm-ml", "llvm-tblgen", "clang-tblgen" ]
-      .map(name => [ name, path.join(utilityRoot, name) ])));
-  const compilerTools = { CMAKE_C_COMPILER: selected.clangCl, CMAKE_CXX_COMPILER: selected.clangCl,
-    CMAKE_LINKER: selected.lldLink, CMAKE_AR: nativeTools["llvm-lib"], CMAKE_RANLIB: nativeTools["llvm-ranlib"],
+  const nativeTools = nativeToolPaths(utilityRoot, "llvm-lib", "llvm-ranlib", "llvm-rc", "llvm-ml", "llvm-tblgen", "clang-tblgen");
+  const compilerTools = { ...hostCompilerTools(selected, nativeTools),
     CMAKE_RC_COMPILER: nativeTools["llvm-rc"], CMAKE_ASM_MASM_COMPILER: nativeTools["llvm-ml"] };
   const { linkFlags: links, rules, includes } = sdkLinkRules(windowsSdk), ruleOverrideText = rules + includes,
     virtual = sdkHeaders(windowsSdk);
   if (!virtual.length) { throw new Error("Windows LLVM 21 needs mapped OS SDK headers"); }
   const overlayText = sdkOverlay(virtual);
-  const includeFlags = [ "--target=" + targetTriple, "/MT", "/Gy", "/Gw", "-nostdinc", "-I" + selected.clangResourceInclude,
-    "-Xclang", "-ivfsoverlay", "-Xclang", overlay, ...windowsSdk.includeRoots.map(root => "-I" + root) ];
+  const includeFlags = [ "--target=" + targetTriple, "/MT", "/Gy", "/Gw", ...sdkIncludeFlags(config, overlay) ];
   const compiler = compilerSettings(compilerTools, ruleOverride, includeFlags);
   const toolchain = [ "set(CMAKE_SYSTEM_NAME Windows)", "set(CMAKE_SYSTEM_PROCESSOR AMD64)", "set(CMAKE_SYSTEM_VERSION 10.0)",
     "set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)", `set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded CACHE STRING ${cmake("")} FORCE)`,
@@ -273,7 +283,7 @@ function windowsLlvmSdkPlan(descriptor, archive, output, tools, jobs) {
     ...linkerSettings(links, utilityRoot, windowsSdk.sourceRoot, "llvm") ].join("\n");
   // MinSizeRel limits embedded compiler-host LLVM only; Core/mining code and device kernels are separate lanes, and JIT performance still needs qualification.
   const definitions = [ "-DCMAKE_TOOLCHAIN_FILE=" + toolchainFile, "-DCMAKE_MAKE_PROGRAM=" + tools.ninja,
-    "-DCMAKE_BUILD_TYPE=MinSizeRel", "-DCMAKE_INSTALL_PREFIX=" + path.join(generatedRoot, "unused-install-prefix"),
+    "-DCMAKE_BUILD_TYPE=MinSizeRel", "-DCMAKE_INSTALL_PREFIX=" + path.join(output, "unused-install-prefix"),
     "-DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=" + sourceOptionsFile,
     "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DCMAKE_SUPPRESS_REGENERATION=ON",
     "-DLLVM_ENABLE_PROJECTS=clang;lld", "-DLLVM_TARGETS_TO_BUILD=AMDGPU;NVPTX;X86",
@@ -310,23 +320,21 @@ function llvmStaticArchiveTargets(build, source) {
     // File API lists configured tools even when they are excluded from every requested aggregate. Admit only static
     // libraries here; the output audit rejects PE tools/DLLs if one actually enters the selected build closure.
     if (target.type !== "STATIC_LIBRARY") { continue; }
-    if (typeof target.name !== "string" || !/^[A-Za-z0-9_.+-]{1,160}$/.test(target.name) ||
-        !Array.isArray(target.artifacts) || target.artifacts.length !== 1 || typeof target.artifacts[0]?.path !== "string") {
-      throw new Error("Invalid LLVM 21 static target artifact");
-    }
+    ensure(typeof target.name === "string" && /^[A-Za-z0-9_.+-]{1,160}$/.test(target.name) &&
+      Array.isArray(target.artifacts) && target.artifacts.length === 1 && typeof target.artifacts[0]?.path === "string",
+    "Invalid LLVM 21 static target artifact");
     const artifact = path.isAbsolute(target.artifacts[0].path) ? target.artifacts[0].path : path.resolve(modelBuild, target.artifacts[0].path);
     if (!containsBuildPath(buildRoot, artifact) || !artifact.endsWith(".lib")) { throw new Error("LLVM 21 target is not a static COFF archive: " + artifact); }
     targets.push({ name: target.name, project, sourceDirectory: targetSource, artifact, id,
       sources: Array.isArray(target.sources) ? target.sources.length : 0 });
   }
   targets.sort((a, b) => a.project.localeCompare(b.project) || a.artifact.localeCompare(b.artifact));
-  if (!targets.length || targets.length > 512 || new Set(targets.map(row => row.name)).size !== targets.length ||
-      new Set(targets.map(row => row.artifact)).size !== targets.length || sourceProjects.some(project => !targets.some(row => row.project === project))) {
-    throw new Error("LLVM 21 static target inventory is incomplete or ambiguous");
-  }
+  ensure(targets.length && targets.length <= 512 && new Set(targets.map(row => row.name)).size === targets.length &&
+    new Set(targets.map(row => row.artifact)).size === targets.length && !sourceProjects.some(project => !targets.some(row => row.project === project)),
+  "LLVM 21 static target inventory is incomplete or ambiguous");
   for (const backend of [ "AMDGPU", "NVPTX", "X86" ]) {
     const backendRoot = path.join(sourceRoot, "llvm", "lib", "Target", backend);
-    checkBuild(targets.some(row => row.project === "llvm" && containsBuildPath(backendRoot, row.sourceDirectory)),
+    ensure(targets.some(row => row.project === "llvm" && containsBuildPath(backendRoot, row.sourceDirectory)),
       "LLVM 21 static target inventory omitted the " + backend + " backend");
   }
   return targets;
@@ -337,7 +345,7 @@ function verifyBuildPhases(/** @type {string} */ build) {
   const file = path.join(build, "build.ninja"), bytes = readBuildBytes(file, 64 << 20);
   const targets = new Set(bytes.toString("utf8").split(/\r?\n/).map(line => line.match(/^build ([^ :]+):/)?.[1]).filter(Boolean));
   for (const phase of buildPhases) { if (!targets.has(phase.target)) { throw new Error("CMake omitted LLVM 21 phase target: " + phase.target); } }
-  return { buildNinjaSha256: createHash("sha256").update(bytes).digest("hex"), phases: buildPhases.map(phase => ({ ...phase })) };
+  return { buildNinjaSha256: sha256Text(bytes), phases: buildPhases.map(phase => ({ ...phase })) };
 }
 
 /** Require the compiler-generated host option on only the AMDGPU library helper TU. */
@@ -351,25 +359,28 @@ function verifyWindowsLlvmCompileCommands(/** @type {string} */ build, /** @type
     const directory = fs.realpathSync(directoryPath);
     if (!containsBuildPath(buildRoot, directory)) { throw new Error("LLVM compile command directory escaped its build tree"); }
     const sourceFile = path.resolve(directory, filePath);
-    checkBuild(containsBuildPath(sourceRoot, sourceFile) || containsBuildPath(buildRoot, sourceFile),
+    ensure(containsBuildPath(sourceRoot, sourceFile) || containsBuildPath(buildRoot, sourceFile),
       "LLVM compile command references a source outside its frozen trees");
     const actualSource = fs.realpathSync(sourceFile);
-    checkBuild(containsBuildPath(sourceRoot, actualSource) || containsBuildPath(buildRoot, actualSource),
+    ensure(containsBuildPath(sourceRoot, actualSource) || containsBuildPath(buildRoot, actualSource),
       "LLVM compile command source escaped its frozen trees");
     return actualSource;
   });
   return { hostSourceFlag, compileCommands: { path: file, sha256, count: hostSourceFlag.compileCommands }};
 }
 
-/** Read the COFF machine field, including the standard bigobj header variant. @param {string} file */
-function coffObjectMachine(file) {
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK), header = Buffer.alloc(20);
-  try {
-    if (!fs.fstatSync(fd).isFile() || fs.readSync(fd, header, 0, header.length, 0) !== header.length) { return null; }
-    const machine = header.readUInt16LE(0);
-    if (machine === 0x8664) { return machine; }
-    return machine === 0 && header.readUInt16LE(2) === 0xffff && header.readUInt16LE(6) === 0x8664 ? 0x8664 : null;
-  } finally { fs.closeSync(fd); }
+/** Standalone objects and archive members use the same x64 machine field, including bigobj.
+ * @param {number} fd @param {number} offset */
+function x64CoffHeader(fd, offset) {
+  const header = Buffer.alloc(20);
+  if (fs.readSync(fd, header, 0, header.length, offset) !== header.length) { return false; }
+  const machine = header.readUInt16LE(0);
+  return machine === 0x8664 || machine === 0 && header.readUInt16LE(2) === 0xffff && header.readUInt16LE(6) === 0x8664;
+}
+
+function x64CoffObject(/** @type {string} */ file) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try { return fs.fstatSync(fd).isFile() && x64CoffHeader(fd, 0); } finally { fs.closeSync(fd); }
 }
 
 function buildPath(/** @type {string} */ build, /** @type {string} */ directory, /** @type {string} */ value) {
@@ -410,20 +421,18 @@ function auditCompileCommands(compileCommands, compiler, build, source, objectCl
     const language = extension === ".asm" ? "ASM_MASM" : [ ".c", ".m" ].includes(extension) ? "C" :
       [ ".cc", ".cpp", ".cxx", ".c++", ".mm" ].includes(extension) ? "CXX" : "";
     if (!language) { throw new Error("LLVM 21 compile command uses an unsupported source language: " + sourceFile); }
-    if (!args.some(arg => arg === sourceFile || (!arg.startsWith("-") && path.resolve(directory, arg) === sourceFile)) ||
-        path.resolve(directory, commandOutput(args)) !== output) {
-      throw new Error("LLVM 21 compile command has the wrong source or object output");
-    }
+    ensure(args.some(arg => arg === sourceFile || (!arg.startsWith("-") && path.resolve(directory, arg) === sourceFile)) &&
+      path.resolve(directory, commandOutput(args)) === output,
+    "LLVM 21 compile command has the wrong source or object output");
     if (language !== "ASM_MASM") {
       const target = args.some((arg, index) => arg === "--target=" + targetTriple || arg === "--target" && args[index + 1] === targetTriple);
-      if (args[0] !== compiler || !target || !args.some(arg => /^\/MTd?$/i.test(arg)) ||
-          args.some(arg => /^\/(?:MD|MDd)$/i.test(arg)) || args.some(arg => arg === "-isystem" || arg.startsWith("-isystem") || arg === "-imsvc" || arg.startsWith("-imsvc"))) {
-        throw new Error("LLVM 21 compile command has the wrong compiler, Windows ABI or system include flag");
-      }
+      ensure(args[0] === compiler && target && args.some(arg => /^\/MTd?$/i.test(arg)) &&
+        !args.some(arg => /^\/(?:MD|MDd)$/i.test(arg)) && !args.some(arg => arg === "-isystem" || arg.startsWith("-isystem") || arg === "-imsvc" || arg.startsWith("-imsvc")),
+      "LLVM 21 compile command has the wrong compiler, Windows ABI or system include flag");
       for (let index = 0; index < args.length; index++) {
         const arg = args[index] || "";
         if (/^\/external:I$/i.test(arg)) {
-          checkBuild(path.isAbsolute(args[index + 1] || ""), "LLVM 21 external include path is malformed");
+          ensure(path.isAbsolute(args[index + 1] || ""), "LLVM 21 external include path is malformed");
         } else if (/^\/external:I/i.test(arg) && !path.isAbsolute(arg.slice(11))) {
           throw new Error("LLVM 21 external include path is malformed");
         }
@@ -431,25 +440,23 @@ function auditCompileCommands(compileCommands, compiler, build, source, objectCl
       if (language === "CXX" && (!args.includes("/EHsc") || !args.includes("/GR"))) { throw new Error("LLVM 21 C++ compile command omitted exceptions or RTTI"); }
     }
     if (Object.hasOwn(commands, output)) { throw new Error("LLVM 21 compile command output is duplicated"); }
-    const commandSha256 = createHash("sha256").update(JSON.stringify(args)).digest("hex");
-    const commandCompiler = args[0] || "";
-    if (!commandCompiler) { throw new Error("LLVM 21 compile command omitted its compiler"); }
+    const commandSha256 = sha256Text(JSON.stringify(args)), commandCompiler = args[0] || "";
+    ensure(commandCompiler, "LLVM 21 compile command omitted its compiler");
     commands[output] = { source: sourceFile, output, compiler: language === "ASM_MASM" ? commandCompiler : compiler,
       compilerIdentity: language === "ASM_MASM" ? "LLVM llvm-ml" : "IntelLLVM", language, commandSha256,
-      abiSha256: createHash("sha256").update(JSON.stringify({ compiler: language === "ASM_MASM" ? commandCompiler : compiler,
+      abiSha256: sha256Text(JSON.stringify({ compiler: language === "ASM_MASM" ? commandCompiler : compiler,
         compilerIdentity: language === "ASM_MASM" ? "LLVM llvm-ml" : "IntelLLVM", targetTriple,
         runtime: "MultiThreaded", language, exceptions: language === "CXX", rtti: language === "CXX",
-        mode: language === "ASM_MASM" ? "x64" : undefined, objectFormat: language === "ASM_MASM" ? "COFF" : undefined })).digest("hex") };
+        mode: language === "ASM_MASM" ? "x64" : undefined, objectFormat: language === "ASM_MASM" ? "COFF" : undefined })) };
   }
   /** @type {typeof commands[string][]} */ const objects = [], missing = [];
   for (const output of [ ...new Set(objectClosure.map(file => path.resolve(file))) ].sort()) {
     const command = commands[output];
     if (!command) { missing.push(output); continue; }
-    const object = fs.lstatSync(output, { throwIfNoEntry: false });
-    if (!object?.isFile() || object.isSymbolicLink() || object.size < 20 ||
-        !containsBuildPath(buildRoot, fs.realpathSync(output)) || (command.language !== "ASM_MASM" && coffObjectMachine(output) !== 0x8664)) {
-      throw new Error("LLVM 21 x64 COFF object is missing or invalid: " + output);
-    }
+    const object = existingEntry(output);
+    ensure(object && isPlainFile(object) && object.size >= 20 &&
+      containsBuildPath(buildRoot, fs.realpathSync(output)) && (command.language === "ASM_MASM" || x64CoffObject(output)),
+    "LLVM 21 x64 COFF object is missing or invalid: " + output);
     if (command.language !== "ASM_MASM") { objects.push({ ...command, sha256: fileHash(output), bytes: object.size }); }
   }
   return { sha256, count: entries.length, commands, objects, missing };
@@ -459,8 +466,9 @@ function auditCompileCommands(compileCommands, compiler, build, source, objectCl
 function queryNinjaArchiveObjects(ninja, build, artifact) {
   const target = path.relative(build, artifact).split(path.sep).join("/");
   if (!target || target.startsWith("../") || path.isAbsolute(target)) { throw new Error("LLVM 21 archive escaped its Ninja build root"); }
-  const result = spawnSync(ninja, [ "-C", build, "-t", "query", target ], { encoding: "utf8", timeout: 30000, maxBuffer: 32 << 20 });
-  if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string") { throw new Error("LLVM 21 Ninja archive query failed: " + target, { cause: result.error }); }
+  const result = runChecked(ninja, [ "-C", build, "-t", "query", target ], { timeout: 30000, maxBuffer: 32 << 20 },
+    "LLVM 21 Ninja archive query failed: " + target);
+  ensure(typeof result.stdout === "string", "LLVM 21 Ninja archive query failed: " + target);
   const lines = result.stdout.split(/\r?\n/);
   if (lines[0] !== target + ":") { throw new Error("LLVM 21 Ninja query returned another target: " + target); }
   const members = []; let inputs = false;
@@ -495,11 +503,8 @@ function verifyCoffArchive(/** @type {string} */ archive) {
       if (name !== "/" && name !== "//" && name !== "/SYM64/" && !name.startsWith("__.SYMDEF")) {
         let offset = data, objectBytes = length;
         if (name.startsWith("#1/")) { const prefix = Number(name.slice(3)); if (!Number.isSafeInteger(prefix) || prefix < 1 || prefix >= length) { throw new Error("Malformed extended COFF archive name"); } offset += prefix; objectBytes -= prefix; }
-        const object = Buffer.alloc(20);
-        if (objectBytes < object.length || fs.readSync(fd, object, 0, object.length, offset) !== object.length ||
-            (object.readUInt16LE(0) !== 0x8664 && !(object.readUInt16LE(0) === 0 && object.readUInt16LE(2) === 0xffff && object.readUInt16LE(6) === 0x8664))) {
-          throw new Error("LLVM 21 archive contains a non-x64-COFF member: " + name);
-        }
+        ensure(objectBytes >= 20 && x64CoffHeader(fd, offset),
+          "LLVM 21 archive contains a non-x64-COFF member: " + name);
         members++;
       }
       position = data + length + (length & 1);
@@ -512,40 +517,37 @@ function verifyCoffArchive(/** @type {string} */ archive) {
 /** Verify an assembler object against the exact Ninja edge and 64-bit llvm-ml command.
  * @param {string} ninja @param {string} build @param {string} sourceRoot @param {string} output @param {string} compiler */
 function auditNinjaAssemblyObject(ninja, build, sourceRoot, output, compiler) {
-  const target = path.relative(build, output).split(path.sep).join("/");
-  const query = spawnSync(ninja, [ "-C", build, "-t", "query", target ], { encoding: "utf8", timeout: 30000, maxBuffer: 4 << 20 });
-  if (query.error || query.signal || query.status !== 0) { throw new Error("LLVM 21 MASM object graph query failed: " + target, { cause: query.error }); }
+  const target = path.relative(build, output).split(path.sep).join("/"),
+    query = runChecked(ninja, [ "-C", build, "-t", "query", target ], { timeout: 30000, maxBuffer: 4 << 20 },
+      "LLVM 21 MASM object graph query failed: " + target);
   const lines = String(query.stdout).split(/\r?\n/), rule = lines.find(line => line.startsWith("  input: "))?.slice(9) || "";
   const source = lines.slice(lines.indexOf(lines.find(line => line.startsWith("  input: ")) || "") + 1)
     .map(line => line.trim()).find(value => value.endsWith(".asm") && !value.startsWith("||")) || "";
-  if (lines[0] !== target + ":" || !rule.startsWith("ASM_MASM_COMPILER") || !path.isAbsolute(source) ||
-      !containsBuildPath(fs.realpathSync(sourceRoot), source)) { throw new Error("LLVM 21 object is not a frozen-source MASM edge: " + target); }
-  const result = spawnSync(ninja, [ "-C", build, "-t", "commands", target ], { encoding: "utf8", timeout: 30000, maxBuffer: 4 << 20 });
-  if (result.error || result.signal || result.status !== 0) { throw new Error("LLVM 21 MASM command query failed: " + target, { cause: result.error }); }
-  const commands = String(result.stdout).split(/\r?\n/).filter(line => /(?:^|\/)llvm-ml(?:\s|$)/.test(line));
-  if (commands.length !== 1) { throw new Error("LLVM 21 MASM object has an ambiguous llvm-ml command: " + target); }
-  const [ command ] = commands;
-  if (!command) { throw new Error("LLVM 21 MASM object omitted its llvm-ml command: " + target); }
-  const args = commandArguments(command);
-  if (!args[0]) { throw new Error("LLVM 21 MASM command omitted llvm-ml: " + target); }
-  const compilerReal = fs.realpathSync(compiler), selectedReal = fs.realpathSync(args[0] || ""), outputFlag = args.indexOf("-Fo");
+  ensure(lines[0] === target + ":" && rule.startsWith("ASM_MASM_COMPILER") && path.isAbsolute(source) &&
+    containsBuildPath(fs.realpathSync(sourceRoot), source), "LLVM 21 object is not a frozen-source MASM edge: " + target);
+  const result = runChecked(ninja, [ "-C", build, "-t", "commands", target ], { timeout: 30000, maxBuffer: 4 << 20 },
+    "LLVM 21 MASM command query failed: " + target);
+  const commands = String(result.stdout).split(/\r?\n/).filter(line => /(?:^|\/)llvm-ml(?:\s|$)/.test(line)), [ command ] = commands;
+  ensure(commands.length === 1 && command, "LLVM 21 MASM object has an ambiguous llvm-ml command: " + target);
+  const args = commandArguments(command || ""), compilerArg = args[0] || "";
+  ensure(compilerArg, "LLVM 21 MASM command omitted llvm-ml: " + target);
+  const compilerReal = fs.realpathSync(compiler), selectedReal = fs.realpathSync(compilerArg), outputFlag = args.indexOf("-Fo");
   const emitted = outputFlag >= 0 ? args[outputFlag + 1] || "" : commandOutput(args);
-  if (selectedReal !== compilerReal || !(args.includes("--m64") || args.includes("-m64")) ||
-      !(args.includes("-c") || args.includes("/c")) || !emitted || path.resolve(build, emitted) !== output || !args.includes(source)) {
-    throw new Error("LLVM 21 MASM command has the wrong compiler, x64 mode or object output: " + target);
-  }
+  ensure(selectedReal === compilerReal && (args.includes("--m64") || args.includes("-m64")) &&
+    (args.includes("-c") || args.includes("/c")) && emitted && path.resolve(build, emitted) === output && args.includes(source),
+  "LLVM 21 MASM command has the wrong compiler, x64 mode or object output: " + target);
   const stat = fs.statSync(output);
-  if (!stat.isFile() || stat.size < 20 || coffObjectMachine(output) !== 0x8664) { throw new Error("LLVM 21 MASM x64 COFF object is missing or invalid: " + output); }
-  return { source, output, sha256: fileHash(output), bytes: stat.size, compiler: args[0], compilerIdentity: "LLVM llvm-ml",
-    commandSha256: createHash("sha256").update(JSON.stringify(args)).digest("hex"),
-    abiSha256: createHash("sha256").update(JSON.stringify({ compiler: args[0], compilerIdentity: "LLVM llvm-ml", targetTriple, mode: "x64", objectFormat: "COFF" })).digest("hex") };
+  ensure(stat.isFile() && stat.size >= 20 && x64CoffObject(output), "LLVM 21 MASM x64 COFF object is missing or invalid: " + output);
+  return { source, output, sha256: fileHash(output), bytes: stat.size, compiler: compilerArg, compilerIdentity: "LLVM llvm-ml",
+    commandSha256: sha256Text(JSON.stringify(args)),
+    abiSha256: sha256Text(JSON.stringify({ compiler: compilerArg, compilerIdentity: "LLVM llvm-ml", targetTriple, mode: "x64", objectFormat: "COFF" })) };
 }
 
 /** Derive the exact object closure from selected Ninja archive edges and bind every object to
  * its CMake command (or separate x64 llvm-ml edge) and every archive to COFF.
- * @param {string} ninja @param {string} build @param {string} source @param {string} compiler
- * @param {string} masm @param {string} compileCommands @param {StaticTarget[]} targets */
-function auditWindowsLlvmArchives(ninja, build, source, compiler, masm, compileCommands, targets) {
+ * @param {ReturnType<typeof windowsLlvmSdkPlan>} plan @param {StaticTarget[]} targets */
+function auditWindowsLlvmArchives(plan, targets) {
+  const { build, source, tools: { ninja }} = plan;
   if (!targets.length || targets.length > 512) { throw new Error("LLVM 21 static archive inventory is empty or excessive"); }
   verifyWindowsTargetPaths(build, targets);
   const buildRoot = fs.realpathSync(build), archiveInputs = new Map();
@@ -556,23 +558,24 @@ function auditWindowsLlvmArchives(ninja, build, source, compiler, masm, compileC
     archiveInputs.set(target.artifact, queryNinjaArchiveObjects(ninja, build, target.artifact));
   }
   const closure = [ ...new Set([ ...archiveInputs.values() ].flat()) ].sort();
-  const compile = auditCompileCommands(compileCommands, compiler, build, source, closure);
-  if (compile.missing.length || compile.objects.length + closure.filter(file => compile.commands[file]?.language === "ASM_MASM").length !== closure.length) {
-    throw new Error("LLVM 21 archive object closure is not completely represented in compile_commands.json");
-  }
+  const compileCommands = path.join(build, "compile_commands.json");
+  const compile = auditCompileCommands(compileCommands, plan.compilerTools.CMAKE_C_COMPILER, build, source, closure);
+  const assembly = closure.filter(file => compile.commands[file]?.language === "ASM_MASM");
+  ensure(!compile.missing.length && compile.objects.length + assembly.length === closure.length,
+    "LLVM 21 archive object closure is not completely represented in compile_commands.json");
   const objects = new Map(compile.objects.map(row => [ row.output, row ]));
-  for (const output of closure.filter(file => compile.commands[file]?.language === "ASM_MASM")) {
+  for (const output of assembly) {
     const command = compile.commands[output];
     if (!command) { throw new Error("LLVM 21 MASM object is missing its compiler command: " + output); }
-    const row = auditNinjaAssemblyObject(ninja, build, source, output, masm);
-    checkBuild(row.source === command.source && row.output === command.output,
+    const row = auditNinjaAssemblyObject(ninja, build, source, output, plan.nativeTools["llvm-ml"]);
+    ensure(row.source === command.source && row.output === command.output,
       "LLVM 21 MASM Ninja edge disagrees with compile_commands.json: " + output);
     objects.set(output, { ...row, language: "ASM_MASM" });
   }
   if (objects.size !== closure.length) { throw new Error("LLVM 21 archive object closure has duplicate or unverified commands"); }
   const archives = targets.map(target => {
     const file = target.artifact, stat = fs.lstatSync(file);
-    checkBuild(stat.isFile() && !stat.isSymbolicLink() && containsBuildPath(buildRoot, fs.realpathSync(file)),
+    ensure(isPlainFile(stat) && containsBuildPath(buildRoot, fs.realpathSync(file)),
       "LLVM 21 static archive is missing or escaped its build tree: " + file);
     const proof = verifyCoffArchive(file), members = archiveInputs.get(file);
     return { ...target, sha256: proof.sha256, bytes: stat.size, members: proof.members,
@@ -587,30 +590,46 @@ function auditWindowsLlvmArchives(ninja, build, source, compiler, masm, compileC
     archives, objects: objectRows };
 }
 
+/** Shared IntelLLVM CMake compiler-identity check for Windows host cross-builds.
+ * @param {string} build @param {string} label
+ * @param {{maxBytes?: number, withVersion?: boolean, verifyPath?: typeof verifyWindowsBuildPath}} [options] */
+function verifyIntelCmakeCompiler(build, label, { maxBytes = 1 << 20, withVersion = false, verifyPath } = {}) {
+  return cmakeCompilerIdentities(build, maxBytes,
+    (language, invalid) => invalid ? "Invalid or excessive build receipt: " + invalid : label + " CMake omitted its " + language + " compiler identity",
+    (language, file, text) => {
+      const id = text.match(new RegExp(`set\\(CMAKE_${language}_COMPILER_ID "([^"]+)"\\)`))?.[1];
+      const version = text.match(new RegExp(`set\\(CMAKE_${language}_COMPILER_VERSION "([^"]+)"\\)`))?.[1];
+      ensure(id === "IntelLLVM" && (!withVersion || /^2026\.2(?:\.|$)/.test(version || "")),
+        withVersion ? label + " must use actual IntelLLVM 2026.2 for " + language :
+          label + " CMake compiler is not the selected IntelLLVM driver");
+      return withVersion ? { file, id, version } : file;
+    }, verifyPath);
+}
+
 /** @param {string} build @returns {{c: string, cxx: string}} */
 function verifyIntelCompilerIdentity(build) {
-  return cmakeCompilerIdentities(build, 2 << 20,
-    (language, invalid) => invalid ? "Invalid or excessive build receipt: " + invalid : "LLVM 21 CMake omitted its " + language + " compiler identity",
-    (language, file, text) => {
-      checkBuild(text.includes(`set(CMAKE_${language}_COMPILER_ID "IntelLLVM")`),
-        "LLVM 21 CMake compiler is not the selected IntelLLVM driver");
-      return file;
-    }, verifyWindowsBuildPath);
+  return /** @type {{c: string, cxx: string}} */ (verifyIntelCmakeCompiler(build, "LLVM 21",
+    { maxBytes: 2 << 20, verifyPath: verifyWindowsBuildPath }));
+}
+
+/** Keep the same required compiler, link and runtime cache entries across the two COFF library builds.
+ * @param {{tools:{ninja:string}, compilerTools:ReturnType<typeof hostCompilerTools>}} plan */
+function hostCacheSettings(plan) {
+  const { CMAKE_C_COMPILER, CMAKE_CXX_COMPILER, CMAKE_LINKER, CMAKE_AR, CMAKE_RANLIB } = plan.compilerTools;
+  return { CMAKE_C_COMPILER, CMAKE_CXX_COMPILER, CMAKE_LINKER, CMAKE_AR, CMAKE_RANLIB,
+    CMAKE_MAKE_PROGRAM: plan.tools.ninja, ...hostAbi };
 }
 
 function verifyCMakeCache(/** @type {string} */ build, /** @type {ReturnType<typeof windowsLlvmSdkPlan>} */ plan) {
-  const file = path.join(build, "CMakeCache.txt"), values = cmakeCacheValues(readBuildText(file, 2 << 20));
-  const expected = { CMAKE_C_COMPILER: plan.compilerTools.CMAKE_C_COMPILER, CMAKE_CXX_COMPILER: plan.compilerTools.CMAKE_CXX_COMPILER,
-    CMAKE_LINKER: plan.compilerTools.CMAKE_LINKER, CMAKE_AR: plan.compilerTools.CMAKE_AR, CMAKE_RANLIB: plan.compilerTools.CMAKE_RANLIB,
-    CMAKE_MAKE_PROGRAM: plan.tools.ninja, CMAKE_BUILD_TYPE: "MinSizeRel", CMAKE_MSVC_RUNTIME_LIBRARY: "MultiThreaded",
-    CMAKE_PROJECT_TOP_LEVEL_INCLUDES: plan.sourceOptionsFile,
-    CMAKE_C_COMPILER_TARGET: targetTriple, CMAKE_CXX_COMPILER_TARGET: targetTriple,
+  const file = path.join(build, "CMakeCache.txt");
+  checkCMakeCache(readBuildText(file, 2 << 20), { ...hostCacheSettings(plan),
+    CMAKE_BUILD_TYPE: "MinSizeRel", CMAKE_PROJECT_TOP_LEVEL_INCLUDES: plan.sourceOptionsFile,
     CMAKE_ASM_MASM_COMPILER: plan.nativeTools["llvm-ml"], CMAKE_ASM_MASM_FLAGS: "/nologo --m64",
-    CMAKE_INCLUDE_SYSTEM_FLAG_C: "/external:I", CMAKE_INCLUDE_SYSTEM_FLAG_CXX: "/external:I", LLVM_ENABLE_PROJECTS: "clang;lld",
+    LLVM_ENABLE_PROJECTS: "clang;lld",
     LLVM_TARGETS_TO_BUILD: "AMDGPU;NVPTX;X86", LLVM_ENABLE_EH: "ON", LLVM_ENABLE_RTTI: "ON", LLVM_ENABLE_PLUGINS: "OFF",
     LLVM_BUILD_TOOLS: "OFF", CLANG_BUILD_TOOLS: "OFF", LLD_BUILD_TOOLS: "OFF", BUILD_SHARED_LIBS: "OFF",
-    LLVM_BUILD_LLVM_DYLIB: "OFF", LLVM_BUILD_LLVM_C_DYLIB: "OFF", LLVM_LINK_LLVM_DYLIB: "OFF", LIBCLANG_BUILD_STATIC: "ON" };
-  verifyCacheValues(values, expected, "LLVM 21 CMake configuration drifted from its frozen plan: ");
+    LLVM_BUILD_LLVM_DYLIB: "OFF", LLVM_BUILD_LLVM_C_DYLIB: "OFF", LLVM_LINK_LLVM_DYLIB: "OFF", LIBCLANG_BUILD_STATIC: "ON" },
+  "LLVM 21 CMake configuration drifted from its frozen plan: ");
   return file;
 }
 
@@ -620,9 +639,7 @@ const writeReceipt = writeBuildReceipt.bind(null, "LLVM 21");
  * @param {NodeJS.ProcessEnv} environment @param {number} [timeout] */
 function runLogged(file, command, args, cwd, environment, timeout = phaseTimeout) {
   const result = spawnLoggedPhase(file, command, args, cwd, environment, timeout);
-  if (result.error || result.signal || result.status !== 0) {
-    throw new Error("Windows LLVM 21 phase failed; inspect " + file, { cause: result.error });
-  }
+  checkCommand(result, "Windows LLVM 21 phase failed; inspect " + file);
 }
 
 function llvmEnvironment(/** @type {NodeJS.ProcessEnv} */ environment) {
@@ -636,38 +653,26 @@ function llvmEnvironment(/** @type {NodeJS.ProcessEnv} */ environment) {
  * @param {string} source @param {string} [label] @returns {string[]} */
 function directoryFiles(source, label = "LLVM 21 include") {
   /** @type {string[]} */ const files = [];
-  /** @param {string} directory */ const visit = directory => {
-    for (const entry of inventoryEntries(directory)) {
-      const file = path.join(directory, entry.name);
-      if (entry.isDirectory()) { visit(file); } else if (entry.isFile() || entry.isSymbolicLink()) {
-        files.push(file);
-      } else { throw new Error("Invalid " + label + " input: " + file); }
-      if (files.length > 65536) { throw new Error(label + " inventory exceeds bounds"); }
-    }
-  };
-  visit(source);
+  for (const { entry, file } of buildTree(source)) {
+    if (entry.isDirectory()) { continue; }
+    if (!entry.isFile() && !entry.isSymbolicLink()) { throw new Error("Invalid " + label + " input: " + file); }
+    files.push(file);
+    if (files.length > 65536) { throw new Error(label + " inventory exceeds bounds"); }
+  }
   return files;
 }
 
-/** Collect source and tool inputs frozen into the Windows LLVM SDK configure receipt.
- * @param {string} descriptorFile @param {string} archive @param {ReturnType<typeof windowsLlvmSdkPlan>} plan */
-function windowsLlvmSdkInputFiles(descriptorFile, archive, plan) {
-  const descriptor = validateWindowsLlvmSdkConfig(readBuildJson(descriptorFile));
-  const source = descriptor.tools.clangResourceInclude;
-  if (!fs.lstatSync(source).isDirectory()) {
-    throw new Error("LLVM 21 include root is not a real directory: " + source);
-  }
-  const includeFiles = directoryFiles(source), virtual = sdkHeaders(descriptor.windowsSdk);
-  return [ descriptorFile, archive, tarTool, plan.tools.cmake, plan.tools.ninja, descriptor.tools.clangCl,
-    descriptor.tools.lldLink, descriptor.windowsSdk.overlay, ...Object.values(plan.nativeTools), ...virtual.map(([ , file ]) => file),
-    ...includeFiles, ...descriptor.windowsSdk.msvcLibraries, ...descriptor.windowsSdk.ucrtLibraries, ...descriptor.windowsSdk.importLibraries,
-    ...recipeFiles.map(name => path.join(repo, name)) ];
-}
-
-/** Keep source/tool inputs and configure-generated frozen inputs identical across configure and audit.
+/** Configure fingerprints the base before generation. Audit selects both sets from the same manifest.
  * @param {string} descriptorFile @param {string} archive @param {ReturnType<typeof windowsLlvmSdkPlan>} plan */
 function windowsLlvmConfiguredInputFiles(descriptorFile, archive, plan) {
-  return { base: windowsLlvmSdkInputFiles(descriptorFile, archive, plan), generated: {
+  const { tools, windowsSdk } = validateWindowsLlvmSdkConfig(readBuildJson(descriptorFile));
+  const source = tools.clangResourceInclude;
+  ensure(fs.lstatSync(source).isDirectory(), "LLVM 21 include root is not a real directory: " + source);
+  const includeFiles = directoryFiles(source), virtual = sdkHeaders(windowsSdk);
+  const base = [ descriptorFile, archive, tarTool, plan.tools.cmake, plan.tools.ninja, tools.clangCl, tools.lldLink,
+    windowsSdk.overlay, ...Object.values(plan.nativeTools), ...virtual.map(([ , file ]) => file), ...includeFiles,
+    ...sdkLibraries(windowsSdk), producerFile, ...recipeHelpers ];
+  return { base, generated: {
     plan: path.join(plan.output, "plan.json"), archiveCopy: plan.archiveCopy, overlay: plan.overlay,
     ruleOverride: plan.ruleOverride, toolchainFile: plan.toolchainFile, sourceOptionsFile: plan.sourceOptionsFile }};
 }
@@ -696,39 +701,30 @@ function verifyWindowsTargetPaths(build, targets, allowMissing = false) {
  * @param {string} descriptorFile @param {string} archive @param {string} output
  * @param {{cmake: string, ninja: string}} tools @param {number} jobs @param {NodeJS.ProcessEnv} environment */
 function configureWindowsLlvmSdk(descriptorFile, archive, output, tools, jobs, environment = process.env) {
-  if (process.platform !== "linux" || environment["MOM_AOT_BUILD_ONLY"] !== "1") { throw new Error("Windows LLVM 21 cross-build requires Linux and MOM_AOT_BUILD_ONLY=1"); }
+  ensure(process.platform === "linux" && environment["MOM_AOT_BUILD_ONLY"] === "1", "Windows LLVM 21 cross-build requires Linux and MOM_AOT_BUILD_ONLY=1");
   const descriptor = validateWindowsLlvmSdkConfig(readBuildJson(descriptorFile)), plan = windowsLlvmSdkPlan(descriptor, archive, output, tools, jobs);
-  const target = path.join(fs.realpathSync(path.dirname(output)), path.basename(output));
-  if (target !== output || fs.existsSync(output)) { throw new Error("Select a new canonical Windows LLVM 21 output directory"); }
-  for (const input of [ repo, path.dirname(archive), descriptor.windowsSdk.sourceRoot, ...descriptor.windowsSdk.libraryRoots,
-    path.dirname(descriptor.tools.clangCl), path.dirname(descriptor.tools.lldLink) ]) {
-    const real = fs.realpathSync(input);
-    if (buildPathsOverlap(real, target)) { throw new Error("Windows LLVM 21 output overlaps a source, tool or SDK input"); }
-  }
-  const cleanEnvironment = llvmEnvironment(environment);
-  const cmakeVersion = spawnSync(tools.cmake, [ "--version" ], { cwd: repo, env: cleanEnvironment, encoding: "utf8", timeout: 30000, maxBuffer: 1 << 16 });
-  if (cmakeVersion.error || cmakeVersion.signal || cmakeVersion.status !== 0) {
-    throw new Error("Windows LLVM 21 could not verify its selected CMake version", { cause: cmakeVersion.error });
-  }
+  freshCanonicalOutput(output, "Windows LLVM 21 output", [ repo, path.dirname(archive), descriptor.windowsSdk.sourceRoot,
+    ...descriptor.windowsSdk.libraryRoots, path.dirname(descriptor.tools.clangCl), path.dirname(descriptor.tools.lldLink) ], { checkPath: literal });
+  const cleanEnvironment = llvmEnvironment(environment),
+    cmakeVersion = runChecked(tools.cmake, [ "--version" ], { cwd: repo, env: cleanEnvironment, timeout: 30000, maxBuffer: 1 << 16 },
+      "Windows LLVM 21 could not verify its selected CMake version");
   verifyCmakeVersion((cmakeVersion.stdout || "") + (cmakeVersion.stderr || ""));
-  if (fileHash(archive) !== archiveSha256) { throw new Error("Windows LLVM 21 source archive SHA256 mismatch"); }
+  ensure(fileHash(archive) === archiveSha256, "Windows LLVM 21 source archive SHA256 mismatch");
   const configuredInputFiles = windowsLlvmConfiguredInputFiles(descriptorFile, archive, plan),
     fingerprints = buildFileInputs(configuredInputFiles.base), planFile = configuredInputFiles.generated.plan,
     resultFile = path.join(output, "result.json"), build = plan.build;
   fs.mkdirSync(output, { mode: 0o700 });
-  const producerFile = path.join(repo, "scripts/build-native-windows-llvm-sdk.js"), producerSnapshotFile = path.join(output, "producer-snapshot.js");
-  fs.copyFileSync(producerFile, producerSnapshotFile, fs.constants.COPYFILE_EXCL);
+  const producerSnapshotFile = path.join(output, "producer-snapshot.js");
+  copyVerifiedFile(producerFile, producerSnapshotFile, fingerprints[producerFile] || "", "Windows LLVM 21 configure producer snapshot");
   const producerSnapshot = evidenceFile(producerSnapshotFile);
-  if (producerSnapshot.sha256 !== fingerprints[producerFile]) { throw new Error("Windows LLVM 21 producer changed while taking its configure snapshot"); }
   fs.mkdirSync(plan.source, { mode: 0o700 });
-  fs.copyFileSync(archive, plan.archiveCopy, fs.constants.COPYFILE_EXCL);
-  if (fileHash(plan.archiveCopy) !== archiveSha256 || fileHash(archive) !== archiveSha256) { throw new Error("Pinned LLVM 21 archive changed while copying"); }
+  copyVerifiedFile(archive, plan.archiveCopy, archiveSha256, "Pinned LLVM 21 archive");
   const catalog = verifyArchiveCatalog(plan.archiveCopy);
   const members = [ ...sourceDirectories.map(name => "llvm-project-21.1.8.src/" + name + "/"), "llvm-project-21.1.8.src/LICENSE.TXT" ];
   runLogged(path.join(output, "extract.log"), plan.tarTool,
     [ "-xJf", plan.archiveCopy, "--directory", plan.source, "--strip-components=1", "--no-same-owner", "--no-same-permissions", "--", ...members ],
     output, cleanEnvironment, 1200000);
-  if (fileHash(plan.archiveCopy) !== archiveSha256 || fileHash(archive) !== archiveSha256) { throw new Error("Pinned LLVM 21 archive changed during extraction"); }
+  ensure(fileHash(plan.archiveCopy) === archiveSha256 && fileHash(archive) === archiveSha256, "Pinned LLVM 21 archive changed during extraction");
   const sourceState = llvmSourceSnapshot(plan.source);
   writeToolchain(plan, plan.overlayText);
   fs.writeFileSync(plan.sourceOptionsFile, plan.sourceOptionsText, { flag: "wx", mode: 0o600 });
@@ -737,12 +733,12 @@ function configureWindowsLlvmSdk(descriptorFile, archive, output, tools, jobs, e
   fs.writeFileSync(query, "", { flag: "wx" });
   const savedPlan = { descriptorFile, archive, source: plan.source, output, tools: { ...tools }, jobs,
     sourceOptionsFile: plan.sourceOptionsFile, sourceOptionsText: plan.sourceOptionsText };
-  fs.writeFileSync(planFile, JSON.stringify(savedPlan, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(planFile, savedPlan);
   for (const file of Object.values(configuredInputFiles.generated)) { fingerprints[file] = fileHash(file); }
   const recipeSha256 = recipeHash(plan, sourceState, catalog);
   const receipt = { version: 1, role: plan.role, runId: randomUUID(), stage: "configuring", plan: savedPlan,
     planSha256: fileHash(planFile), sourceState, catalog, fingerprints, recipeSha256, configure: plan.configure,
-    producerSnapshot, buildOnly: true, compiled: false, executed: false, publicationQualified: false };
+    producerSnapshot, ...buildScopes.uncompiled };
   writeReceipt(resultFile, receipt);
   runLogged(path.join(output, "configure.log"), tools.cmake, plan.configure.slice(1), repo, cleanEnvironment, 1200000);
   const compilerIdentity = verifyIntelCompilerIdentity(build), targets = llvmStaticArchiveTargets(build, plan.source);
@@ -750,12 +746,12 @@ function configureWindowsLlvmSdk(descriptorFile, archive, output, tools, jobs, e
   verifyCMakeCache(build, plan);
   const sourceOptions = verifyWindowsSourceOptionsFile(plan), { hostSourceFlag, compileCommands } = verifyWindowsLlvmCompileCommands(build, plan.source);
   const configuredFiles = windowsLlvmConfiguredFiles(plan);
-  checkBuild(configuredFiles[compileCommands.path] === compileCommands.sha256,
+  ensure(configuredFiles[compileCommands.path] === compileCommands.sha256,
     "Windows LLVM compile commands changed during configuration");
   const result = { ...receipt, stage: "configured", compilerIdentity, targets, phases: targetGraph.phases,
     sourceOptions, hostSourceFlag, configuredFiles, compileCommandsSha256: compileCommands.sha256,
-    outputs: jitBuildOutputs(build) };
-  checkBuild(isDeepStrictEqual(sourceState, llvmSourceSnapshot(plan.source)) && hashesMatch(fingerprints) &&
+    outputs: llvmBuildOutputs(build) };
+  ensure(isDeepStrictEqual(sourceState, llvmSourceSnapshot(plan.source)) && hashesMatch(fingerprints) &&
     fileHash(archive) === archiveSha256, "LLVM 21 source or frozen input changed during CMake configuration");
   writeReceipt(resultFile, result, true);
   return result;
@@ -763,102 +759,112 @@ function configureWindowsLlvmSdk(descriptorFile, archive, output, tools, jobs, e
 
 /** @param {ReturnType<typeof windowsLlvmSdkPlan>} plan @param {SourceState} sourceState @param {ArchiveCatalog} catalog */
 function recipeHash(plan, sourceState, catalog) {
-  return createHash("sha256").update(JSON.stringify({ configure: plan.configure, toolchain: plan.toolchain,
+  return sha256Text(JSON.stringify({ configure: plan.configure, toolchain: plan.toolchain,
     rules: plan.ruleOverrideText, overlay: plan.overlayText, sourceOptionsFile: plan.sourceOptionsFile,
-    sourceOptionsText: plan.sourceOptionsText, sourceState, catalog })).digest("hex");
+    sourceOptionsText: plan.sourceOptionsText, sourceState, catalog }));
+}
+
+/** @param {string} output @param {NodeJS.ProcessEnv} environment @param {string} stage */
+function loadWindowsLlvmState(output, environment, stage) {
+  ensure(process.platform === "linux" && environment["MOM_AOT_BUILD_ONLY"] === "1",
+    "Windows LLVM 21 " + stage + " requires Linux and MOM_AOT_BUILD_ONLY=1");
+  ensure(literal(output) && path.normalize(output) === output && fs.realpathSync(output) === output,
+    "Select a canonical Windows LLVM 21 output directory");
+  const receiptFile = path.join(output, "result.json"), currentFile = path.join(output, "result-current.json"),
+    admissionFile = path.join(output, "admitted.json"), objectsFile = path.join(output, "admitted-objects.json"),
+    receipt = /** @type {WindowsLlvmReceipt} */ (readBuildJson(receiptFile));
+  const saved = receipt.plan;
+  ensure(saved && saved.output === output, "Windows LLVM 21 configured receipt is missing its plan");
+  const plan = windowsLlvmSdkPlan(readBuildJson(saved.descriptorFile), saved.archive, output, saved.tools, saved.jobs);
+  return { receipt, plan, receiptFile, currentFile, admissionFile, objectsFile };
 }
 
 /** @param {WindowsLlvmReceipt} receipt @param {ReturnType<typeof windowsLlvmSdkPlan>} plan
- * @param {Record<string, string>} [expectedOutputs] @returns {{receipt: WindowsLlvmReceipt}} */
+ * @param {Record<string, string>} [expectedOutputs] */
 function verifySession(receipt, plan, expectedOutputs = receipt.outputs) {
   verifyWindowsCacheRoots(plan);
   for (const file of Object.keys(receipt.configuredFiles || {})) {
     if (file === plan.sourceOptionsFile) { verifyWindowsSourceOptionsFile(plan); } else { verifyWindowsBuildPath(plan.build, file, "file"); }
   }
   verifyWindowsBuildPath(plan.build, path.join(plan.build, "compile_commands.json"), "file");
-  const planMatches = isDeepStrictEqual(receipt.plan, { descriptorFile: receipt.plan.descriptorFile, archive: plan.archive, source: plan.source,
-    output: plan.output, tools: plan.tools, jobs: plan.jobs, sourceOptionsFile: plan.sourceOptionsFile, sourceOptionsText: plan.sourceOptionsText });
-  checkBuild(receipt.version === 1 && receipt.role === plan.role && receipt.stage === "configured" &&
-    receipt.buildOnly === true && receipt.compiled !== true && receipt.executed === false &&
-    receipt.publicationQualified === false && receipt.runId && receipt.fingerprints && receipt.outputs &&
-    Array.isArray(receipt.targets) && Array.isArray(receipt.phases) && receipt.sourceState && receipt.catalog &&
-    planMatches, "Windows LLVM 21 same-run phase receipt is missing or does not match its frozen plan");
+  const planExpected = { descriptorFile: receipt.plan.descriptorFile, archive: plan.archive, source: plan.source,
+    output: plan.output, tools: plan.tools, jobs: plan.jobs, sourceOptionsFile: plan.sourceOptionsFile, sourceOptionsText: plan.sourceOptionsText };
+  const mismatch = "Windows LLVM 21 same-run phase receipt is missing or does not match its frozen plan";
+  checkFields(receipt, { version: 1, role: plan.role, stage: "configured", ...buildScopes.buildOnly,
+    plan: planExpected }, mismatch);
+  ensure(receipt.compiled !== true && receipt.runId && receipt.fingerprints && receipt.outputs &&
+    Array.isArray(receipt.targets) && Array.isArray(receipt.phases) && receipt.sourceState && receipt.catalog, mismatch);
   if (!windowsBuildInputsCurrent(receipt.fingerprints)) { throw new Error("Windows LLVM 21 input changed; do not restamp or resume"); }
-  const producerFile = path.join(repo, "scripts/build-native-windows-llvm-sdk.js");
   verifyEvidenceFile(receipt.producerSnapshot, "configure producer");
-  checkBuild(receipt.fingerprints[producerFile] === receipt.producerSnapshot.sha256,
+  ensure(receipt.fingerprints[producerFile] === receipt.producerSnapshot.sha256,
     "Windows LLVM 21 producer snapshot does not match the configure input");
-  checkBuild(fileHash(path.join(plan.output, "plan.json")) === receipt.planSha256,
-    "Windows LLVM 21 build outputs changed since the last completed phase; use a new output directory");
-  checkBuild(isDeepStrictEqual(jitBuildOutputs(plan.build), expectedOutputs),
-    "Windows LLVM 21 build outputs changed since the last completed phase; use a new output directory");
-  checkBuild(isDeepStrictEqual(receipt.sourceOptions, verifyWindowsSourceOptionsFile(plan)) &&
+  ensure(fileHash(path.join(plan.output, "plan.json")) === receipt.planSha256 &&
+    isDeepStrictEqual(llvmBuildOutputs(plan.build), expectedOutputs),
+  "Windows LLVM 21 build outputs changed since the last completed phase; use a new output directory");
+  ensure(isDeepStrictEqual(receipt.sourceOptions, verifyWindowsSourceOptionsFile(plan)) &&
     isDeepStrictEqual(receipt.hostSourceFlag, verifyWindowsLlvmCompileCommands(plan.build, plan.source).hostSourceFlag),
   "Windows LLVM 21 source-specific host option is missing or changed");
   if (!isDeepStrictEqual(llvmSourceSnapshot(plan.source), receipt.sourceState)) { throw new Error("LLVM 21 sources changed between build phases"); }
   if (receipt.recipeSha256 !== recipeHash(plan, receipt.sourceState, receipt.catalog) ||
       !isDeepStrictEqual(receipt.phases, buildPhases)) { throw new Error("Windows LLVM 21 recipe or phase list changed; use a new output directory"); }
-  return { receipt };
 }
-
-/** @param {string} output @param {BuildCheckpoint} value */
-function writeBuildCheckpoint(output, value) { writeReceipt(path.join(output, "build-state.json"), value, true); }
 
 /** @param {string} output @param {WindowsLlvmReceipt} receipt @param {ReturnType<typeof windowsLlvmSdkPlan>} plan
  * @returns {BuildCheckpoint} */
 function readBuildCheckpoint(output, receipt, plan) {
   const file = path.join(output, "build-state.json");
-  if (!fs.existsSync(file)) {
-    return { version: 1, role: "windows-llvm21-build-checkpoint", runId: receipt.runId,
-      configuredReceipt: evidenceFile(path.join(output, "result.json")), producerSnapshot: receipt.producerSnapshot,
-      nextPhase: 0, completedPhases: [], phaseProofs: [], outputs: receipt.outputs, stage: "configured" };
+  const state = fs.existsSync(file) ? /** @type {BuildCheckpoint} */ (readBuildJson(file)) : undefined;
+  const identity = { version: 1, role: "windows-llvm21-build-checkpoint", runId: receipt.runId,
+    configuredReceipt: evidenceFile(path.join(output, "result.json")), producerSnapshot: receipt.producerSnapshot };
+  if (state === undefined) {
+    return { ...identity, nextPhase: 0, completedPhases: [], phaseProofs: [], outputs: receipt.outputs, stage: "configured" };
   }
-  const state = /** @type {BuildCheckpoint} */ (readBuildJson(file));
-  if (state.version !== 1 || state.role !== "windows-llvm21-build-checkpoint" || state.runId !== receipt.runId ||
-      !isDeepStrictEqual(state.configuredReceipt, evidenceFile(path.join(output, "result.json"))) ||
-      !isDeepStrictEqual(state.producerSnapshot, receipt.producerSnapshot) ||
-      !Number.isInteger(state.nextPhase) || (state.nextPhase || 0) < 0 || (state.nextPhase || 0) > buildPhases.length ||
-      !Array.isArray(state.completedPhases) || !Array.isArray(state.phaseProofs) ||
-      state.completedPhases.length !== state.nextPhase || state.phaseProofs.length !== state.nextPhase ||
-      !isDeepStrictEqual(state.completedPhases, buildPhases.slice(0, Number(state.nextPhase)).map(row => row.name)) ||
-      ![ "configured", "building", "built", "failed" ].includes(String(state.stage)) ||
-      state.stage === "failed" || state.stage !== (state.nextPhase === 0 ? "configured" :
-    state.nextPhase === buildPhases.length ? "built" : "building")) {
-    throw new Error("Windows LLVM 21 build checkpoint is invalid or terminal; use a new output directory");
-  }
-  verifyCurrentPhaseProofs(state.phaseProofs, plan, Number(state.nextPhase));
+  const invalid = "Windows LLVM 21 build checkpoint is invalid or terminal; use a new output directory";
+  checkFields(state, identity, invalid);
+  const { nextPhase, completedPhases, phaseProofs } = state;
+  ensure(Number.isInteger(nextPhase) && nextPhase >= 0 && nextPhase <= buildPhases.length &&
+    Array.isArray(completedPhases) && Array.isArray(phaseProofs) &&
+    completedPhases.length === nextPhase && phaseProofs.length === nextPhase &&
+    isDeepStrictEqual(completedPhases, buildPhases.slice(0, nextPhase).map(row => row.name)) &&
+    state.stage === (nextPhase === 0 ? "configured" : nextPhase === buildPhases.length ? "built" : "building"), invalid);
+  verifyCurrentPhaseProofs(phaseProofs, plan, nextPhase);
   return state;
 }
 
 /** @param {string} output @param {WindowsLlvmReceipt} receipt @param {ReturnType<typeof windowsLlvmSdkPlan>} plan
  * @param {BuildCheckpoint} state */
 function writeCurrentResult(output, receipt, plan, state) {
-  checkBuild(state.stage === "built" && state.nextPhase === buildPhases.length && Array.isArray(state.phaseProofs) &&
+  ensure(state.stage === "built" && state.nextPhase === buildPhases.length && Array.isArray(state.phaseProofs) &&
     state.phaseProofs.length === buildPhases.length && receipt.producerSnapshot,
   "Windows LLVM 21 cannot publish a current result before all six phases pass");
   const sourceOptions = verifyWindowsSourceOptionsFile(plan), { hostSourceFlag, compileCommands } = verifyWindowsLlvmCompileCommands(plan.build, plan.source);
-  if (compileCommands.sha256 !== receipt.compileCommandsSha256 ||
-      !isDeepStrictEqual(sourceOptions, receipt.sourceOptions) || !isDeepStrictEqual(hostSourceFlag, receipt.hostSourceFlag)) {
-    throw new Error("Windows LLVM 21 current result source-option evidence changed after configuration");
-  }
+  ensure(compileCommands.sha256 === receipt.compileCommandsSha256 &&
+    isDeepStrictEqual(sourceOptions, receipt.sourceOptions) && isDeepStrictEqual(hostSourceFlag, receipt.hostSourceFlag),
+  "Windows LLVM 21 current result source-option evidence changed after configuration");
   const current = { version: 1, role: "windows-llvm21-current-result", generationId: receipt.runId, output,
     originalReceipt: evidenceFile(path.join(output, "result.json")), producerSnapshot: receipt.producerSnapshot,
     sourceState: receipt.sourceState, inputs: receipt.fingerprints, configuredFiles: receipt.configuredFiles,
     sourceOptions, hostSourceFlag, compileCommands,
-    phaseProofs: state.phaseProofs, buildOnly: true, compiled: true, executed: false, publicationQualified: false };
+    phaseProofs: state.phaseProofs, ...buildScopes.compiled };
   writeReceipt(path.join(output, "result-current.json"), current);
   return current;
+}
+
+/** @param {ReturnType<typeof windowsLlvmSdkPlan>} plan @param {BuildPhase} phase */
+function buildPhaseCommand(plan, phase) {
+  return { phase, command: plan.tools.cmake,
+    args: [ "--build", plan.build, "--target", phase.target, "--parallel", String(plan.jobs), "--", "-k", "0" ]};
 }
 
 /** @param {string} output @param {WindowsLlvmReceipt} receipt @param {ReturnType<typeof windowsLlvmSdkPlan>} plan
  * @param {BuildPhase} phase @param {NodeJS.ProcessEnv} environment */
 function runBuildPhase(output, receipt, plan, phase, environment) {
-  const args = [ "--build", plan.build, "--target", phase.target, "--parallel", String(plan.jobs), "--", "-k", "0" ];
+  const invocation = buildPhaseCommand(plan, phase);
   const logFile = path.join(output, "build-" + phase.name + "-" + receipt.runId + ".log");
-  const result = spawnLoggedPhase(logFile, plan.tools.cmake, args, repo, environment, phaseTimeout);
-  const record = { phase, command: plan.tools.cmake, args, status: result.status, signal: result.signal || null,
+  const result = spawnLoggedPhase(logFile, invocation.command, invocation.args, repo, environment, phaseTimeout);
+  const record = { ...invocation, status: result.status, signal: result.signal || null,
     ...(result.error ? { error: String(result.error.message) } : {}), pass: !result.error && !result.signal && result.status === 0,
-    log: evidenceFile(logFile), buildOnly: true, executed: false, publicationQualified: false };
+    log: evidenceFile(logFile), ...buildScopes.buildOnly };
   const proofFile = path.join(output, "phase-" + phase.name + "-" + receipt.runId + ".json");
   writeReceipt(proofFile, record);
   return { record, reference: { ...evidenceFile(proofFile), name: phase.name, target: phase.target, log: record.log }};
@@ -869,26 +875,23 @@ function runBuildPhase(output, receipt, plan, phase, environment) {
  * @param {string} output @param {string} phaseName @param {NodeJS.ProcessEnv} environment */
 function buildWindowsLlvmSdk(output, phaseName, environment = process.env) {
   if (process.platform !== "linux" || environment["MOM_AOT_BUILD_ONLY"] !== "1") { throw new Error("Windows LLVM 21 build requires Linux and MOM_AOT_BUILD_ONLY=1"); }
-  const resultFile = path.join(output, "result.json"), current = /** @type {WindowsLlvmReceipt} */ (readBuildJson(resultFile)), saved = current.plan;
+  const resultFile = path.join(output, "result.json"), receipt = /** @type {WindowsLlvmReceipt} */ (readBuildJson(resultFile)), saved = receipt.plan;
   if (!saved || typeof saved.descriptorFile !== "string") { throw new Error("Windows LLVM 21 configure receipt is missing its source descriptor"); }
-  const descriptor = validateWindowsLlvmSdkConfig(readBuildJson(saved.descriptorFile));
-  const plan = windowsLlvmSdkPlan(descriptor, saved.archive, saved.output, saved.tools, saved.jobs);
-  const checkpoint = readBuildCheckpoint(output, current, plan), expectedOutputs = checkpoint.outputs;
-  const { receipt } = verifySession(current, plan, expectedOutputs), cleanEnvironment = llvmEnvironment(environment);
+  const plan = windowsLlvmSdkPlan(readBuildJson(saved.descriptorFile), saved.archive, saved.output, saved.tools, saved.jobs);
+  const checkpoint = readBuildCheckpoint(output, receipt, plan);
+  verifySession(receipt, plan, checkpoint.outputs);
   if (![ "configured", "building" ].includes(String(checkpoint.stage))) { throw new Error("Select a completed LLVM 21 configure phase before building"); }
   const configFiles = receipt.configuredFiles;
-  if (!configFiles || Object.entries(configFiles).some(([ file, hash ]) => fileHash(file) !== hash) ||
-      fileHash(path.join(plan.build, "compile_commands.json")) !== receipt.compileCommandsSha256) {
-    throw new Error("LLVM 21 configure, compile database or CMake target graph changed");
-  }
-  const phases = receipt.phases, phaseIndex = Number(checkpoint.nextPhase || 0), selected = phases[phaseIndex];
-  if (!Number.isInteger(phaseIndex) || !selected || selected.name !== phaseName || !buildPhases.some(row => row.name === phaseName)) {
-    throw new Error("Select the next named LLVM 21 aggregate phase in order");
-  }
-  const { record, reference } = runBuildPhase(output, receipt, plan, selected, cleanEnvironment);
-  const nextPhase = Number(checkpoint.nextPhase || 0) + 1, completedPhases = [ .../** @type {string[]} */ (checkpoint.completedPhases), phaseName ];
-  const phaseProofs = [ .../** @type {CurrentPhaseProof[]} */ (checkpoint.phaseProofs), reference ];
-  const outputs = jitBuildOutputs(plan.build);
+  ensure(configFiles && hashesMatch(configFiles) &&
+    fileHash(path.join(plan.build, "compile_commands.json")) === receipt.compileCommandsSha256,
+  "LLVM 21 configure, compile database or CMake target graph changed");
+  const phases = receipt.phases, selected = phases[checkpoint.nextPhase];
+  ensure(selected && selected.name === phaseName && buildPhases.some(row => row.name === phaseName),
+    "Select the next named LLVM 21 aggregate phase in order");
+  const { record, reference } = runBuildPhase(output, receipt, plan, selected, llvmEnvironment(environment));
+  const nextPhase = checkpoint.nextPhase + 1, completedPhases = [ ...checkpoint.completedPhases, phaseName ];
+  const phaseProofs = [ ...checkpoint.phaseProofs, reference ];
+  const outputs = llvmBuildOutputs(plan.build);
   verifyWindowsTargetPaths(plan.build, receipt.targets, true);
   const inputsCurrent = isDeepStrictEqual(llvmSourceSnapshot(plan.source), receipt.sourceState) &&
     hashesMatch(receipt.fingerprints) && hashesMatch(configFiles);
@@ -898,7 +901,7 @@ function buildWindowsLlvmSdk(output, phaseName, environment = process.env) {
     stage: /** @type {BuildCheckpoint["stage"]} */ (phasePass ? (nextPhase === phases.length ? "built" : "building") : "failed"),
     ...(phasePass ? {} : { error: !record.pass ? (record.error || (record.signal ? "signal " + record.signal : "exit " + record.status)) :
       !inputsCurrent ? "LLVM 21 source, tool inputs or configure outputs changed during a build phase" : "unexpected PE tool or DLL in build output" }) };
-  writeBuildCheckpoint(output, nextCheckpoint);
+  writeReceipt(path.join(output, "build-state.json"), nextCheckpoint, true);
   if (!record.pass) { throw new Error("Windows LLVM 21 phase failed; inspect " + reference.log.path); }
   if (!inputsCurrent) { throw new Error("LLVM 21 inputs or configure outputs changed during a build phase"); }
   if (!noPeTools) { throw new Error("Windows LLVM 21 aggregate produced a target executable or DLL"); }
@@ -909,21 +912,12 @@ function buildWindowsLlvmSdk(output, phaseName, environment = process.env) {
   return nextCheckpoint;
 }
 
-/** Collect names only during revalidation; the object/archive receipts below carry content hashes, so repeatedly
- * reading every compiler object just to detect a newly added PE tool is unnecessary. @param {string} build */
-function windowsLlvmOutputNames(build) {
-  checkBuild(literal(build) && fs.lstatSync(build).isDirectory(), "Select a real LLVM 21 build directory");
-  /** @type {string[]} */ const names = []; let entries = 0;
-  function visit(/** @type {string} */ directory, /** @type {number} */ depth) {
-    if (depth > 32) { throw new Error("LLVM 21 build output nesting exceeds bounds"); }
-    for (const entry of inventoryEntries(directory)) {
-      const file = path.join(directory, entry.name), name = path.relative(build, file).split(path.sep).join("/");
-      if (++entries > 65536 || name.length > 4096 || /[\r\n\0]/.test(name)) { throw new Error("LLVM 21 build output inventory exceeds bounds"); }
-      if (entry.isDirectory()) { visit(file, depth + 1); } else if (entry.isFile() || entry.isSymbolicLink()) { names.push(name); } else { throw new Error("LLVM 21 build output is not a file or directory"); }
-    }
-  }
-  visit(build, 0);
-  return names.sort();
+/** @param {string} build @param {string} failure */
+function outputNameProof(build, failure) {
+  ensure(literal(build) && fs.lstatSync(build).isDirectory(), "Select a real LLVM 21 build directory");
+  const names = compilerOutputInventory(build, true).names.sort();
+  ensure(!names.some(name => /\.(?:exe|dll)$/i.test(name)), failure);
+  return { count: names.length, sha256: sha256Text(JSON.stringify(names)) };
 }
 
 /** Return a stable path/hash record for one generated evidence file. @param {string} file */
@@ -954,35 +948,27 @@ function evidenceFile(file) { return { path: file, sha256: fileHash(file) }; }
  * @param {unknown} value @param {string} label @returns {EvidenceFile} */
 function verifyEvidenceFile(value, label) {
   const record = /** @type {EvidenceFile | null} */ (value);
-  if (!record || !literal(record.path) || path.normalize(record.path) !== record.path || !/^[0-9a-f]{64}$/.test(record.sha256)) {
-    throw new Error("Invalid Windows LLVM 21 " + label + " reference");
-  }
-  const stat = fs.lstatSync(record.path, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.isSymbolicLink() || fileHash(record.path) !== record.sha256) {
-    throw new Error("Windows LLVM 21 " + label + " changed: " + record.path);
-  }
-  return record;
+  ensure(record && literal(record.path) && path.normalize(record.path) === record.path && isSha256(record.sha256),
+    "Invalid Windows LLVM 21 " + label + " reference");
+  const ref = /** @type {EvidenceFile} */ (record), stat = existingEntry(ref.path);
+  ensure(stat && isPlainFile(stat) && fileHash(ref.path) === ref.sha256,
+    "Windows LLVM 21 " + label + " changed: " + ref.path);
+  return ref;
 }
 
 /** @param {CurrentPhaseProof[]} phaseProofs @param {ReturnType<typeof windowsLlvmSdkPlan>} plan @param {number} [phaseCount] */
 function verifyCurrentPhaseProofs(phaseProofs, plan, phaseCount = buildPhases.length) {
-  checkBuild(Array.isArray(phaseProofs) && phaseProofs.length === phaseCount,
+  ensure(Array.isArray(phaseProofs) && phaseProofs.length === phaseCount,
     "Windows LLVM 21 current result omitted one or more build phases");
   for (const [ index, phase ] of buildPhases.slice(0, phaseCount).entries()) {
     const reference = phaseProofs[index];
     if (!reference || reference.name !== phase.name || reference.target !== phase.target) { throw new Error("Windows LLVM 21 phase order changed"); }
     const proof = verifyEvidenceFile(reference, phase.name + " phase proof");
-    const record = /** @type {{phase?: BuildPhase, command?: string, args?: string[], status?: number | null, signal?: string | null,
-      error?: string, pass?: boolean, log?: EvidenceFile, buildOnly?: boolean, executed?: boolean, publicationQualified?: boolean}} */
-      (readBuildJson(proof.path));
-    const expectedArgs = [ "--build", plan.build, "--target", phase.target, "--parallel", String(plan.jobs), "--", "-k", "0" ];
-    if (!isDeepStrictEqual(record.phase, phase) || record.command !== plan.tools.cmake || !isDeepStrictEqual(record.args, expectedArgs) ||
-        record.status !== 0 || record.signal !== null || record.error || record.pass !== true || record.buildOnly !== true ||
-        record.executed !== false || record.publicationQualified !== false ||
-        !isDeepStrictEqual(verifyEvidenceFile(reference.log, phase.name + " log"),
-          verifyEvidenceFile(record.log, phase.name + " phase log"))) {
-      throw new Error("Windows LLVM 21 phase proof is incomplete or unsuccessful: " + phase.name);
-    }
+    const invalid = "Windows LLVM 21 phase proof is incomplete or unsuccessful: " + phase.name;
+    const record = checkFields(readBuildJson(proof.path), { ...buildPhaseCommand(plan, phase), status: 0,
+      signal: null, pass: true, ...buildScopes.buildOnly }, invalid);
+    ensure(!record["error"] && isDeepStrictEqual(verifyEvidenceFile(reference.log, phase.name + " log"),
+      verifyEvidenceFile(record["log"], phase.name + " phase log")), invalid);
   }
 }
 
@@ -991,36 +977,29 @@ function verifyCurrentPhaseProofs(phaseProofs, plan, phaseCount = buildPhases.le
 function verifyWindowsLlvmCurrentResult(output, receipt, plan) {
   verifyWindowsCacheRoots(plan);
   const configuredFiles = windowsLlvmConfiguredFiles(plan), { hostSourceFlag, compileCommands } = verifyWindowsLlvmCompileCommands(plan.build, plan.source);
-  const resultFile = path.join(output, "result-current.json"), current = /** @type {CurrentLlvmResult} */ (readBuildJson(resultFile));
-  if (current.version !== 1 || current.role !== "windows-llvm21-current-result" || current.output !== output ||
-      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(current.generationId) || current.buildOnly !== true || current.compiled !== true ||
-      current.executed !== false || current.publicationQualified !== false || receipt.stage !== "configured" ||
-      receipt.buildOnly !== true || receipt.compiled === true || receipt.executed !== false || receipt.publicationQualified !== false ||
-      !isDeepStrictEqual(current.originalReceipt, evidenceFile(path.join(output, "result.json"))) ||
-      !isDeepStrictEqual(current.sourceState, receipt.sourceState) ||
-      !isDeepStrictEqual(current.sourceOptions, receipt.sourceOptions) ||
-      !isDeepStrictEqual(current.hostSourceFlag, receipt.hostSourceFlag) ||
-      !isDeepStrictEqual(current.sourceOptions, verifyWindowsSourceOptionsFile(plan)) ||
-      compileCommands.sha256 !== receipt.compileCommandsSha256 ||
-      !isDeepStrictEqual(current.hostSourceFlag, hostSourceFlag) || !isDeepStrictEqual(current.compileCommands, compileCommands) ||
-      !isDeepStrictEqual(current.configuredFiles, configuredFiles)) {
-    throw new Error("Windows LLVM 21 current result does not match its original configured receipt or build graph");
-  }
+  const resultFile = path.join(output, "result-current.json"), current = /** @type {CurrentLlvmResult} */ (readBuildJson(resultFile)),
+    mismatch = "Windows LLVM 21 current result does not match its original configured receipt or build graph";
+  checkFields(current, { version: 1, role: "windows-llvm21-current-result", output, ...buildScopes.compiled,
+    originalReceipt: evidenceFile(path.join(output, "result.json")),
+    sourceState: receipt.sourceState, sourceOptions: verifyWindowsSourceOptionsFile(plan), hostSourceFlag, compileCommands,
+    configuredFiles }, mismatch);
+  checkFields(receipt, { stage: "configured", ...buildScopes.buildOnly,
+    sourceOptions: current.sourceOptions, hostSourceFlag, compileCommandsSha256: compileCommands.sha256 }, mismatch);
+  ensure(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(current.generationId) && receipt.compiled !== true, mismatch);
   verifyEvidenceFile(current.producerSnapshot, "frozen producer");
   if (!isDeepStrictEqual(llvmSourceSnapshot(plan.source), current.sourceState)) { throw new Error("LLVM 21 source tree changed after compilation"); }
   verifyCMakeCache(plan.build, plan);
-  const producerFile = path.join(repo, "scripts/build-native-windows-llvm-sdk.js"), recordedInputs = current.inputs;
-  const inputFiles = windowsLlvmConfiguredInputFiles(receipt.plan.descriptorFile, plan.archive, plan);
-  if (!recordedInputs || !Object.hasOwn(recordedInputs, producerFile) || recordedInputs[producerFile] !== current.producerSnapshot.sha256) {
-    throw new Error("Windows LLVM 21 selected inputs are not bound to the frozen producer");
-  }
-  const otherInputs = Object.fromEntries(Object.entries(recordedInputs).filter(([ file ]) => file !== producerFile));
-  const selectedInputs = buildFileInputs([ ...inputFiles.base, ...Object.values(inputFiles.generated) ]
-    .filter(file => file !== producerFile));
-  if (!isDeepStrictEqual(otherInputs, selectedInputs)) { throw new Error("Windows LLVM 21 selected source or tool input changed"); }
+  const recordedInputs = current.inputs;
+  const { base, generated } = windowsLlvmConfiguredInputFiles(receipt.plan.descriptorFile, plan.archive, plan);
+  ensure(recordedInputs && Object.hasOwn(recordedInputs, producerFile) && recordedInputs[producerFile] === current.producerSnapshot.sha256,
+    "Windows LLVM 21 selected inputs are not bound to the frozen producer");
+  // Bind the producer to its verified snapshot, even if the checkout has moved on.
+  const selectedInputs = buildFileInputs([ ...base, ...Object.values(generated) ].filter(file => file !== producerFile));
+  selectedInputs[producerFile] = current.producerSnapshot.sha256;
+  if (!isDeepStrictEqual(recordedInputs, selectedInputs)) { throw new Error("Windows LLVM 21 selected source or tool input changed"); }
   verifyCurrentPhaseProofs(current.phaseProofs, plan);
   const targets = llvmStaticArchiveTargets(plan.build, plan.source);
-  checkBuild(targets.length === expectedStaticArchiveCount && isDeepStrictEqual(targets, receipt.targets),
+  ensure(targets.length === expectedStaticArchiveCount && isDeepStrictEqual(targets, receipt.targets),
     "Windows LLVM 21 configured static target graph changed");
   return { current, resultFile, targets };
 }
@@ -1035,43 +1014,39 @@ function windowsLlvmCompilerAbi(/** @type {ReturnType<typeof auditWindowsLlvmArc
   }));
 }
 
+/** Shared admission header fields binding current-result evidence to the COFF admission receipt.
+ * @param {CurrentLlvmResult} current @param {string} currentFile */
+function windowsLlvmAdmissionBase(current, currentFile) {
+  return { version: 1, role: "windows-llvm21-static-host-admission", generationId: current.generationId,
+    originalReceipt: current.originalReceipt, currentResult: evidenceFile(currentFile),
+    producerSnapshot: current.producerSnapshot, sourceState: current.sourceState, phaseProofs: current.phaseProofs,
+    configuredFiles: current.configuredFiles, sourceOptions: current.sourceOptions, hostSourceFlag: current.hostSourceFlag,
+    compileCommands: current.compileCommands, archiveCount: expectedStaticArchiveCount,
+    ...buildScopes.compiled };
+}
+
 /** Create the COFF archive/object receipt from the current result record; result.json is preserved.
  * @param {string} output @param {NodeJS.ProcessEnv} [environment] */
 function auditWindowsLlvmAdmission(output, environment = process.env) {
-  if (process.platform !== "linux" || environment["MOM_AOT_BUILD_ONLY"] !== "1") { throw new Error("Windows LLVM 21 audit requires Linux and MOM_AOT_BUILD_ONLY=1"); }
-  if (!literal(output) || path.normalize(output) !== output || fs.realpathSync(output) !== output) { throw new Error("Select a canonical Windows LLVM 21 output directory"); }
-  const receiptFile = path.join(output, "result.json"), currentFile = path.join(output, "result-current.json"),
-    admissionFile = path.join(output, "admitted.json"), objectsFile = path.join(output, "admitted-objects.json");
-  if ([ admissionFile, objectsFile, admissionFile + ".next", objectsFile +
-".next" ].some(file => fs.existsSync(file))) {
-    throw new Error("Windows LLVM 21 admission already exists; do not restamp it");
-  }
-  const receipt = /** @type {WindowsLlvmReceipt} */ (readBuildJson(receiptFile));
-  if (!receipt.plan || receipt.plan.output !== output) { throw new Error("Windows LLVM 21 configured receipt is missing its plan"); }
-  const descriptor = validateWindowsLlvmSdkConfig(readBuildJson(receipt.plan.descriptorFile));
-  const plan = windowsLlvmSdkPlan(descriptor, receipt.plan.archive, output, receipt.plan.tools, receipt.plan.jobs);
+  const { receipt, plan, receiptFile, currentFile, admissionFile, objectsFile } =
+    loadWindowsLlvmState(output, environment, "audit");
+  ensure(![ admissionFile, objectsFile, admissionFile + ".next", objectsFile + ".next" ].some(file => fs.existsSync(file)),
+    "Windows LLVM 21 admission already exists; do not restamp it");
   verifyWindowsCacheRoots(plan);
   if (!fs.existsSync(currentFile)) {
     const checkpoint = readBuildCheckpoint(output, receipt, plan);
-    checkBuild(checkpoint.stage === "built" && isDeepStrictEqual(checkpoint.outputs, jitBuildOutputs(plan.build)),
+    ensure(checkpoint.stage === "built" && isDeepStrictEqual(checkpoint.outputs, llvmBuildOutputs(plan.build)),
       "Windows LLVM 21 audit needs a complete successful six-phase checkpoint");
     writeCurrentResult(output, receipt, plan, checkpoint);
   }
-  const { current } = verifyWindowsLlvmCurrentResult(output, receipt, plan), names = windowsLlvmOutputNames(plan.build);
-  if (names.some(name => /\.(?:exe|dll)$/i.test(name))) { throw new Error("Windows LLVM 21 output contains a PE tool or DLL"); }
-  const audited = auditWindowsLlvmArchives(plan.tools.ninja, plan.build, plan.source, descriptor.tools.clangCl,
-    plan.nativeTools["llvm-ml"], path.join(plan.build, "compile_commands.json"), receipt.targets);
-  if (audited.archives.length !== expectedStaticArchiveCount || !audited.objects.length) { throw new Error("Windows LLVM 21 archive closure is incomplete"); }
-  const objectData = { version: 1, generationId: current.generationId, sourceState: current.sourceState, objects: audited.objects };
-  writeReceipt(objectsFile, objectData);
-  const admission = { version: 1, role: "windows-llvm21-static-host-admission", generationId: current.generationId,
-    originalReceipt: current.originalReceipt, currentResult: evidenceFile(currentFile), producerSnapshot: current.producerSnapshot,
-    sourceState: current.sourceState, phaseProofs: current.phaseProofs, configuredFiles: current.configuredFiles,
-    sourceOptions: current.sourceOptions, hostSourceFlag: current.hostSourceFlag,
-    compileCommands: current.compileCommands, archiveCount: audited.archives.length, archives: audited.archives,
+  const { current } = verifyWindowsLlvmCurrentResult(output, receipt, plan);
+  const outputInventory = outputNameProof(plan.build, "Windows LLVM 21 output contains a PE tool or DLL");
+  const audited = auditWindowsLlvmArchives(plan, receipt.targets);
+  ensure(audited.archives.length === expectedStaticArchiveCount && audited.objects.length, "Windows LLVM 21 archive closure is incomplete");
+  writeReceipt(objectsFile, { version: 1, generationId: current.generationId, sourceState: current.sourceState, objects: audited.objects });
+  const admission = { ...windowsLlvmAdmissionBase(current, currentFile), archives: audited.archives,
     objectProof: { ...evidenceFile(objectsFile), count: audited.objects.length }, compilerAbi: windowsLlvmCompilerAbi(audited.objects),
-    outputInventory: { count: names.length, sha256: createHash("sha256").update(JSON.stringify(names)).digest("hex") },
-    buildOnly: true, compiled: true, executed: false, publicationQualified: false };
+    outputInventory };
   writeReceipt(admissionFile, admission);
   return { receipt, admission, receiptFile, admissionFile, objectsFile };
 }
@@ -1079,49 +1054,63 @@ function auditWindowsLlvmAdmission(output, environment = process.env) {
 /** Re-derive the real Ninja object closure and verify every admitted object/archive byte.
  * @param {string} output @param {NodeJS.ProcessEnv} [environment] */
 function verifyWindowsLlvmAdmission(output, environment = process.env) {
-  if (process.platform !== "linux" || environment["MOM_AOT_BUILD_ONLY"] !== "1") { throw new Error("Windows LLVM 21 admission requires Linux and MOM_AOT_BUILD_ONLY=1"); }
-  if (!literal(output) || path.normalize(output) !== output || fs.realpathSync(output) !== output) { throw new Error("Select a canonical Windows LLVM 21 output directory"); }
-  const receiptFile = path.join(output, "result.json"), currentFile = path.join(output, "result-current.json"),
-    admissionFile = path.join(output, "admitted.json"), objectsFile = path.join(output, "admitted-objects.json");
-  const receipt = /** @type {WindowsLlvmReceipt} */ (readBuildJson(receiptFile));
-  if (!receipt.plan || receipt.plan.output !== output) { throw new Error("Windows LLVM 21 configured receipt is missing its plan"); }
-  const descriptor = validateWindowsLlvmSdkConfig(readBuildJson(receipt.plan.descriptorFile));
-  const plan = windowsLlvmSdkPlan(descriptor, receipt.plan.archive, output, receipt.plan.tools, receipt.plan.jobs);
+  const { receipt, plan, receiptFile, currentFile, admissionFile, objectsFile } =
+    loadWindowsLlvmState(output, environment, "admission");
   const checkpoint = readBuildCheckpoint(output, receipt, plan);
-  if (checkpoint.stage !== "built") { throw new Error("Windows LLVM 21 admission needs a complete successful build checkpoint"); }
+  ensure(checkpoint.stage === "built", "Windows LLVM 21 admission needs a complete successful build checkpoint");
   // The configure snapshot predates compiled objects; only the completed checkpoint can
   // describe a built cache. Recheck its phase proofs and bytes, never the old empty tree.
   verifySession(receipt, plan, checkpoint.outputs);
-  const { current, targets } = verifyWindowsLlvmCurrentResult(output, receipt, plan);
-  const admission = /** @type {WindowsLlvmAdmission} */ (readBuildJson(admissionFile));
-  const objects = /** @type {WindowsLlvmObjectProof} */ (readBuildJson(objectsFile));
-  if (admission.version !== 1 || admission.role !== "windows-llvm21-static-host-admission" ||
-      admission.generationId !== current.generationId || admission.buildOnly !== true || admission.compiled !== true ||
-      admission.executed !== false || admission.publicationQualified !== false ||
-      !isDeepStrictEqual(admission.originalReceipt, current.originalReceipt) ||
-      !isDeepStrictEqual(admission.currentResult, evidenceFile(currentFile)) ||
-      !isDeepStrictEqual(admission.producerSnapshot, current.producerSnapshot) ||
-      !isDeepStrictEqual(admission.sourceState, current.sourceState) || !isDeepStrictEqual(admission.phaseProofs, current.phaseProofs) ||
-      !isDeepStrictEqual(admission.sourceOptions, current.sourceOptions) || !isDeepStrictEqual(admission.hostSourceFlag, current.hostSourceFlag) ||
-      !isDeepStrictEqual(admission.configuredFiles, current.configuredFiles) || !isDeepStrictEqual(admission.compileCommands, current.compileCommands) ||
-      admission.archiveCount !== expectedStaticArchiveCount || !Array.isArray(admission.archives) || admission.archives.length !== expectedStaticArchiveCount ||
-      objects.version !== 1 || objects.generationId !== current.generationId || !isDeepStrictEqual(objects.sourceState, current.sourceState) ||
-      !Array.isArray(objects.objects) || objects.objects.length !== admission.objectProof.count ||
-      !isDeepStrictEqual(admission.objectProof, { ...evidenceFile(objectsFile), count: objects.objects.length })) {
-    throw new Error("Windows LLVM 21 current-result and admission records do not form one proof");
-  }
-  const names = windowsLlvmOutputNames(plan.build);
-  if (names.some(name => /\.(?:exe|dll)$/i.test(name))) { throw new Error("Windows LLVM 21 output tree contains a PE tool or DLL"); }
-  if (!isDeepStrictEqual({ count: names.length, sha256: createHash("sha256").update(JSON.stringify(names)).digest("hex") }, admission.outputInventory)) {
-    throw new Error("Windows LLVM 21 output name inventory changed from its admitted checkpoint");
-  }
-  const audited = auditWindowsLlvmArchives(plan.tools.ninja, plan.build, plan.source, descriptor.tools.clangCl,
-    plan.nativeTools["llvm-ml"], path.join(plan.build, "compile_commands.json"), targets);
-  if (!isDeepStrictEqual(audited.archives, admission.archives) || !isDeepStrictEqual(audited.objects, objects.objects) ||
-      !isDeepStrictEqual(windowsLlvmCompilerAbi(audited.objects), admission.compilerAbi)) {
-    throw new Error("Windows LLVM 21 archive, object or compiler ABI proof changed");
-  }
+  const { current, targets } = verifyWindowsLlvmCurrentResult(output, receipt, plan),
+    admission = /** @type {WindowsLlvmAdmission} */ (readBuildJson(admissionFile)),
+    objects = /** @type {WindowsLlvmObjectProof} */ (readBuildJson(objectsFile));
+  const mismatch = "Windows LLVM 21 current-result and admission records do not form one proof";
+  checkFields(admission, windowsLlvmAdmissionBase(current, currentFile), mismatch);
+  checkFields(objects, { version: 1, generationId: current.generationId, sourceState: current.sourceState }, mismatch);
+  ensure(Array.isArray(admission.archives) && admission.archives.length === expectedStaticArchiveCount &&
+    Array.isArray(objects.objects) && objects.objects.length === admission.objectProof.count &&
+    isDeepStrictEqual(admission.objectProof, { ...evidenceFile(objectsFile), count: objects.objects.length }), mismatch);
+  const outputInventory = outputNameProof(plan.build, "Windows LLVM 21 output tree contains a PE tool or DLL");
+  ensure(isDeepStrictEqual(outputInventory, admission.outputInventory),
+    "Windows LLVM 21 output name inventory changed from its admitted checkpoint");
+  const audited = auditWindowsLlvmArchives(plan, targets);
+  ensure(isDeepStrictEqual(audited.archives, admission.archives) && isDeepStrictEqual(audited.objects, objects.objects) &&
+    isDeepStrictEqual(windowsLlvmCompilerAbi(audited.objects), admission.compilerAbi),
+  "Windows LLVM 21 archive, object or compiler ABI proof changed");
   return { receipt, admission, receiptFile, admissionFile, objectsFile };
+}
+
+/** The archive and SDK consumers reconstitute these exact files from the producer output. */
+function hostBuildPaths(/** @type {string} */ output) {
+  return { build: path.join(output, "build"), overlay: path.join(output, "windows-sdk-vfs.json"),
+    ruleOverride: path.join(output, "intel-link-rules.cmake"), toolchainFile: path.join(output, "toolchain.cmake") };
+}
+
+/** @param {{clangCl:string,lldLink:string}} tools @param {Record<"llvm-lib"|"llvm-ranlib",string>} native */
+function hostCompilerTools(tools, native) {
+  return { CMAKE_C_COMPILER: tools.clangCl, CMAKE_CXX_COMPILER: tools.clangCl,
+    CMAKE_LINKER: tools.lldLink, CMAKE_AR: native["llvm-lib"], CMAKE_RANLIB: native["llvm-ranlib"] };
+}
+
+/** Derive executable paths in declaration order, retaining the tool names in the plan type.
+ * @template {string} T @param {string} bin @param {T[]} names @returns {Record<T,string>} */
+function nativeToolPaths(bin, ...names) {
+  return /** @type {Record<T,string>} */ (Object.fromEntries(names.map(name => [ name, path.join(bin, name) ])));
+}
+
+/** A refreshed target may still use the original configured tree.
+ * @param {ReturnType<typeof verifyWindowsLlvmAdmission>} llvm */
+function windowsHostComponentLlvmLayout(llvm) {
+  const { source, output } = llvm.receipt.plan;
+  return { source, build: path.join(output, "build") };
+}
+
+/** @param {string} target @param {{source:string,build:string} | undefined} layout @param {string} label */
+function targetLlvmLayout(target, layout, label) {
+  const source = layout?.source || path.join(target, "source"), build = layout?.build || path.join(target, "build");
+  ensure(hostLiteral(source) && hostLiteral(build) && (!layout || hasExactBuildFields(layout, [ "build", "source" ])),
+    label + " needs the admitted LLVM source/build layout");
+  return { source, build };
 }
 
 /** Host projects require normalized paths in addition to LLVM's literal CMake syntax.
@@ -1139,33 +1128,74 @@ function hostNinjaPlan(tools, source, build, toolchain, extra) {
   const definitions = { CMAKE_TOOLCHAIN_FILE: toolchain, CMAKE_MAKE_PROGRAM: tools.ninja, CMAKE_BUILD_TYPE: "Release",
     CMAKE_EXPORT_COMPILE_COMMANDS: "ON", CMAKE_SUPPRESS_REGENERATION: "ON", CMAKE_MSVC_RUNTIME_LIBRARY: "MultiThreaded",
     CMAKE_TRY_COMPILE_CONFIGURATION: "Release", ...extra };
-  const flags = Object.entries(definitions).map(([ name, value ]) => "-D" + name + "=" + value);
-  return { definitions, configure: [ tools.cmake, "-S", source, "-B", build, "-G", "Ninja", ...flags ]};
+  return { definitions, configure: [ tools.cmake, "-S", source, "-B", build, "-G", "Ninja", ...cmakeDefinitions(definitions) ]};
 }
 
-module.exports = { hostNinjaPlan, hostLiteral, deviceSourceName, directoryFiles, sdkHeaders, sdkOverlay,
-  hostToolchain, writeToolchain, verifyCacheValues, verifyArchiveCatalog,
-  archiveSha256, buildPhases, cmake, cmakeCacheValues, commandSwitches, windowsLlvmSdkPlan, llvmSourceSnapshot,
+/** Inventory immediate native-tool libraries, not target application libraries. Incomplete
+ * SDK exports can retain dangling aliases; ignore only those aliases, never loader payloads,
+ * escaping links, permission failures or link cycles. Callers still probe every required tool.
+ * @param {string[]} roots @param {string} label @returns {string[]} */
+function nativeRuntimeLibraries(roots, label) {
+  if (!roots.length) { throw new Error(label + " native LLVM runtime roots are empty"); }
+  const files = [];
+  for (const directory of roots) {
+    const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
+    if (!stat?.isDirectory() || fs.realpathSync(directory) !== directory) {
+      throw new Error(label + " native LLVM runtime root is not a canonical directory: " + directory);
+    }
+    const entries = fs.readdirSync(directory, { withFileTypes: true }).filter(entry => /\.so(?:\.\d+)*$/.test(entry.name));
+    // A canonical SDK lib directory may be empty when its tools use only OS loader libraries.
+    if (entries.length > 4096) { throw new Error(label + " native LLVM runtime root exceeds the shared-library bound: " + directory); }
+    const root = fs.realpathSync(directory) + path.sep, before = files.length;
+    for (const entry of entries) {
+      const file = path.join(directory, entry.name);
+      let target;
+      try { target = fs.realpathSync(file); } catch (error) {
+        if (entry.isSymbolicLink() && error instanceof Error && /** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT" &&
+            fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) { continue; }
+        throw error;
+      }
+      if ((!entry.isFile() && !entry.isSymbolicLink()) || !target.startsWith(root) || !fs.statSync(file).isFile()) {
+        throw new Error(label + " native LLVM runtime library escapes its selected root: " + file);
+      }
+      files.push(file);
+    }
+    if (entries.length && files.length === before) { throw new Error(label + " native LLVM runtime root has no available shared libraries: " + directory); }
+  }
+  return files;
+}
+
+/** Strip caller-controlled cross-build and loader settings before restoring the admitted runtime paths.
+ * @param {NodeJS.ProcessEnv} env @param {string[]} roots @param {RegExp} component */
+function hostEnvironment(env, roots, component) {
+  for (const key of Object.keys(env)) {
+    if (/^(?:CMAKE_|LLVM_|CLANG_|HIP|ROCM_|CC$|CXX$|AR$|RC$|MAKEFLAGS$|NINJAFLAGS$|PKG_CONFIG_PATH$|GIT_)/i.test(key) ||
+        /^(?:LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|OMP_)/i.test(key) || component.test(key)) { delete env[key]; }
+  }
+  return Object.assign(env, { GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0",
+    GIT_NO_LAZY_FETCH: "1", LD_LIBRARY_PATH: roots.join(path.delimiter) });
+}
+
+module.exports = { hostEnvironment, nativeRuntimeLibraries, hostCacheSettings, hostBuildPaths, hostCompilerTools, hostAbi, nativeToolPaths,
+  windowsHostComponentLlvmLayout, targetLlvmLayout, hostNinjaPlan, hostLiteral, deviceSourceName,
+  directoryFiles, llvmBuildOutputs, sdkHeaders, sdkOverlay,
+  hostToolchain, writeToolchain, verifyIntelCmakeCompiler, verifyArchiveCatalog,
+  archiveSha256, buildPhases, cmake, commandSwitches, hostCompileSwitches, windowsLlvmSdkPlan, llvmSourceSnapshot,
   llvmStaticArchiveTargets, verifyBuildPhases, auditCompileCommands, verifyIntelCompilerIdentity, verifyCMakeCache,
   configureWindowsLlvmSdk, buildWindowsLlvmSdk, auditWindowsLlvmAdmission,
   windowsLlvmConfiguredInputFiles, windowsLlvmConfiguredFiles,
   verifyWindowsLlvmCompileCommands, verifyWindowsLlvmAdmission };
 
-if (require.main === module) {
-  try {
-    const [ phase, ...args ] = process.argv.slice(2);
-    if (phase === "configure" && args.length === 6) {
-      const [ descriptor, archive, output, cmake, ninja, jobs ] = args;
-      if (!descriptor || !archive || !output || !cmake || !ninja || !jobs) { throw new Error("Incomplete Windows LLVM 21 configure arguments"); }
-      configureWindowsLlvmSdk(descriptor, archive, output, { cmake, ninja }, Number(jobs));
-    } else if (phase === "build" && args.length === 2) {
-      const [ output, name ] = args;
-      if (!output || !name) { throw new Error("Incomplete Windows LLVM 21 build arguments"); }
-      buildWindowsLlvmSdk(output, name);
-    } else if (phase === "audit" && args.length === 1) {
-      const output = args[0];
-      if (!output) { throw new Error("Missing Windows LLVM 21 audit output"); }
-      auditWindowsLlvmAdmission(output);
-    } else { throw new Error("Usage: build-native-windows-llvm-sdk.js configure /descriptor.json /llvm-project-21.1.8.src.tar.xz /new-output /cmake /ninja /jobs | build /configured-output phase | audit /configured-output"); }
-  } catch (error) { console.error(error instanceof Error ? error.message : "Windows LLVM 21 SDK build failed"); process.exitCode = 1; }
-}
+runCliMain(require.main === module, ([ phase, ...args ]) => {
+  if (phase === "configure" && args.length === 6) {
+    ensure(args.every(Boolean), "Incomplete Windows LLVM 21 configure arguments");
+    const [ descriptor, archive, output, cmake, ninja, jobs ] = /** @type {[string,string,string,string,string,string]} */ (args);
+    configureWindowsLlvmSdk(descriptor, archive, output, { cmake, ninja }, Number(jobs));
+  } else if (phase === "build" && args.length === 2) {
+    ensure(Boolean(args[0] && args[1]), "Incomplete Windows LLVM 21 build arguments");
+    buildWindowsLlvmSdk(/** @type {string} */ (args[0]), /** @type {string} */ (args[1]));
+  } else if (phase === "audit" && args.length === 1) {
+    ensure(Boolean(args[0]), "Missing Windows LLVM 21 audit output");
+    auditWindowsLlvmAdmission(/** @type {string} */ (args[0]));
+  } else { throw new Error("Usage: build-native-windows-llvm-sdk.js configure /descriptor.json /llvm-project-21.1.8.src.tar.xz /new-output /cmake /ninja /jobs | build /configured-output phase | audit /configured-output"); }
+});

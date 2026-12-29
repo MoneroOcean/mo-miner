@@ -1,10 +1,7 @@
 name: Set up MoM CI
-description: Pinned Node.js plus optional locked npm packages, APT packages and install-dev.sh components.
+description: Pinned Node.js, locked npm packages, APT packages and install-dev.sh components.
 
 inputs:
-  npm:
-    description: Run npm ci without lifecycle scripts
-    default: "false"
   apt:
     description: Space-separated APT packages (Linux)
     default: ""
@@ -53,6 +50,6 @@ runs:
         sudo env MOM_DEV_WORKSPACE="/var/tmp/mom-dev-ci" pwsh -NoProfile -File scripts/ci/retry.ps1
         -Minutes 30 -- bash scripts/install-dev.sh --component "$COMPONENTS" --jobs 4
 
-    - if: inputs.npm == 'true'
-      shell: bash
+    # Every job runs npm ci: scripts/build-source-inputs.js reads every recipe script with the acorn devDependency.
+    - shell: bash
       run: pwsh -NoProfile -File scripts/ci/retry.ps1 -- npm ci --ignore-scripts --no-audit --no-fund

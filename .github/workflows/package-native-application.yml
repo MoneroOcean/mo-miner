@@ -18,11 +18,6 @@ on:
       original_handoff_sha256:
         required: true
         type: string
-    outputs:
-      archive_artifact_name:
-        value: ${{ jobs.package.outputs.archive_artifact_name }}
-      archive_sha256:
-        value: ${{ jobs.package.outputs.archive_sha256 }}
 
 permissions:
   actions: read
@@ -33,9 +28,6 @@ jobs:
     name: Package ${{ inputs.platform }} without rebuilding
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    outputs:
-      archive_artifact_name: ${{ steps.package.outputs.archive_artifact_name }}
-      archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
     env:
       NATIVE_PLATFORM: ${{ inputs.platform }}
       PACKED_BUILD_BUNDLE_SHA256: ${{ inputs.packed_build_bundle_sha256 }}
@@ -75,10 +67,23 @@ jobs:
           MOM_CMAKE_PATH: ${{ steps.cmake.outputs.path }}
         run: node scripts/ci/package-native.js package
 
+      # The release job publishes this sidecar with the archive (scripts/ci/publish-release.sh).
+      - name: Write the archive's SHA-256 sidecar
+        env:
+          ARCHIVE_FILE: ${{ steps.package.outputs.archive_file }}
+          ARCHIVE_SHA256: ${{ steps.package.outputs.archive_sha256 }}
+        run: |
+          cd "$(dirname "$ARCHIVE_FILE")"
+          name="$(basename "$ARCHIVE_FILE")"
+          printf '%s  %s\n' "$ARCHIVE_SHA256" "$name" > "$name.sha256"
+          sha256sum --quiet -c "$name.sha256"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.package.outputs.archive_artifact_name }}
-          path: ${{ steps.package.outputs.archive_file }}
+          path: |
+            ${{ steps.package.outputs.archive_file }}
+            ${{ steps.package.outputs.archive_file }}.sha256
           compression-level: 0
           if-no-files-found: error
           overwrite: true

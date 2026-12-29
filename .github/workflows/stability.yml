@@ -1,7 +1,7 @@
 name: Stability
 
 # Pull requests and pushes run the fast source gates only. The complete cold native build, runtime lanes
-# and packaging run only on demand (and on every release tag via release.yml).
+# and packaging run only on demand; a release tag publishes the archives of such a run (release.yml).
 on:
   pull_request:
   push:

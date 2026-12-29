@@ -5,8 +5,8 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { fileHash, isSha256 } = require("../build-source-inputs");
-const { appendWorkflowOutputs, ciSuffix, runNativeCiCli } = require("../native-ci-job");
+const { isPlainDirectory, isPlainFile, checkBuild, fileHash, isSha256 } = require("../build-source-inputs");
+const { appendWorkflowOutputs, ciSuffix, ciCommand, runNativeCiCli } = require("../native-ci-job");
 
 /** Derive the executable artifact name and fresh download directory.
  * @param {NodeJS.ProcessEnv} environment @param {string} platform @param {string} variant */
@@ -29,9 +29,8 @@ function admitCandidate(environment = process.env) {
   if (!isSha256(sha256)) { throw new Error("expected_sha256 must be 64 lowercase hexadecimal digits"); }
   const current = process.platform === "win32" ? "win32" : process.platform === "linux" ? "linux" : "unsupported";
   if (process.arch !== "x64" || current !== platform) { throw new Error("platform must match this Linux/Windows x64 runner"); }
-  if (!path.isAbsolute(location.directory) || fs.existsSync(location.directory)) {
-    throw new Error("runtime artifact destination must be a new absolute runner-temp path");
-  }
+  checkBuild(path.isAbsolute(location.directory) && !fs.existsSync(location.directory),
+    "runtime artifact destination must be a new absolute runner-temp path");
   console.log("Accepted runtime-only candidate input for " + platform + " on this x64 runner.");
   return { artifact_name: location.artifactName, directory: location.directory };
 }
@@ -43,13 +42,12 @@ function admitBinary(environment = process.env) {
   const platform = environment["NATIVE_PLATFORM"] || "", expected = environment["NATIVE_EXPECTED_SHA256"] || "";
   if (![ "linux", "win32" ].includes(platform)) { throw new Error("platform must be linux or win32"); }
   const { directory, binary } = runtimeLocation(environment, platform, "raw"), root = fs.lstatSync(directory);
-  if (!root.isDirectory() || root.isSymbolicLink()) { throw new Error("runtime artifact must be extracted to its exact run-scoped directory"); }
+  if (!isPlainDirectory(root)) { throw new Error("runtime artifact must be extracted to its exact run-scoped directory"); }
   const entries = fs.readdirSync(directory);
   if (entries.length !== 1 || entries[0] !== path.basename(binary)) { throw new Error("runtime artifact must contain only the expected executable file"); }
   const stat = fs.lstatSync(binary);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size === 0 || stat.size >= (1 << 30)) {
-    throw new Error("runtime artifact must be a nonempty regular executable smaller than 1 GiB");
-  }
+  checkBuild(isPlainFile(stat) && stat.size !== 0 && stat.size < (1 << 30),
+    "runtime artifact must be a nonempty regular executable smaller than 1 GiB");
   const actual = fileHash(binary);
   if (!isSha256(expected) || actual !== expected) { throw new Error("runtime artifact SHA-256 differs from the explicit build-audit hash"); }
   if (platform === "linux" && !(stat.mode & 0o111)) { fs.chmodSync(binary, stat.mode | 0o111); }
@@ -59,17 +57,12 @@ function admitBinary(environment = process.env) {
 
 /** Dispatch one runtime input command and append its outputs. @param {string[]} args */
 function main(args) {
-  const [ command, ...rest ] = args;
-  if (rest.length) { throw new Error("Runtime input commands take no further arguments"); }
-  if (command === "candidate") {
-    appendWorkflowOutputs(process.env, admitCandidate());
-  } else if (command === "binary") {
-    appendWorkflowOutputs(process.env, admitBinary());
-  } else {
-    throw new Error("Usage: runtime-input.js candidate|binary");
-  }
+  ciCommand(args, "runtime-input.js", {
+    candidate: () => appendWorkflowOutputs(process.env, admitCandidate()),
+    binary: () => appendWorkflowOutputs(process.env, admitBinary()),
+  }, "Runtime input commands take no further arguments");
 }
 
 module.exports = { runtimeLocation, admitCandidate, admitBinary, main };
 
-if (require.main === module) { runNativeCiCli(() => main(process.argv.slice(2))); }
+runNativeCiCli(require.main === module, main);

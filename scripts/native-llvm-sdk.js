@@ -3,11 +3,12 @@
 // Shared trust roots for the public Linux and Windows LLVM 21 source SDK producers.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto"), { isDeepStrictEqual } = require("node:util");
-const { containsBuildPath, fileHash, readBuildJson, safeAbsolutePath,
-  inventoryEntries } = require("./build-source-inputs");
+const { buildScopes, hasBuildScope, commandSucceeded, existingEntry, isPlainFile, isSha256, checkBuild,
+  containsBuildPath, fileHash, readHandoffJson, readBuildJson, safeAbsolutePath, buildTree } = require("./build-source-inputs");
 
-const archiveName = "llvm-project-21.1.8.src.tar.xz",
-  archiveSha256 = "4633a23617fa31a3ea51242586ea7fb1da7140e426bd62fc164261fe036aa142", tarTool = "/usr/bin/tar";
+const llvmReceiptNames = Object.freeze([ "result.json", "configured.json", "install.json", "build-complete.json" ]);
+
+const { fileName: archiveName, sha256: archiveSha256 } = require("./pins").selectPin("archives", "llvm"), tarTool = "/usr/bin/tar";
 const sourceDirectories = Object.freeze([ "llvm", "clang", "lld", "cmake", "third-party", "libunwind/include" ]);
 const amdgpulibCallsSource = "llvm/lib/Target/AMDGPU/AMDGPULibCalls.cpp";
 
@@ -65,9 +66,8 @@ function verifyLlvmHostCompileFlag(rows, target, resolveSource) {
   if (!Array.isArray(rows) || !rows.length || rows.length > 200000) { throw new Error("LLVM compile command inventory is invalid"); }
   let targetRows = 0;
   for (const row of rows) {
-    if (!row || typeof row.directory !== "string" || !path.isAbsolute(row.directory) || typeof row.file !== "string" || !row.file) {
-      throw new Error("LLVM compile command row is malformed");
-    }
+    checkBuild(row && typeof row.directory === "string" && path.isAbsolute(row.directory) && typeof row.file === "string" && row.file,
+      "LLVM compile command row is malformed");
     const source = resolveSource(row.directory, row.file);
     /** @type {number[]} */ const counts = [];
     if (row.arguments !== undefined) {
@@ -94,9 +94,8 @@ function verifyLlvmHostCompileFlag(rows, target, resolveSource) {
 /** CMAKE_PROJECT_TOP_LEVEL_INCLUDES requires CMake 3.24+. @param {string} version */
 function verifyCmakeVersion(version) {
   const match = version.match(/(?:^|\n)cmake version (\d+)\.(\d+)(?:\.(\d+))?(?:\s|$)/);
-  if (!match || Number(match[1]) < 3 || Number(match[1]) === 3 && Number(match[2]) < 24) {
-    throw new Error("Linux LLVM 21 SDK requires CMake 3.24 or newer");
-  }
+  checkBuild(match && !(Number(match[1]) < 3) && (Number(match[1]) !== 3 || !(Number(match[2]) < 24)),
+    "Linux LLVM 21 SDK requires CMake 3.24 or newer");
 }
 
 /** Hash the exact consumed LLVM/Clang/LLD source trees and libunwind headers, including membership and symlink text.
@@ -104,11 +103,12 @@ function verifyCmakeVersion(version) {
 function llvmSourceSnapshot(source) {
   if (!literal(source)) { throw new Error("Select an absolute LLVM 21 source root"); }
   const root = fs.realpathSync(source), hash = createHash("sha256"); let files = 0, bytes = 0;
-  function visit(/** @type {string} */ directory) {
-    for (const entry of inventoryEntries(directory)) {
-      const file = path.join(directory, entry.name), relative = path.relative(root, file).split(path.sep).join("/");
+  for (const name of sourceDirectories) {
+    const directory = path.join(root, name), stat = existingEntry(directory);
+    if (!stat?.isDirectory()) { throw new Error("Missing original LLVM 21 source directory: " + name); }
+    for (const { entry, file, relative } of buildTree(root, { start: directory })) {
       if (++files > 200000 || relative.length > 4096 || /[\r\n\0]/.test(relative)) { throw new Error("LLVM 21 source inventory exceeds bounds"); }
-      if (entry.isDirectory()) { visit(file); continue; }
+      if (entry.isDirectory()) { continue; }
       if (entry.isSymbolicLink()) {
         const link = fs.readlinkSync(file);
         if (link.length > 4096 || /[\r\n\0]/.test(link)) { throw new Error("Invalid LLVM 21 source link"); }
@@ -120,11 +120,6 @@ function llvmSourceSnapshot(source) {
       } else { throw new Error("LLVM 21 source contains a non-file input: " + relative); }
     }
   }
-  for (const name of sourceDirectories) {
-    const directory = path.join(root, name), stat = fs.lstatSync(directory, { throwIfNoEntry: false });
-    if (!stat?.isDirectory()) { throw new Error("Missing original LLVM 21 source directory: " + name); }
-    visit(directory);
-  }
   const top = path.join(root, "LICENSE.TXT");
   const topHash = fileHash(top); hash.update("file\0LICENSE.TXT\0" + fs.statSync(top).size + "\0" + topHash + "\n");
   return { sha256: hash.digest("hex"), files, bytes };
@@ -133,7 +128,7 @@ function llvmSourceSnapshot(source) {
 /** Inspect the pinned archive catalog before extracting only build-required upstream roots. */
 function verifyArchiveCatalog(/** @type {string} */ archive) {
   const result = spawnSync(tarTool, [ "-tf", archive, "--quoting-style=literal" ], { encoding: "utf8", timeout: 600000, maxBuffer: 64 << 20 });
-  if (result.error || result.signal || result.status !== 0 || typeof result.stdout !== "string" || /[\0]/.test(result.stdout)) {
+  if (!commandSucceeded(result) || typeof result.stdout !== "string" || /[\0]/.test(result.stdout)) {
     throw new Error("Pinned LLVM 21 source archive catalog could not be verified", { cause: result.error });
   }
   const prefix = "llvm-project-21.1.8.src/", entries = result.stdout.split("\n").filter(Boolean), seen = new Set();
@@ -170,11 +165,10 @@ function llvmCmakeModel(build, source, platform, verifyPath) {
   const modelName = read(indexes[0])?.reply?.["codemodel-v2"]?.jsonFile;
   if (!localName(modelName)) { throw new Error(windows ? "LLVM 21 CMake File API omitted its codemodel" : "LLVM 21 File API omitted its codemodel"); }
   const model = read(modelName), configurations = model?.configurations, refs = configurations?.[0]?.targets;
-  if (!Array.isArray(configurations) || configurations.length !== 1 || !Array.isArray(refs) ||
-      typeof model.paths?.source !== "string" || !path.isAbsolute(model.paths.source) ||
-      typeof model.paths.build !== "string" || !path.isAbsolute(model.paths.build)) {
-    throw new Error(windows ? "LLVM 21 CMake File API has an unexpected configuration set" : "LLVM 21 CMake File API has an unexpected model");
-  }
+  checkBuild(Array.isArray(configurations) && configurations.length === 1 && Array.isArray(refs) &&
+    typeof model.paths?.source === "string" && path.isAbsolute(model.paths.source) &&
+    typeof model.paths.build === "string" && path.isAbsolute(model.paths.build),
+  windows ? "LLVM 21 CMake File API has an unexpected configuration set" : "LLVM 21 CMake File API has an unexpected model");
   const sourceRoot = fs.realpathSync(source), buildRoot = fs.realpathSync(build),
     modelSource = path.resolve(model.paths.source), modelBuild = path.resolve(model.paths.build);
   if (!containsBuildPath(sourceRoot, modelSource) || !containsBuildPath(buildRoot, modelBuild)) {
@@ -182,9 +176,8 @@ function llvmCmakeModel(build, source, platform, verifyPath) {
   }
   function* targets() {
     for (const ref of refs) {
-      if (typeof ref?.id !== "string" || !localName(ref.jsonFile)) {
-        throw new Error(windows ? "Invalid LLVM CMake target reference" : "Invalid LLVM 21 CMake target reference");
-      }
+      checkBuild(typeof ref?.id === "string" && localName(ref.jsonFile),
+        windows ? "Invalid LLVM CMake target reference" : "Invalid LLVM 21 CMake target reference");
       const target = /** @type {{name?: string, type?: string, paths?: {source?: string, build?: string}, artifacts?: {path?: string}[], sources?: unknown[]}} */
         (read(ref.jsonFile));
       yield { id: ref.id, target };
@@ -209,8 +202,7 @@ function linkedLlvmReceipts(result, configured, complete, install, archive, buil
   const { files, bytes, snapshot } = result.sdk, { output } = result.plan;
   return buildHash !== undefined && installHash !== undefined &&
     result.version === 1 && result.role === "linux-llvm21-source-sdk" && result.stage === "audited" &&
-    result.buildOnly === true && result.compiled === true && result.executed === false &&
-    result.publicationQualified === false && result.archiveSha256 === archive &&
+    hasBuildScope(result, buildScopes.compiled) && result.archiveSha256 === archive &&
     [ configured, complete, install ].every(row =>
       row.version === 1 && row.role === result.role && row.runId === result.runId) &&
     configured.stage === "configured" && configured.archiveSha256 === archive &&
@@ -224,7 +216,89 @@ function linkedLlvmReceipts(result, configured, complete, install, archive, buil
     isDeepStrictEqual(install.audit, { files, bytes, archives: result.archives, snapshot });
 }
 
-module.exports = { linkedLlvmReceipts,
+/** Check each lexical component without following symlinks outside the selected Ninja tree.
+ * Only executable leaves may be a direct relative sibling alias, as with clang -> clang-21.
+ * @param {string} build @param {string} file @param {"file" | "directory" | "executable"} finalKind
+ * @param {boolean} [optional] @param {string} [prefix] */
+function verifyLlvmBuildPath(build, file, finalKind, optional = false, prefix = "LLVM") {
+  const root = fs.realpathSync(build);
+  checkBuild(root === build && path.resolve(file) === file && containsBuildPath(build, file),
+    prefix + " build path escaped or aliased its selected tree: " + file);
+  const parts = path.relative(build, file).split(path.sep);
+  let current = build;
+  for (const [ index, part ] of parts.entries()) {
+    current = path.join(current, part);
+    const stat = existingEntry(current);
+    if (!stat) {
+      if (optional) { return false; }
+      throw new Error(prefix + " build path is missing: " + file);
+    }
+    const final = index === parts.length - 1;
+    if (final && finalKind === "executable" && stat.isSymbolicLink()) {
+      const target = fs.readlinkSync(current);
+      if (!target || target === "." || target === ".." || path.basename(target) !== target ||
+          path.dirname(current) !== path.join(build, "bin")) { throw new Error("LLVM executable alias escapes its sibling directory: " + current); }
+      return verifyLlvmBuildPath(build, path.join(path.dirname(current), target), "file", false, prefix);
+    }
+    const real = fs.realpathSync(current),
+      wrongKind = final ? (finalKind === "directory" ? !stat.isDirectory() : !stat.isFile()) : !stat.isDirectory();
+    checkBuild(!stat.isSymbolicLink() && real === current && containsBuildPath(root, real) && !wrongKind,
+      prefix + " build path is not a regular in-tree " + (final ? finalKind : "directory") + " (symlink, special file or escaped): " + current);
+  }
+  return true;
+}
+
+/** Read and hash-pin the four original Linux LLVM 21 producer receipts as an atomic set.
+ * @param {string} root @param {(name: string) => string} relativeOf @param {number} maximum
+ * @param {string} labelPrefix @param {Parameters<typeof readHandoffJson>[3]} [options] */
+function readLlvmReceiptSet(root, relativeOf, maximum, labelPrefix, options = false) {
+  /** @type {Record<string, ReturnType<typeof readHandoffJson>["pin"] & {file: string}>} */ const pins = {};
+  /** @type {Record<string, any>} */ const receipts = {};
+  for (const name of llvmReceiptNames) {
+    const file = path.join(root, relativeOf(name)),
+      { value, pin } = readHandoffJson(file, maximum, labelPrefix + " " + name, options);
+    pins[name] = { file, ...pin };
+    receipts[name] = value;
+  }
+  return { pins, receipts };
+}
+
+/** Verify cross-links across an already-parsed set of four Linux LLVM 21 receipts.
+ * @param {Record<string, any>} receipts @param {Record<string, {sha256: string}>} pins
+ * @param {string} expectedArchiveSha256 @param {string} message */
+function verifyLlvmReceiptSet(receipts, pins, expectedArchiveSha256, message) {
+  const result = receipts["result.json"], configured = receipts["configured.json"],
+    install = receipts["install.json"], complete = receipts["build-complete.json"];
+  checkBuild(result && configured && install && complete &&
+    result.sdk?.path === path.join(result.plan?.output || "", "sdk") &&
+    linkedLlvmReceipts(result, configured, complete, install, expectedArchiveSha256,
+      pins["build-complete.json"]?.sha256, pins["install.json"]?.sha256), message);
+  return result;
+}
+
+/** Verify one regular executable or relative symlink tool inside an admitted Linux LLVM installation.
+ * @param {any} admission @param {string} expectedPrefix @param {string} relative @param {string} message
+ * @param {string} [aliasTarget] */
+function verifyAdmittedLlvmTool(admission, expectedPrefix, relative, message, aliasTarget) {
+  const snapshot = admission?.sdk?.snapshot?.files;
+  checkBuild(admission?.sdk?.path === expectedPrefix && snapshot, message);
+  const file = path.join(expectedPrefix, ...relative.split("/")),
+    targetRelative = aliasTarget ? "bin/" + aliasTarget : relative,
+    targetFile = aliasTarget ? path.join(expectedPrefix, "bin", aliasTarget) : file,
+    targetRow = snapshot[targetRelative];
+  if (aliasTarget) {
+    const aliasRow = snapshot[relative], aliasStat = existingEntry(file);
+    checkBuild(aliasRow?.type === "symlink" && aliasRow.target === aliasTarget && aliasStat?.isSymbolicLink() &&
+      fs.readlinkSync(file) === aliasTarget && fs.realpathSync(file) === targetFile, message);
+  }
+  const stat = existingEntry(targetFile);
+  checkBuild(targetRow?.type === "file" && isSha256(targetRow.sha256) && stat && isPlainFile(stat) &&
+    fs.realpathSync(targetFile) === targetFile && (stat.mode & 0o111) !== 0 &&
+    stat.size === targetRow.bytes && fileHash(targetFile) === targetRow.sha256, message);
+  return { file, targetFile, bytes: targetRow.bytes, sha256: targetRow.sha256 };
+}
+
+module.exports = { llvmReceiptNames, readLlvmReceiptSet, verifyLlvmReceiptSet, verifyAdmittedLlvmTool, linkedLlvmReceipts, verifyLlvmBuildPath,
   literal, llvmCmakeModel, archiveName, archiveSha256, tarTool, sourceDirectories, amdgpulibCallsSource,
   llvmSourceSnapshot, verifyArchiveCatalog,
   llvmAmdgpulibCallsCompileOptionsShim, verifyCmakeVersion, commandArguments, verifyLlvmHostCompileFlag };

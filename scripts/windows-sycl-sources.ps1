@@ -17,6 +17,7 @@ function Get-MomWindowsSyclSources {
     xelishashv3  = 'sycl\xelishashv3\xelishashv3.cpp'
     nexapow      = 'sycl\nexapow\nexapow.cpp'
     nexapow_validation = 'sycl\nexapow\validation.cpp'
+    qpow         = 'sycl\qpow\qpow.cpp'
     verthash     = 'sycl\verthash\verthash.cpp'
     equihash192_7 = 'sycl\equihash192-7\equihash192-7.cpp'
     zhash        = 'sycl\zhash\zhash.cpp'

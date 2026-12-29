@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# Headers used by PearlHash's optional NVIDIA source-JIT kernel. Keep this separate from install.sh so
-# release hosts, development containers, and CI provision the exact same architecture-neutral source.
+# Headers used by PearlHash's optional NVIDIA source-JIT kernel. A separate file, so that development containers
+# (install-dev.sh) and CI provision the exact same architecture-neutral source.
 MOM_CUTLASS_VERSION=v4.6.1
 MOM_CUTLASS_SHA256=455d9ba37d57cb214d67b5d1a6070441244b378bcacb2e916c3b86f2a9b02e1c
 MOM_CUTLASS_LICENSE_SHA256=ad1513ca983da737a6843364ad19e8424a56d860736c2da773b8c5be527e1475

@@ -5,7 +5,8 @@ const fs = require("node:fs"), path = require("node:path"), os = require("node:o
 const { spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
-const { fileHash } = require("./build-source-inputs");
+const { checkBuild, fileHash, runProducerCli } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
 const { nativeDependencies, auditNativeTrace } = require("./native-audit");
 
 /** @typedef {{receiptSha256: string, files: Record<string, string>}} NvrtcSdkInputs */
@@ -14,26 +15,7 @@ const { nativeDependencies, auditNativeTrace } = require("./native-audit");
 // The Linux/Windows entries remain the compiler-probed inputs. Linux 12.6 is a separate
 // build-only image-worker cohort; CUDA runtime pins are separate. These archives are vendor
 // prebuilts, and acquisition or a compiler probe does not establish redistribution rights.
-const nvrtcPins = Object.freeze({
-  linux: Object.freeze({ version: "13.3.33", manifest: "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.3.0.json",
-    archives: Object.freeze({
-      nvrtc: Object.freeze({ fileName: "cuda_nvrtc-linux-x86_64-13.3.33-archive.tar.xz",
-        sha256: "9e8f78278215babd1236b137252424ca7912c185bd093201f5d97f7dd763b74a" }),
-      nvptxcompiler: Object.freeze({ fileName: "libnvptxcompiler-linux-x86_64-13.3.33-archive.tar.xz",
-        sha256: "6c362578a8de750d28ae52efe5b3d2927983584293a9be24d40893e0f6ed73dd" }),
-    }) }),
-  windows: Object.freeze({ version: "13.1.115", manifest: "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.1.1.json",
-    archives: Object.freeze({
-      nvrtc: Object.freeze({ fileName: "cuda_nvrtc-windows-x86_64-13.1.115-archive.zip",
-        sha256: "4ddd5a1e34fd62bb41e78c0725edfbf5609f4ecedd7fe118eddf2148b097fc91" }),
-      nvptxcompiler: Object.freeze({ fileName: "libnvptxcompiler-windows-x86_64-13.1.115-archive.zip",
-        sha256: "bad2c1087563837d71c424950d2d896fd0db15fdc81a3fb2c483a4ce9450b0f4" }),
-    }) }),
-  "linux-12.6": Object.freeze({ version: "12.6.85", manifest: "https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.6.3.json",
-    archives: Object.freeze({ nvrtc: Object.freeze({ fileName: "cuda_nvrtc-linux-x86_64-12.6.85-archive.tar.xz",
-      sha256: "a4289ba86f0deeccf4e1d94c58559eae4c8184fcb6eaade8fcab45584e6cf402" }) }),
-  }),
-});
+const nvrtcPins = require("./pins").selectPins("nvrtc");
 
 /** @typedef {"linux" | "windows"} Platform */
 /** @typedef {"linux" | "windows" | "linux-12.6"} NvrtcCohort */
@@ -44,9 +26,8 @@ const nvrtcPins = Object.freeze({
 function nvrtcCohortInfo(platform, cohort = platform) {
   if (platform !== "linux" && platform !== "windows") { throw new Error("NVRTC platform must be linux or windows"); }
   if (cohort !== "linux" && cohort !== "windows" && cohort !== "linux-12.6") { throw new Error("NVRTC cohort is not available for the selected platform"); }
-  if ((cohort === "linux-12.6" && platform !== "linux") || (cohort !== "linux-12.6" && cohort !== platform)) {
-    throw new Error("NVRTC cohort is not available for the selected platform");
-  }
+  ensure((cohort !== "linux-12.6" || platform === "linux") && (cohort === "linux-12.6" || cohort === platform),
+    "NVRTC cohort is not available for the selected platform");
   return { platform, cohort, ...nvrtcPins[cohort] };
 }
 
@@ -69,10 +50,9 @@ function snapshotNvrtcInputs(files, sdk) {
 function verifyNvrtcInputSnapshots(expected) {
   for (const [ file, prior ] of Object.entries(expected)) {
     const stat = fs.lstatSync(file, { bigint: true });
-    if ((!stat.isFile() && !stat.isDirectory()) || stat.isSymbolicLink() || !isDeepStrictEqual(prior,
-      { dev: stat.dev, ino: stat.ino, size: stat.size, mode: stat.mode, nlink: stat.nlink, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs })) {
-      throw new Error("NVRTC SDK input identity changed during compiler proof: " + file);
-    }
+    ensure((stat.isFile() || stat.isDirectory()) && !stat.isSymbolicLink() && isDeepStrictEqual(prior,
+      { dev: stat.dev, ino: stat.ino, size: stat.size, mode: stat.mode, nlink: stat.nlink, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs }),
+    "NVRTC SDK input identity changed during compiler proof: " + file);
   }
 }
 
@@ -92,11 +72,10 @@ function run(command, args, log, status = 0, env = process.env) {
   return result.stdout;
 }
 
-function main() {
-  const [ sdkArg, outputArg ] = process.argv.slice(2);
-  if (process.platform !== "linux" || !sdkArg || process.argv.length > 4) {
-    throw new Error("Usage (Linux): node scripts/probe-static-nvrtc.js <CUDA SDK> [evidence parent]");
-  }
+/** @param {string[]} argv */
+function main([ sdkArg, outputArg, ...extra ]) {
+  ensure(process.platform === "linux" && sdkArg && !extra.length,
+    "Usage (Linux): node scripts/probe-static-nvrtc.js <CUDA SDK> [evidence parent]");
   const sdk = fs.realpathSync(sdkArg), repo = path.resolve(__dirname, "..");
   const vendorAssembler = fs.existsSync(path.join(sdk, "sdk.json")) ?
     /** @type {{nvrtcSdkInputs: (platform: "linux", root: string) => NvrtcSdkInputs}} */ (require("./prepare-native-nvrtc-sdk")) : undefined;
@@ -133,10 +112,9 @@ function main() {
   run(path.join(tools, "clang++"), [ `--ld-path=${path.join(tools, "ld.lld")}`, ...flags, "-DMOM_STATIC_NVRTC",
     "-Wl,-T," + path.join(repo, "runtime/static-constructors.ld"), "-Wl,--start-group", ...archives, "-Wl,--end-group",
     "-ldl", "-lpthread", "-lm", "-o", lld ], path.join(output, "lld-build.log"));
-  if (run(lld, [ lldDir ], path.join(output, "lld.log")) !== expected || files.some(({ name }) =>
-    !fs.readFileSync(path.join(lldDir, name)).equals(fs.readFileSync(path.join(expectedDir, name))))) {
-    throw new Error("Static LLD/compiler initialization or output differs from the shared oracle");
-  }
+  ensure(run(lld, [ lldDir ], path.join(output, "lld.log")) === expected && !files.some(({ name }) =>
+    !fs.readFileSync(path.join(lldDir, name)).equals(fs.readFileSync(path.join(expectedDir, name)))),
+  "Static LLD/compiler initialization or output differs from the shared oracle");
   run(executable, [], path.join(output, "arguments.log"), 2);
   const needed = nativeDependencies(run("readelf", [ "-d", executable ], path.join(output, "dependencies.log")));
   const trace = path.join(output, "syscalls.log");
@@ -148,9 +126,8 @@ function main() {
   /** @type {{receiptSha256: string} | undefined} */ let vendor;
   if (vendorBefore && vendorAssembler && vendorSnapshots) {
     const vendorAfter = vendorAssembler.nvrtcSdkInputs("linux", sdk);
-    if (vendorAfter.receiptSha256 !== vendorBefore.receiptSha256 || !isDeepStrictEqual(vendorAfter.files, vendorBefore.files)) {
-      throw new Error("NVRTC SDK receipt or admitted inputs changed during compiler proof");
-    }
+    ensure(vendorAfter.receiptSha256 === vendorBefore.receiptSha256 && isDeepStrictEqual(vendorAfter.files, vendorBefore.files),
+      "NVRTC SDK receipt or admitted inputs changed during compiler proof");
     verifyNvrtcInputSnapshots(vendorSnapshots);
     vendor = { receiptSha256: vendorAfter.receiptSha256 };
   }
@@ -165,4 +142,4 @@ function main() {
 
 // The preparer imports this pin table. Assign the export before CLI main() can lazily load it.
 module.exports = { nvrtcPins, nvrtcCohortInfo, oracleEnvironment };
-if (require.main === module) { try { main(); } catch (error) { console.error(error); process.exitCode = 1; } }
+runProducerCli(require.main === module, undefined, main);

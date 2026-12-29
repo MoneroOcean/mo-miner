@@ -1,6 +1,5 @@
-# Comparison/optional NVIDIA backend: the same pinned AdaptiveCpp develop SSCP
-# compiler used by the working Windows AMD path. Generic kernels are JIT'd for
-# the installed NVIDIA GPU, while ProgPoW keeps the shared SYCL source-JIT path.
+# The NVIDIA worker specializes ProgPoW for the installed GPU with the same
+# pinned AdaptiveCpp SSCP compiler as the HIP worker.
 ARG CUDA_IMAGE=nvidia/cuda:12.9.1-devel-ubuntu24.04
 FROM ${CUDA_IMAGE} AS adaptivecpp
 SHELL ["/bin/bash", "-c"]

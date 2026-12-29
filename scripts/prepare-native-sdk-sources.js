@@ -3,14 +3,15 @@
 // Materialize original pinned SDK objects plus reviewed patches, never a private prebuilt
 // archive or edits from an Engineering checkout. Source preparation needs no VM or GPU.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process");
-const { pins } = require("./native-dpcpp-pins");
-const { checkBuild, hasExactBuildFields, buildPathsOverlap, fileHash, sourceInputs, verifySourceInputs, readBuildJson,
-  hasControlChar, isRecord, inventoryEntries } = require("./build-source-inputs");
+const { pins } = require("./native-dpcpp-pins"), { selectPin } = require("./pins");
+const { isPlainDirectory, checkCommand, runPositionalCli, checkBuild, hasExactBuildFields, buildPathsOverlap, fileHash,
+  sourceInputs, verifySourceInputs, readBuildJson, hasControlChar, isRecord, buildTree,
+  canonicalBuildDirectory } = require("./build-source-inputs");
 const { sdkSourceEnvironment } = require("./build-environment"), { createHash } = require("node:crypto"),
   { isDeepStrictEqual } = require("node:util");
 
 const components = Object.freeze({
-  dpcpp: { revision: pins.source, paths: [ "sycl", "unified-runtime", "sycl-jit/jit-compiler/include" ], leaves: [ "LICENSE.TXT" ], patches: [ "dpcpp-static-adapters.patch", "dpcpp-static-windows.patch", "dpcpp-static-opencl.patch", "dpcpp-static-windows-cuda.patch", "dpcpp-static-jit.patch" ]},
+  dpcpp: { revision: pins.source, paths: [ "sycl", "unified-runtime" ], leaves: [ "LICENSE.TXT" ], patches: [ "dpcpp-static-adapters.patch", "dpcpp-static-windows.patch", "dpcpp-static-opencl.patch", "dpcpp-static-windows-cuda.patch" ]},
   emhash: { revision: pins.emhash, paths: [], leaves: [], patches: []},
   umf: { revision: pins.umf, paths: [], leaves: [], patches: [ "umf-static-level-zero.patch", "umf-static-windows.patch" ]},
   levelZero: { revision: pins.levelZero, paths: [], leaves: [], patches: [ "level-zero-static-complete.patch", "level-zero-static-windows.patch" ]},
@@ -19,15 +20,15 @@ const components = Object.freeze({
   openclLoader: { revision: pins.openclLoader, paths: [], leaves: [], patches: [ "opencl-static-windows.patch" ]},
   openclHeaders: { revision: pins.openclHeaders, paths: [], leaves: [], patches: []},
 });
-// The compiler needs original implementation bodies, not just runtime/JIT ABI headers.
+// The compiler needs original implementation bodies, not just runtime ABI headers.
 // Omit tests/docs and unused ML utilities (which contain source symlinks); the compiler
 // recipe must disable their CMake targets. Original TableGen host-tool sources remain present.
 const compilerPaths = [ "llvm/cmake", "llvm/include", "llvm/lib", "llvm/tools", "llvm/utils/TableGen", "llvm/utils/PerfectShuffle",
   "llvm/projects", "llvm/runtimes", "llvm/resources", "clang/cmake", "clang/include", "clang/lib", "clang/tools", "clang/utils", "clang/runtime", "clang/examples",
   "cmake", "sycl/cmake", "sycl/include", "sycl/source", "sycl-jit", "llvm-spirv", "libdevice", "third-party", "unified-runtime/include", "libc" ];
 const compilerLeaves = [ "LICENSE.TXT", "llvm/CMakeLists.txt", "llvm/LICENSE.TXT", "clang/CMakeLists.txt", "clang/LICENSE.TXT", "sycl/CMakeLists.txt", "sycl/LICENSE.TXT" ];
-const compilerIntrinsics = { revision: "4fc83e12979096db72c129bd432238d5ca397e4d", paths: /** @type {string[]} */ ([]), leaves: /** @type {string[]} */ ([]), patches: /** @type {string[]} */ ([]) };
-const compilerSpirvHeaders = { revision: "5c50cbd25a40f8b60e44a2ccc2f1ba3c9e0d0299", paths: [ "include", "LICENSES" ], leaves: [ "LICENSE", "REUSE.toml" ], patches: /** @type {string[]} */ ([]) };
+const compilerIntrinsics = { revision: selectPin("git", "vcIntrinsics").revision, paths: /** @type {string[]} */ ([]), leaves: /** @type {string[]} */ ([]), patches: /** @type {string[]} */ ([]) };
+const compilerSpirvHeaders = { revision: selectPin("git", "spirvHeaders").revision, paths: [ "include", "LICENSES" ], leaves: [ "LICENSE", "REUSE.toml" ], patches: /** @type {string[]} */ ([]) };
 
 const repo = path.resolve(__dirname, ".."), own = (/** @type {string} */ name) => path.join(repo, name);
 
@@ -35,24 +36,21 @@ const repo = path.resolve(__dirname, ".."), own = (/** @type {string} */ name) =
  * unchanged; never apply Windows-only build adaptations to a Linux source cohort.
  * @param {string} target @returns {typeof components & {vcIntrinsics?: typeof compilerIntrinsics, spirvHeaders?: typeof compilerSpirvHeaders}} */
 function sdkComponents(target) {
-  if (![ "linux", "windows", "compiler" ].includes(target)) { throw new Error("SDK source target must be linux or windows for the runtime, or compiler for shared JIT sources"); }
+  if (![ "linux", "windows", "compiler" ].includes(target)) { throw new Error("SDK source target must be linux or windows for the runtime, or compiler for the full compiler sources"); }
   const compiler = target === "compiler";
   const selected = compiler ? { ...components, vcIntrinsics: compilerIntrinsics, spirvHeaders: compilerSpirvHeaders } : components;
   return /** @type {typeof components & {vcIntrinsics?: typeof compilerIntrinsics, spirvHeaders?: typeof compilerSpirvHeaders}} */ (Object.fromEntries(Object.entries(selected).map(([ name, component ]) =>
     [ name, { ...component, paths: [ ...(compiler && name === "dpcpp" ? compilerPaths : component.paths) ],
       leaves: [ ...(compiler && name === "dpcpp" ? compilerLeaves : component.leaves) ],
-      patches: compiler ? (name === "dpcpp" ? [ "dpcpp-static-jit.patch" ] : []) :
-        component.patches.filter(patch => target === "windows" || !patch.includes("-windows")) }])));
+      patches: compiler ? [] : component.patches.filter(patch => target === "windows" || !patch.includes("-windows")) }])));
 }
 
-/** Runtime preparation needs only the host bridge hunks; compiler preparation needs the
- * reviewed Clang and source-JIT changes too. @param {string} target @param {string} patch */
-function sdkPatchScope(target, patch) {
+/** Every target applies its reviewed patches in full. @param {string} target */
+function sdkPatchScope(target) {
   preparationComponents(target);
   // Stage only patch-declared edits/additions so exact HEAD-diff admission sees new headers.
   // --index also preserves the full index on older Git versions where --intent-to-add did not.
-  if (target === "acpp") { return [ "--index" ]; }
-  return patch === own("runtime/dpcpp-static-jit.patch") && target !== "compiler" ? [ "--include=sycl/*" ] : [];
+  return target === "acpp" ? [ "--index" ] : [];
 }
 
 /** AdaptiveCpp's existing consumer checks Git history/diff, unlike the exported DPC++ trees. Keep that metadata in a
@@ -101,16 +99,13 @@ function validateSourceRoots(input, output, expected = components) {
 function sdkSourceFiles(root, gitCheckout = false) {
   /** @type {Record<string, string>} */ const files = {};
   let count = 0, bytes = 0;
-  function visit(/** @type {string} */ directory) {
-    for (const entry of inventoryEntries(directory)) {
-      if (gitCheckout && directory === root && entry.name === ".git") { continue; }
-      const file = path.join(directory, entry.name);
-      if (entry.isDirectory()) { visit(file); continue; }
-      if (!entry.isFile() || ++count > 100000 || (bytes += fs.statSync(file).size) > (1 << 30)) { throw new Error("SDK source inventory is not bounded regular files"); }
-      files[path.relative(root, file).split(path.sep).join("/")] = fileHash(file);
+  for (const { entry, file, relative } of buildTree(root, { skipGit: gitCheckout })) {
+    if (entry.isDirectory()) { continue; }
+    if (!entry.isFile() || ++count > 100000 || (bytes += fs.statSync(file).size) > (1 << 30)) {
+      throw new Error("SDK source inventory is not bounded regular files");
     }
+    files[relative] = fileHash(file);
   }
-  visit(root);
   return files;
 }
 
@@ -119,7 +114,7 @@ function sdkSourceFiles(root, gitCheckout = false) {
 function sourceQuery(env, command, args, label) {
   const selected = command === "git" ? [ "-c", "core.attributesFile=/dev/null", ...args ] : args;
   const result = spawnSync(command, selected, { env, encoding: "utf8", timeout: 30000, maxBuffer: 16 << 20 });
-  if (result.error || result.signal || result.status !== 0) { throw new Error("SDK source input query failed: " + label + ": " + (result.stderr || "").slice(0, 4096), { cause: result.error }); }
+  checkCommand(result, () => "SDK source input query failed: " + label + ": " + (result.stderr || "").slice(0, 4096));
   return result.stdout;
 }
 
@@ -127,8 +122,8 @@ function sourceQuery(env, command, args, label) {
  * @param {string} root @param {string} output @param {NodeJS.ProcessEnv} env */
 function verifyAcppCheckout(root, output, env) {
   const source = fs.lstatSync(root), git = path.join(root, ".git"), stat = fs.lstatSync(git);
-  if (!source.isDirectory() || source.isSymbolicLink()) { throw new Error("AdaptiveCpp source must be a real working directory"); }
-  checkBuild(stat.isDirectory() && !stat.isSymbolicLink() && !fs.existsSync(path.join(git, "objects/info/alternates")),
+  if (!isPlainDirectory(source)) { throw new Error("AdaptiveCpp source must be a real working directory"); }
+  checkBuild(isPlainDirectory(stat) && !fs.existsSync(path.join(git, "objects/info/alternates")),
     "AdaptiveCpp source must retain an independent regular Git directory");
   const { admitSyclSource } = require("./native-sycl-inputs");
   admitSyclSource(root, output, true, (command, args) => sourceQuery(env, command, args, "AdaptiveCpp checkout"));
@@ -172,10 +167,9 @@ function prepareSdkSources(target, input, output, environment = process.env) {
   for (const [ name, component ] of Object.entries(selectedComponents)) {
     try {
       const root = roots[name] || "", prefix = [ "-C", root ];
-      if (query("git", [ ...prefix, "cat-file", "-t", component.revision ], name).trim() !== "commit" ||
-          query("git", [ ...prefix, "ls-tree", "-r", component.revision, "--", ...component.paths, ...component.leaves ], name).split("\n").some(line => line.startsWith("120000 "))) {
-        throw new Error("SDK sources need the pinned commit and no archive symlinks: " + name);
-      }
+      checkBuild(query("git", [ ...prefix, "cat-file", "-t", component.revision ], name).trim() === "commit" &&
+        !query("git", [ ...prefix, "ls-tree", "-r", component.revision, "--", ...component.paths, ...component.leaves ], name).split("\n").some(line => line.startsWith("120000 ")),
+      "SDK sources need the pinned commit and no archive symlinks: " + name);
     } catch (error) { failures.push(error instanceof Error ? error.message : "SDK source admission failed: " + name); }
   }
   if (failures.length) { throw new Error(failures.join("\n")); }
@@ -186,9 +180,8 @@ function prepareSdkSources(target, input, output, environment = process.env) {
       .match(/set\(LLVMGenXIntrinsics_GIT_TAG ([0-9a-f]{40})\)/)?.[1] !== compilerIntrinsics.revision) { throw new Error("Compiler intrinsic pin differs from the original DPC++ source"); }
     // Disconnected FetchContent can configure successfully with an empty header tree;
     // explicitly admit the translator's own pinned headers instead of accepting that false green.
-    if (query("git", [ "-C", roots["dpcpp"] || "", "show", pins.source + ":llvm-spirv/spirv-headers-tag.conf" ], "compiler SPIR-V pin").trim() !== compilerSpirvHeaders.revision) {
-      throw new Error("Compiler SPIR-V header pin differs from the original translator source");
-    }
+    checkBuild(query("git", [ "-C", roots["dpcpp"] || "", "show", pins.source + ":llvm-spirv/spirv-headers-tag.conf" ], "compiler SPIR-V pin").trim() === compilerSpirvHeaders.revision,
+      "Compiler SPIR-V header pin differs from the original translator source");
   }
   fs.mkdirSync(output);
   /** @type {Record<string, unknown>} */ const prepared = {};
@@ -218,9 +211,7 @@ function prepareSdkSources(target, input, output, environment = process.env) {
       // instead patches a private build-time hwloc snapshot, never this frozen input.
       if (name === "hwloc" && target === "windows") { patches.push(path.join(output, "umf/cmake/fix_coverity_issues.patch")); }
       for (const patch of patches) {
-        // Runtime-only cohorts take the host bridge hunks; compiler cohorts need the
-        // same reviewed patch in full, including its Clang/source-JIT adaptations.
-        const scope = sdkPatchScope(target, patch);
+        const scope = sdkPatchScope(target);
         query("git", [ "-C", root, "apply", ...scope, "--check", "--", patch ], name + " patch check");
         query("git", [ "-C", root, "apply", ...scope, "--", patch ], name + " patch");
       }
@@ -245,9 +236,16 @@ function prepareSdkSources(target, input, output, environment = process.env) {
   return result;
 }
 
+/** Verify the producer's stable root map in addition to its content receipt.
+ * @param {string} receiptFile @param {string} output @param {"compiler"|"linux"|"windows"} target */
+function verifyPreparedRoots(receiptFile, output, target) {
+  return verifyPreparedSdkSources(receiptFile, target, output);
+}
+
 /** Consumers must recheck complete current source membership, patches and recipe before and after compilation. Never
- * bless already-built archives by updating their input hashes. @param {string} file @param {string} target */
-function verifyPreparedSdkSources(file, target) {
+ * bless already-built archives by updating their input hashes.
+ * @param {string} file @param {string} target @param {string} [output] */
+function verifyPreparedSdkSources(file, target, output) {
   const selectedComponents = preparationComponents(target), gitCheckout = target === "acpp";
   const receipt = readBuildJson(file);
   if (receipt?.version !== 2 || receipt.target !== target || receipt.status !== "PASS" || receipt.compiled !== false ||
@@ -256,6 +254,12 @@ function verifyPreparedSdkSources(file, target) {
   verifySourceInputs(receipt.recipe, sdkSourceRecipe(target), "SDK source recipe");
   for (const [ name, component ] of Object.entries(selectedComponents)) {
     const selected = receipt.prepared[name];
+    // Reject redirected roots before enumerating a receipt-selected tree.
+    if (output !== undefined) {
+      const root = path.join(output, name);
+      if (selected?.root !== root) { throw new Error("Prepared " + target + " source root changed: " + name); }
+      canonicalBuildDirectory(root, "Prepared " + target + " source root");
+    }
     if (!selected || selected.revision !== component.revision || !safe(selected.root) ||
         !isDeepStrictEqual(selected.paths, component.paths) || !isDeepStrictEqual(selected.leaves, component.leaves)) { throw new Error("SDK sources changed: " + name); }
     if (gitCheckout) { verifyAcppCheckout(selected.root, path.dirname(file), { ...sdkSourceEnvironment(process.env), GIT_ALLOW_PROTOCOL: "file" }); }
@@ -268,12 +272,8 @@ function verifyPreparedSdkSources(file, target) {
   return receipt;
 }
 
-if (require.main === module) {
-  try {
-    const [ target, input, output, ...extra ] = process.argv.slice(2);
-    if (!target || !input || !output || extra.length) { throw new Error("Usage: prepare-native-sdk-sources.js linux|windows|compiler|acpp /absolute/source-roots.json /new/absolute/output"); }
-    prepareSdkSources(target, readBuildJson(input), output);
-  } catch (error) { console.error(error instanceof Error ? error.message : "SDK source preparation failed"); process.exitCode = 1; }
-}
+runPositionalCli(require.main === module, 3, "Usage: prepare-native-sdk-sources.js linux|windows|compiler|acpp /absolute/source-roots.json /new/absolute/output",
+  "SDK source preparation failed", (target, input, output) => prepareSdkSources(target, readBuildJson(input), output));
 
-module.exports = { sdkComponents, sdkPatchScope, validateSourceRoots, sdkSourceEnvironment, sdkSourceFiles, verifySdkExport, prepareSdkSources, verifyPreparedSdkSources };
+module.exports = { sdkComponents, sdkPatchScope, validateSourceRoots, sdkSourceEnvironment, sdkSourceFiles, verifySdkExport, prepareSdkSources, verifyPreparedSdkSources,
+  verifyPreparedRoots };

@@ -23,7 +23,7 @@ function Get-MomNodeHeaderInputs([string]$Root) {
   $files = @(Get-ChildItem -LiteralPath $Root -File)
   # Downloaded headers use include/node + architecture import libraries; an
   # explicit Node source tree uses src and the named dependency include leaves.
-  foreach ($relative in @('include','x64','ia32','arm64','src','deps\uv\include',
+  foreach ($relative in @('include','x64','ia32','src','deps\uv\include',
       'deps\v8\include','deps\openssl\config','deps\openssl\openssl\include','deps\zlib')) {
     $leaf = Join-Path $Root $relative
     if (Test-Path -LiteralPath $leaf -PathType Container) {

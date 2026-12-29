@@ -3,33 +3,36 @@
 // Build AdaptiveCpp's original Windows static host archives against the retained Windows
 // LLVM 21 COFF build tree. Linux LLVM executables and Windows target libraries stay separate.
 const fs = require("node:fs"), path = require("node:path"), { spawnSync } = require("node:child_process"), { isDeepStrictEqual } = require("node:util");
-const { createHash } = require("node:crypto");
-const { validateWindowsLlvmSdkConfig, windowsToolEnvironment } = require("./build-native-windows-controller");
+const { windowsTarget: targetTriple, sdkCompilerInputs, sdkIncludeFlags, sdkLibraries,
+  validateWindowsLlvmSdkConfig, windowsToolEnvironment } = require("./build-native-windows-controller");
 const { admitSyclSource } = require("./native-sycl-inputs");
-const { checkBuild, cmakeCompilerIdentities, hasExactBuildFields, containsBuildPath, buildPathsOverlap,
-  buildFileInputs, fileHash, readBuildBytes, readBuildJson, sourceInputs, verifySourceInputs, nativeBuildJobs,
-  sdkProbe, cmakeTargets, validJobs, isSha256, verifyHashes, validHashMap,
-  readBuildJsonSnapshot } = require("./build-source-inputs");
-const { isStaticArchive } = require("./native-audit"),
-  { nativeRuntimeLibraries, hostEnvironment } = require("./native-sdk-runtime");
-const { auditCoffArchiveInputs } = require("./native-coff-archive");
-const { hostNinjaPlan, hostLiteral: literal, deviceSourceName, cmake, cmakeCacheValues, commandSwitches,
-  verifyWindowsLlvmAdmission, sdkHeaders, sdkOverlay, hostToolchain,
-  writeToolchain, verifyCacheValues } = require("./build-native-windows-llvm-sdk");
+const { buildScopes, checkCommand, runPositionalCli, checkBuild, hasExactBuildFields,
+  containsBuildPath, buildPathsOverlap, buildFileInputs, fileHash, readBuildBytes, readBuildJson, sourceInputs,
+  verifySourceInputs, nativeBuildJobs, sdkProbe, cmakeTargets, validJobs, isSha256, sha256Text, verifyHashes,
+  validHashMap, canonicalFile: checkCanonicalFile, freshCanonicalOutput, writeJsonExclusive,
+  requireLinuxBuild, readBuildJsonSnapshot, verifyCMakeCache } = require("./build-source-inputs");
+/** @type {import("./build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
+const { isStaticArchive } = require("./native-audit"), { auditCoffArchiveInputs } = require("./native-compiler-isolation");
+const { nativeRuntimeLibraries, hostEnvironment, hostBuildPaths, hostAbi, hostNinjaPlan, hostLiteral: literal, deviceSourceName, cmake, hostCompileSwitches,
+  verifyWindowsLlvmAdmission, nativeToolPaths, windowsHostComponentLlvmLayout, targetLlvmLayout, sdkHeaders, sdkOverlay, hostToolchain,
+  writeToolchain, verifyIntelCmakeCompiler } = require("./build-native-windows-llvm-sdk");
 const { sdkStage, selectHostCompilers, hostCompilerEvidence } = require("./build-native-sycl-sdk"),
-  repo = path.resolve(__dirname, ".."), targetTriple = "x86_64-pc-windows-msvc";
+  repo = path.resolve(__dirname, "..");
 const gitTool = "/usr/bin/git";
 const buildInputKeys = Object.freeze([ "amdhip64", "cuda", "cudaDeviceLibs", "cudartStatic", "descriptor", "descriptorFile", "jobs",
   "nativeTools", "output", "rocm", "rocmDeviceLibs", "rocmReceipt", "source", "targetLlvm" ].sort());
-const windowsRocmRevision = "27682a16360e33e37c4f3cc6adf9a620733f8fe1";
-const windowsRocmClrRevision = "5b591b2ff64aac4c1c08be879b0d5f89fd713d50";
-const targets = Object.freeze([ "acpp-rt", "rt-backend-cuda", "rt-backend-hip", "rt-backend-omp", "acpp-common",
-  "llvm-to-backend", "llvm-to-ptx", "llvm-to-amdgpu", "llvm-to-host" ]);
+const { selectPin } = require("./pins"), windowsRocmRevision = selectPin("git", "rocmLlvm").revision,
+  windowsRocmClrRevision = selectPin("git", "clr").revision;
+const hostProfile = Object.freeze({ ACPP_COMPILER_FEATURE_PROFILE: "custom-deprecated",
+  ACPP_CUSTOM_PROFILE_WITH_SSCP_COMPILER: "ON", ACPP_CUSTOM_PROFILE_WITH_STDPAR_COMPILER: "OFF",
+  ACPP_CUSTOM_PROFILE_WITH_ACCELERATED_CPU: "OFF", WITH_CUDA_BACKEND: "ON", WITH_ROCM_BACKEND: "ON",
+  WITH_OPENCL_BACKEND: "OFF", WITH_LEVEL_ZERO_BACKEND: "OFF", WITH_VULKAN_BACKEND: "OFF", WITH_METAL_BACKEND: "OFF" });
 const artifacts = Object.freeze([
   "src/runtime/acpp-rt.lib", "src/runtime/rt-backend-cuda.lib", "src/runtime/rt-backend-hip.lib", "src/runtime/rt-backend-omp.lib",
   "src/common/acpp-common.lib", "src/compiler/llvm-to-backend/llvm-to-backend.lib", "src/compiler/llvm-to-backend/llvm-to-ptx.lib",
   "src/compiler/llvm-to-backend/llvm-to-amdgpu.lib", "src/compiler/llvm-to-backend/llvm-to-host.lib",
 ]);
+const targets = Object.freeze(artifacts.map(file => path.posix.basename(file, ".lib")));
 const forbiddenOutputs = Object.freeze([
   "src/compiler/acpp-clang.dll", "src/compiler/acpp-clang.lib",
   "src/tools/acpp-appdb-tool/acpp-appdb-tool.exe", "src/tools/acpp-hcf-tool/acpp-hcf-tool.exe",
@@ -38,22 +41,17 @@ const forbiddenOutputs = Object.freeze([
   "src/compiler/llvm-to-backend/llvm-to-ptx-tool.exe",
 ]);
 const recipeFiles = Object.freeze([ "scripts/build-native-windows-acpp-sdk.js", "scripts/build-native-windows-controller.js",
-  "scripts/build-native-sycl-sdk.js", "scripts/build-native-windows-llvm-sdk.js", "scripts/native-jit-stages.js",
+  "scripts/build-native-sycl-sdk.js", "scripts/build-native-windows-llvm-sdk.js",
   "scripts/build-source-inputs.js", "scripts/build-native-release.js", "scripts/native-audit.js",
-  "scripts/native-sycl-inputs.js", "scripts/native-hcf.js", "scripts/prepare-native-jit-toolchain.js", "scripts/native-resources.js", "scripts/native-sdk-runtime.js",
-  "scripts/native-coff-archive.js", "scripts/native-compiler-isolation.js",
+  "scripts/native-sycl-inputs.js", "scripts/native-hcf.js", "scripts/native-resources.js", "scripts/native-compiler-isolation.js",
   "runtime/adaptivecpp-static.patch", "runtime/adaptivecpp-jit.patch" ]);
 
 function requirePaths(/** @type {string[]} */ values, /** @type {string} */ label) {
   if (!values.every(literal)) { throw new Error("Windows ACPP " + label + " need absolute literal paths"); }
 }
 
-/** @param {string} root @param {string} name */
-function nativeTool(root, name) { return path.join(root, name); }
-
 function canonicalFile(/** @type {string} */ file, /** @type {string} */ label) {
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!stat?.isFile() || fs.realpathSync(file) !== file) { throw new Error("Windows ACPP " + label + " must be a canonical regular file: " + file); }
+  checkCanonicalFile(file, "Windows ACPP " + label);
   return file;
 }
 
@@ -65,28 +63,18 @@ function canonicalFile(/** @type {string} */ file, /** @type {string} */ label) 
  * rocmDeviceLibs: string, output: string, jobs: number, tools: {cmake: string, ninja: string}}} input
  * @param {{source: string, build: string}} [admittedLlvmLayout] */
 function windowsAcppStaticHostPlan(input, admittedLlvmLayout) {
-  if (!hasExactBuildFields(input,
-    [ "amdhip64", "cuda", "cudaDeviceLibs", "cudartStatic", "descriptor", "descriptorFile",
-      "jobs", "nativeTools", "output", "rocm", "rocmDeviceLibs", "rocmReceipt", "source", "targetLlvm", "tools" ])) {
-    throw new Error("Windows ACPP plan needs the explicit source, LLVM, CUDA, ROCm and output inputs");
-  }
+  ensure(hasExactBuildFields(input,
+    [ ...buildInputKeys, "tools" ]),
+  "Windows ACPP plan needs the explicit source, LLVM, CUDA, ROCm and output inputs");
   const config = validateWindowsLlvmSdkConfig(input.descriptor), { tools: windowsTools, windowsSdk } = config;
   const selectedTools = input.tools;
   if (!selectedTools || !hasExactBuildFields(selectedTools, [ "cmake", "ninja" ])) { throw new Error("Select the LLVM producer's CMake and Ninja executables"); }
-  const native = { clang: nativeTool(input.nativeTools, "clang"), "clang++": nativeTool(input.nativeTools, "clang++"),
-    "llvm-ar": nativeTool(input.nativeTools, "llvm-ar"), llc: nativeTool(input.nativeTools, "llc"),
-    "lld-link": nativeTool(input.nativeTools, "lld-link"), opt: nativeTool(input.nativeTools, "opt"),
-    "llvm-dis": nativeTool(input.nativeTools, "llvm-dis"), "llvm-link": nativeTool(input.nativeTools, "llvm-link") };
+  const native = nativeToolPaths(input.nativeTools, "clang", "clang++", "llvm-ar", "llc", "lld-link", "opt", "llvm-dis", "llvm-link");
   const nativeLlvmRoot = path.dirname(input.nativeTools), nativeRuntimeRoots = [ path.join(nativeLlvmRoot, "lib") ];
-  const targetLlvmSource = admittedLlvmLayout?.source || path.join(input.targetLlvm, "source"),
-    targetBuild = admittedLlvmLayout?.build || path.join(input.targetLlvm, "build");
-  checkBuild([ targetLlvmSource, targetBuild ].every(literal) &&
-    (!admittedLlvmLayout || hasExactBuildFields(admittedLlvmLayout, [ "build", "source" ])),
-  "Windows ACPP needs the admitted LLVM source/build layout");
+  const { source: targetLlvmSource, build: targetBuild } = targetLlvmLayout(input.targetLlvm, admittedLlvmLayout, "Windows ACPP");
   const roots = [ input.source, input.descriptorFile, input.targetLlvm, targetLlvmSource, targetBuild, input.nativeTools, input.cuda, input.cudartStatic,
     input.cudaDeviceLibs, input.rocm, input.amdhip64, input.rocmReceipt, input.rocmDeviceLibs, selectedTools.cmake, selectedTools.ninja,
-    windowsTools.clangCl, windowsTools.clangResourceInclude, windowsSdk.overlay, windowsSdk.sourceRoot,
-    ...windowsSdk.includeRoots, ...windowsSdk.libraryRoots, ...windowsSdk.msvcLibraries, ...windowsSdk.ucrtLibraries, ...nativeRuntimeRoots,
+    windowsTools.clangCl, ...sdkCompilerInputs(config), ...nativeRuntimeRoots,
     ...Object.values(native), repo, input.output ];
   requirePaths(roots, "roots");
   if (!validJobs(input.jobs)) { throw new Error("Windows ACPP jobs must be in 1..16"); }
@@ -97,7 +85,7 @@ function windowsAcppStaticHostPlan(input, admittedLlvmLayout) {
     if (!/\.lib$/i.test(file)) { throw new Error("Windows ACPP CUDA and HIP runtimes must be explicit COFF archives"); }
   }
   const hostCompilers = selectHostCompilers("", { cc: windowsTools.clangCl, cxx: windowsTools.clangCl });
-  const build = path.join(input.output, "build");
+  const { build, overlay, ruleOverride, toolchainFile } = hostBuildPaths(input.output);
   const targetLlvmDir = path.join(targetBuild, "lib/cmake/llvm"), llvmDir = path.join(input.output, "llvm-cmake"),
     lldDir = path.join(targetBuild, "lib/cmake/lld");
   // Upstream libkernel invokes LLVM_TOOLS_BINARY_DIR/llvm-link, ignoring the native-tool
@@ -105,15 +93,14 @@ function windowsAcppStaticHostPlan(input, admittedLlvmLayout) {
   const llvmConfig = path.join(llvmDir, "LLVMConfig.cmake"), llvmVersion = path.join(llvmDir, "LLVMConfigVersion.cmake");
   const llvmConfigText = `include(${cmake(path.join(targetLlvmDir, "LLVMConfig.cmake"))})\nset(LLVM_TOOLS_BINARY_DIR ${cmake(input.nativeTools)})\n`;
   const llvmVersionText = `include(${cmake(path.join(targetLlvmDir, "LLVMConfigVersion.cmake"))})\n`;
-  const overlay = path.join(input.output, "windows-sdk-vfs.json"), aliases = path.join(input.output, "bin");
-  const ruleOverride = path.join(input.output, "intel-link-rules.cmake"), toolchainFile = path.join(input.output, "toolchain.cmake");
+  const aliases = path.join(input.output, "bin");
   const virtual = sdkHeaders(windowsSdk);
   if (!virtual.length) { throw new Error("Windows ACPP needs mapped Windows SDK headers"); }
 
-  const includeFlags = [ "--target=" + targetTriple, "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-nostdinc", "-I" + windowsTools.clangResourceInclude,
-    "-Xclang", "-ivfsoverlay", "-Xclang", overlay, "-I" + path.join(input.cuda, "include"), "-I" + path.join(input.rocm, "include"),
-    "-I" + path.join(targetLlvmSource, "clang/include"), "-I" + path.join(targetBuild, "tools/clang/include"),
-    ...windowsSdk.includeRoots.map(root => "-I" + root), "/MT", "/O2", "/Gy", "/Gw" ];
+  const includeRoots = [ path.join(input.cuda, "include"), path.join(input.rocm, "include"),
+    path.join(targetLlvmSource, "clang/include"), path.join(targetBuild, "tools/clang/include"), ...windowsSdk.includeRoots ];
+  const includeFlags = [ "--target=" + targetTriple, "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN",
+    ...sdkIncludeFlags(config, overlay, includeRoots), "/MT", "/O2", "/Gy", "/Gw" ];
   const compilerTools = /** @type {Record<string, string>} */ ({ CMAKE_C_COMPILER: hostCompilers.cc, CMAKE_CXX_COMPILER: hostCompilers.cxx,
     CMAKE_AR: path.join(aliases, "llvm-lib"), CMAKE_LINKER: native["lld-link"] });
   const { linkFlags, toolchain, ruleOverrideText } = hostToolchain("acpp", windowsSdk, input.nativeTools,
@@ -122,11 +109,7 @@ function windowsAcppStaticHostPlan(input, admittedLlvmLayout) {
     CMAKE_INCLUDE_SYSTEM_FLAG_C: "/external:I", CMAKE_INCLUDE_SYSTEM_FLAG_CXX: "/external:I",
     CMAKE_DISABLE_FIND_PACKAGE_HIP: "TRUE", CMAKE_DISABLE_FIND_PACKAGE_OpenCL: "TRUE",
     CMAKE_DISABLE_FIND_PACKAGE_OpenMP: "TRUE",
-    ACPP_STATIC_RUNTIME: "ON", ACPP_COMPILER_FEATURE_PROFILE: "custom-deprecated",
-    ACPP_CUSTOM_PROFILE_WITH_SSCP_COMPILER: "ON", ACPP_CUSTOM_PROFILE_WITH_STDPAR_COMPILER: "OFF",
-    ACPP_CUSTOM_PROFILE_WITH_ACCELERATED_CPU: "OFF",
-    WITH_CUDA_BACKEND: "ON", WITH_ROCM_BACKEND: "ON", WITH_OPENCL_BACKEND: "OFF",
-    WITH_LEVEL_ZERO_BACKEND: "OFF", WITH_VULKAN_BACKEND: "OFF", WITH_METAL_BACKEND: "OFF",
+    ACPP_STATIC_RUNTIME: "ON", ...hostProfile,
     ACPP_SUBPROJECT_PARALLEL_JOBS: "1", ACPP_RESOURCE_GENERATOR: path.join(repo, "scripts/native-resources.js"),
     ACPP_RESOURCE_NODE: process.execPath, LLVM_DIR: llvmDir, LLD_DIR: lldDir,
     LLVM_NATIVE_TOOL_DIR: input.nativeTools, CLANG_EXECUTABLE_PATH: native.clang,
@@ -151,19 +134,15 @@ function windowsAcppStaticHostPlan(input, admittedLlvmLayout) {
 /** Parse CMake's cache once; the exact strings are inputs, not heuristics based on nearby names.
  * @param {string} file @param {ReturnType<typeof windowsAcppStaticHostPlan>} plan @param {string} source */
 function verifyAcppCache(file, plan, source) {
-  const text = fs.readFileSync(file, "utf8"), values = cmakeCacheValues(text);
-  checkBuild(!values.has("CMAKE_SYSTEM_NAME") || values.get("CMAKE_SYSTEM_NAME") === "Windows",
-    "Windows ACPP CMake configuration drifted from its frozen plan: CMAKE_SYSTEM_NAME");
   if (fs.readFileSync(plan.toolchainFile, "utf8") !== plan.toolchain) { throw new Error("Windows ACPP toolchain file changed after planning"); }
-  const expected = { ...plan.definitions, CMAKE_C_COMPILER: plan.hostCompilers.cc,
-    CMAKE_CXX_COMPILER: plan.hostCompilers.cxx, CMAKE_C_COMPILER_TARGET: targetTriple, CMAKE_CXX_COMPILER_TARGET: targetTriple,
-    CMAKE_MSVC_RUNTIME_LIBRARY: "MultiThreaded", CMAKE_TRY_COMPILE_TARGET_TYPE: "EXECUTABLE",
-    CMAKE_HOME_DIRECTORY: fs.realpathSync(source), ACPP_COMPILER_FEATURE_PROFILE: "custom-deprecated",
-    ACPP_CUSTOM_PROFILE_WITH_SSCP_COMPILER: "ON", ACPP_CUSTOM_PROFILE_WITH_STDPAR_COMPILER: "OFF",
-    ACPP_CUSTOM_PROFILE_WITH_ACCELERATED_CPU: "OFF", WITH_CUDA_BACKEND: "ON", WITH_ROCM_BACKEND: "ON",
-    WITH_OPENCL_BACKEND: "OFF", WITH_VULKAN_BACKEND: "OFF", OMP_LINK_LINE: "", SEQUENTIAL_LINK_LINE: "",
-    OMP_CXX_FLAGS: "-D_ENABLE_EXTENDED_ALIGNED_STORAGE", SEQUENTIAL_CXX_FLAGS: "-D_ENABLE_EXTENDED_ALIGNED_STORAGE" };
-  verifyCacheValues(values, expected, "Windows ACPP CMake configuration drifted from its frozen plan: ");
+  const text = fs.readFileSync(file, "utf8"), values = verifyCMakeCache(text, {
+    ...plan.definitions, ...hostAbi, CMAKE_C_COMPILER: plan.hostCompilers.cc,
+    CMAKE_CXX_COMPILER: plan.hostCompilers.cxx, CMAKE_TRY_COMPILE_TARGET_TYPE: "EXECUTABLE",
+    CMAKE_HOME_DIRECTORY: fs.realpathSync(source), ...hostProfile, OMP_LINK_LINE: "", SEQUENTIAL_LINK_LINE: "",
+    OMP_CXX_FLAGS: "-D_ENABLE_EXTENDED_ALIGNED_STORAGE", SEQUENTIAL_CXX_FLAGS: "-D_ENABLE_EXTENDED_ALIGNED_STORAGE",
+  }, "Windows ACPP CMake configuration drifted from its frozen plan: ");
+  ensure(!values.has("CMAKE_SYSTEM_NAME") || values.get("CMAKE_SYSTEM_NAME") === "Windows",
+    "Windows ACPP CMake configuration drifted from its frozen plan: CMAKE_SYSTEM_NAME");
   if (!/^CMAKE_DISABLE_FIND_PACKAGE_HIP:[^=]+=TRUE$/m.test(text) || !/^CMAKE_DISABLE_FIND_PACKAGE_OpenCL:[^=]+=TRUE$/m.test(text) ||
       !/^CMAKE_DISABLE_FIND_PACKAGE_OpenMP:[^=]+=TRUE$/m.test(text)) { throw new Error("Windows ACPP must not discover host HIP, OpenCL or OpenMP packages"); }
 }
@@ -171,12 +150,7 @@ function verifyAcppCache(file, plan, source) {
 /** CMake must identify the actual selected Intel driver before its shared linker rules apply.
  * @param {string} build @returns {{c: string, cxx: string}} */
 function verifyIntelCompilerIdentity(build) {
-  /** @param {string} language */
-  const message = language => "Windows ACPP CMake did not identify the selected " + language + " driver as IntelLLVM";
-  return cmakeCompilerIdentities(build, 1 << 20, message, (language, file, text) => {
-    if (!text.includes(`set(CMAKE_${language}_COMPILER_ID "IntelLLVM")`)) { throw new Error(message(language)); }
-    return file;
-  });
+  return /** @type {{c: string, cxx: string}} */ (verifyIntelCmakeCompiler(build, "Windows ACPP"));
 }
 
 /** Bind archive membership and the receipt hash to the same audited compile database.
@@ -185,43 +159,34 @@ function auditAcppCompileCommands(file, source, build, compiler) {
   const bytes = readBuildBytes(file, 64 << 20), entries = JSON.parse(bytes.toString("utf8"));
   if (!Array.isArray(entries) || !entries.length || entries.length > 100000) { throw new Error("Windows ACPP compile database is empty or excessive"); }
   const sourceRoot = fs.realpathSync(source) + path.sep, buildRoot = fs.realpathSync(build), outputs = new Set();
+  const invalid = "Windows ACPP compile command has the wrong compiler, ABI, backend or output";
   for (const entry of entries) {
-    const switches = entry && typeof entry.command === "string" ? commandSwitches(entry.command) : [];
-    const runtimeFlags = switches.filter(flag => /^\/(?:MT|MD)/.test(flag));
+    const switches = hostCompileSwitches(entry, compiler, invalid), runtimeFlags = switches.filter(flag => /^\/(?:MT|MD)/.test(flag));
     const ehFlags = switches.filter(flag => flag.startsWith("/EH")), rttiFlags = switches.filter(flag => flag.startsWith("/GR"));
-    const unsupportedSystemInclude = typeof entry?.command === "string" && /(?:^|[\s"])-i(?:system|msvc)(?=$|[\s"/])/i.test(entry.command);
-    if (!entry || typeof entry.file !== "string" || typeof entry.output !== "string" || typeof entry.command !== "string" || typeof entry.directory !== "string" ||
-        entry.command.length > (1 << 20) || /[\r\n\0]/.test(entry.command) ||
-        !(entry.command.startsWith(compiler + " ") || entry.command.startsWith('"' + compiler + '" ')) ||
-        !entry.command.includes("--target=" + targetTriple) || runtimeFlags.length !== 1 || runtimeFlags[0] !== "/MT" ||
-        switches.some(flag => flag.startsWith("-FOPENMP") || flag.startsWith("/OPENMP")) || unsupportedSystemInclude || /libgomp/i.test(entry.command)) {
-      throw new Error("Windows ACPP compile command has the wrong compiler, ABI, backend or output");
-    }
+    ensure(runtimeFlags.length === 1 && runtimeFlags[0] === "/MT" &&
+      !/(?:^|[\s"])-i(?:system|msvc)(?=$|[\s"/])/i.test(entry.command), invalid);
     const workingDirectory = path.resolve(entry.directory);
-    checkBuild(workingDirectory === buildRoot || workingDirectory.startsWith(buildRoot + path.sep),
+    ensure(workingDirectory === buildRoot || workingDirectory.startsWith(buildRoot + path.sep),
       "Windows ACPP compile command has an unselected working directory");
     const extension = path.extname(entry.file).toLowerCase();
     // CMake and upstream targets may repeat these options; EHs and EHsc both retain
     // synchronous C++ unwinding. Reject disabling/conflicting variants, not duplicates.
-    if ([ ".cc", ".cpp", ".cxx", ".c++" ].includes(extension) &&
-        (!ehFlags.length || ehFlags.some(flag => ![ "/EHS", "/EHSC" ].includes(flag)) ||
-          !rttiFlags.length || rttiFlags.some(flag => flag !== "/GR"))) {
-      throw new Error("Windows ACPP C++ compile command omitted exceptions or RTTI");
-    }
+    ensure(![ ".cc", ".cpp", ".cxx", ".c++" ].includes(extension) ||
+      (ehFlags.length && !ehFlags.some(flag => ![ "/EHS", "/EHSC" ].includes(flag)) &&
+        rttiFlags.length && !rttiFlags.some(flag => flag !== "/GR")),
+    "Windows ACPP C++ compile command omitted exceptions or RTTI");
     const sourceFile = fs.realpathSync(path.isAbsolute(entry.file) ? entry.file : path.resolve(entry.directory, entry.file));
-    if (!sourceFile.startsWith(sourceRoot) && sourceFile !== buildRoot && !sourceFile.startsWith(buildRoot + path.sep)) {
-      throw new Error("Windows ACPP compile command references an unselected source");
-    }
+    ensure(sourceFile.startsWith(sourceRoot) || sourceFile === buildRoot || sourceFile.startsWith(buildRoot + path.sep),
+      "Windows ACPP compile command references an unselected source");
     // CMake may serialize outputs as absolute or build-relative paths; these records describe
     // every configured target, not just the nine explicitly built archive targets.
     const output = path.resolve(entry.directory, entry.output), relative = path.relative(buildRoot, output);
     const object = relative.split(path.sep).join("/");
-    if (!output.endsWith(".obj") || path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep) || outputs.has(object)) {
-      throw new Error("Windows ACPP compile command has an output outside the selected build tree");
-    }
+    ensure(output.endsWith(".obj") && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep) && !outputs.has(object),
+      "Windows ACPP compile command has an output outside the selected build tree");
     outputs.add(object);
   }
-  return { receipt: { path: file, sha256: createHash("sha256").update(bytes).digest("hex"), commands: entries.length },
+  return { receipt: { path: file, sha256: sha256Text(bytes), commands: entries.length },
     objects: [ ...outputs ]};
 }
 
@@ -234,7 +199,7 @@ function admitSource(source, output, environment, execute = (command, args) =>
     if (command !== "git") { throw new Error("Unexpected AdaptiveCpp source-admission tool"); }
     const result = execute(gitTool, args);
     fs.writeFileSync(name, (result.stdout || "") + (result.stderr || ""), { flag: "wx" });
-    if (result.error || result.signal || result.status !== 0) { throw new Error("AdaptiveCpp pinned-source admission failed: " + name, { cause: result.error }); }
+    checkCommand(result, "AdaptiveCpp pinned-source admission failed: " + name);
     return result.stdout || "";
   });
 }
@@ -249,7 +214,7 @@ function nativeRuntimeInputs(plan) { return nativeRuntimeLibraries(plan.nativeRu
 function archiveObjectInputs(text, artifact, configuredObjects) {
   if (text.length > (4 << 20)) { throw new Error("Excessive Windows ACPP archive build edge"); }
   const lines = text.trimEnd().split(/\r?\n/), known = new Set(configuredObjects), selected = [], seen = new Set();
-  checkBuild(lines.shift() === artifact + ":" &&
+  ensure(lines.shift() === artifact + ":" &&
     /^ {2}input: CXX_STATIC_LIBRARY_LINKER__[^\r\n]+_Release$/.test(lines.shift() || ""),
   "Unrecognized Windows ACPP archive build edge");
   let outputs = false;
@@ -276,7 +241,7 @@ function verifyWindowsRocmResources(receiptFile, deviceRoot) {
     expectedRoot = path.join(root, "install/amdgcn/bitcode");
   const validPath = (/** @type {string} */ name) =>
     name.length <= 4096 && path.isAbsolute(name) && path.normalize(name) === name;
-  checkBuild(path.isAbsolute(deviceRoot) && fs.realpathSync(deviceRoot) === deviceRoot &&
+  ensure(path.isAbsolute(deviceRoot) && fs.realpathSync(deviceRoot) === deviceRoot &&
     deviceRoot === expectedRoot && receipt?.version === 1 && receipt.target === "win32" &&
     receipt.revision === windowsRocmRevision && receipt.clrRevision === windowsRocmClrRevision &&
     receipt.buildOnly === true && receipt.publicationQualified === false && receipt.executed !== true &&
@@ -287,11 +252,11 @@ function verifyWindowsRocmResources(receiptFile, deviceRoot) {
     typeof receipt.object.path === "string" && path.isAbsolute(receipt.object.path) && isSha256(receipt.object.sha256),
   "Select the unchanged pinned Windows HIP resource receipt and install directory");
   const entries = fs.readdirSync(deviceRoot, { withFileTypes: true }).filter(entry => entry.name.endsWith(".bc"));
-  checkBuild(entries.length && entries.length <= 4096 && !entries.some(entry => !entry.isFile()),
+  ensure(entries.length && entries.length <= 4096 && !entries.some(entry => !entry.isFile()),
     "Windows HIP device-library directory is not an exact bounded regular-file set");
   const files = entries.map(entry => path.join(deviceRoot, entry.name)).sort(), recorded = Object.keys(receipt.device)
     .filter(file => file.endsWith(".bc")).sort();
-  checkBuild(isDeepStrictEqual(files, recorded) && files.some(file => path.basename(file) === "ockl.bc") &&
+  ensure(isDeepStrictEqual(files, recorded) && files.some(file => path.basename(file) === "ockl.bc") &&
     files.some(file => path.basename(file) === "ocml.bc") && files.some(file => path.basename(file) === "hip.bc") &&
     files.some(file => /^oclc_abi_version_[0-9]+\.bc$/.test(path.basename(file))) &&
     !recorded.some(file => !containsBuildPath(deviceRoot, file)),
@@ -300,7 +265,7 @@ function verifyWindowsRocmResources(receiptFile, deviceRoot) {
     canonicalFile(file, "Windows HIP device library");
     if (fileHash(file) !== receipt.device[file]) { throw new Error("Windows HIP device library differs from its Windows target receipt: " + file); }
   }
-  checkBuild(fileHash(receiptFile) === sha256, "Windows HIP resource receipt changed during admission");
+  ensure(fileHash(receiptFile) === sha256, "Windows HIP resource receipt changed during admission");
   return { receipt, path: receiptFile, sha256, revision: receipt.revision, clrRevision: receipt.clrRevision,
     device: receipt.device, files };
 }
@@ -309,28 +274,18 @@ function verifyWindowsRocmResources(receiptFile, deviceRoot) {
  * installation, Windows execution or GPU execution is part of this producer.
  * @param {Omit<Parameters<typeof windowsAcppStaticHostPlan>[0], "tools">} input @param {NodeJS.ProcessEnv} [environment] */
 function buildWindowsAcppStaticHost(input, environment = process.env) {
-  checkBuild(process.platform === "linux" && process.arch === "x64" && environment["MOM_AOT_BUILD_ONLY"] === "1",
-    "Windows ACPP cross-build requires Linux x64 and MOM_AOT_BUILD_ONLY=1");
+  requireLinuxBuild(environment, "Windows ACPP cross-build");
   // Tools come only from the admitted LLVM producer; catch caller/receipt shape drift before building.
-  checkBuild(input && isDeepStrictEqual(Object.keys(input).sort(), buildInputKeys),
+  ensure(input && isDeepStrictEqual(Object.keys(input).sort(), buildInputKeys),
     "Windows ACPP build has unexpected input fields");
   const targetLlvm = verifyWindowsLlvmAdmission(input.targetLlvm), { receipt: targetReceipt, admission: targetAdmission,
     receiptFile: targetReceiptFile, admissionFile: targetAdmissionFile, objectsFile: targetObjectProofFile } = targetLlvm;
-  const llvmTools = /** @type {{cmake: string, ninja: string}} */ ({ cmake: /** @type {string} */ (targetReceipt.plan?.tools?.cmake),
-    ninja: /** @type {string} */ (targetReceipt.plan?.tools?.ninja) });
-  const llvmPlan = targetReceipt.plan, admittedLlvmLayout = { source: llvmPlan.source,
-    build: path.join(llvmPlan.output, "build") };
-  const plan = windowsAcppStaticHostPlan({ ...input, tools: llvmTools }, admittedLlvmLayout), env = cleanEnvironment(environment, plan.nativeRuntimeRoots);
-  const outputParent = fs.realpathSync(path.dirname(input.output)), target = path.join(outputParent, path.basename(input.output));
-  if (target !== input.output || fs.existsSync(input.output)) { throw new Error("Select a new canonical Windows ACPP output directory"); }
+  const plan = windowsAcppStaticHostPlan({ ...input, tools: targetReceipt.plan.tools }, windowsHostComponentLlvmLayout(targetLlvm));
+  const env = cleanEnvironment(environment, plan.nativeRuntimeRoots);
   const inputRoots = [ input.source, input.descriptorFile, input.targetLlvm, plan.targetLlvmSource, plan.targetBuild,
     input.nativeTools, ...plan.nativeRuntimeRoots, input.cuda, input.cudartStatic,
     input.cudaDeviceLibs, input.rocm, input.amdhip64, input.rocmReceipt, input.rocmDeviceLibs, plan.tools.cmake, plan.tools.ninja, repo ];
-  for (const file of inputRoots) {
-    const real = fs.realpathSync(file), relative = path.relative(real, target);
-    checkBuild(relative && (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep)),
-      "Windows ACPP output overlaps a canonical source, SDK or compiler input");
-  }
+  freshCanonicalOutput(input.output, "Windows ACPP output", inputRoots, { checkPath: literal });
   const { config, hostCompilers, native, virtual } = plan;
   const rocmResources = verifyWindowsRocmResources(input.rocmReceipt, input.rocmDeviceLibs), rocmBitcode = rocmResources.files;
   const selectedFiles = [ gitTool, input.descriptorFile, targetReceiptFile, targetAdmissionFile, targetObjectProofFile, input.rocmReceipt,
@@ -340,10 +295,9 @@ function buildWindowsAcppStaticHost(input, environment = process.env) {
     input.cudartStatic, path.join(input.cuda, "include/cuda.h"), path.join(input.cuda, "include/cuda_runtime.h"),
     path.join(input.cuda, "include/cuda_runtime_api.h"), path.join(input.cudaDeviceLibs, "libdevice.10.bc"),
     input.amdhip64, path.join(input.rocm, "include/hip/hip_runtime.h"), path.join(input.rocm, "include/hip/hip_runtime_api.h"),
-    path.join(input.rocm, "include/hip/hip_version.h"), native.clang, native["clang++"], native["llvm-ar"], native.llc,
-    native["lld-link"], native.opt, native["llvm-dis"], native["llvm-link"], ...targetLlvm.admission.archives.map(target => /** @type {string} */ (target.artifact)),
+    path.join(input.rocm, "include/hip/hip_version.h"), ...Object.values(native), ...targetLlvm.admission.archives.map(target => /** @type {string} */ (target.artifact)),
     config.windowsSdk.overlay, ...virtual.map(([ , file ]) => file),
-    ...config.windowsSdk.msvcLibraries, ...config.windowsSdk.ucrtLibraries, ...config.windowsSdk.importLibraries, ...rocmBitcode, ...nativeRuntimeInputs(plan),
+    ...sdkLibraries(config.windowsSdk), ...rocmBitcode, ...nativeRuntimeInputs(plan),
     path.join(repo, "scripts/native-resources.js"), ...recipeFiles.map(name => path.join(repo, name)) ];
   const recipe = sourceInputs(repo, [], [ ...recipeFiles ]), fingerprints = buildFileInputs(selectedFiles);
   for (const archive of [ input.cudartStatic, input.amdhip64 ]) { if (!isStaticArchive(archive)) { throw new Error("Windows ACPP runtime input is not a regular static archive: " + archive); } }
@@ -371,20 +325,20 @@ function buildWindowsAcppStaticHost(input, environment = process.env) {
     const name = path.basename(file, ".bc"), ir = path.join(input.output, "rocm-ir", name + ".ll");
     query(native["llvm-dis"], [ file, "-o", ir ], "rocm-bitcode-" + name + ".log");
     const stat = fs.statSync(ir);
-    checkBuild(stat.isFile() && stat.size >= 1 && stat.size <= (128 << 20) &&
+    ensure(stat.isFile() && stat.size >= 1 && stat.size <= (128 << 20) &&
       /!"wchar_size", i32 2\b/.test(fs.readFileSync(ir, "utf8")),
     "Windows ROCm device bitcode does not retain wchar_size 2: " + file);
     fingerprints[ir] = fileHash(ir);
     return { bitcode: file, sha256: fingerprints[file], llvmIr: ir, llvmIrSha256: fingerprints[ir] };
   });
   for (const [ file, hash ] of Object.entries(compilerEvidence.inputs)) { fingerprints[file] = hash; }
-  fs.writeFileSync(path.join(input.output, "plan.json"), JSON.stringify({ version: 1, role: "windows-acpp-static-host", input,
+  writeJsonExclusive(path.join(input.output, "plan.json"), { version: 1, role: "windows-acpp-static-host", input,
     targetLlvmGeneration: targetAdmission.generationId,
     targetReceiptSha256: fileHash(targetReceiptFile), targetAdmissionSha256: fileHash(targetAdmissionFile),
     targetObjectProofSha256: fileHash(targetObjectProofFile), rocmResourceReceiptSha256: rocmResources.sha256,
     rocmResourceRevision: rocmResources.revision, rocmResourceClrRevision: rocmResources.clrRevision,
     wcharEvidence, admitted, compilerEvidence, fingerprints, recipe, configure: plan.configure,
-    compile: plan.compile, artifacts: plan.artifacts, forbiddenOutputs: plan.forbiddenOutputs }, null, 2) + "\n", { flag: "wx" });
+    compile: plan.compile, artifacts: plan.artifacts, forbiddenOutputs: plan.forbiddenOutputs });
 
   sdkStage(plan.configure, path.join(input.output, "stage-0.log"), env);
   verifyAcppCache(path.join(plan.build, "CMakeCache.txt"), plan, input.source);
@@ -422,26 +376,21 @@ function buildWindowsAcppStaticHost(input, environment = process.env) {
     rocmResourceClrRevision: rocmResources.clrRevision, rocmDeviceLibraries: rocmResources.device, wcharEvidence,
     hostCompilers: hostCompilers, compilerEvidence, nativeTools: Object.fromEntries(Object.entries(native).map(([ name, file ]) => [ name, fingerprints[file] ])),
     fingerprints, configuredFiles, recipe, compileCommands, targets: plan.targets, artifacts: outputArchives,
-    buildOnly: true, compiled: true, executed: false, publicationQualified: false,
+    ...buildScopes.compiled,
     scope: "Original AdaptiveCpp static Windows CUDA+HIP+sequential-OMP host archives and LLVM SSCP backend archives only. No acpp-clang DLL, command-line tools, installation, Windows execution, GPU execution or publication qualification." };
-  fs.writeFileSync(path.join(input.output, "result.json"), JSON.stringify(result, null, 2) + "\n", { flag: "wx" });
+  writeJsonExclusive(path.join(input.output, "result.json"), result);
   console.log("[native-sdk] Built the nine original Windows AdaptiveCpp static host archives; not executed or publication-qualified.");
   return result;
 }
 
-if (require.main === module) {
-  try {
-    const [ source, descriptorFile, targetLlvm, nativeTools, cuda, cudartStatic, cudaDeviceLibs, rocm, amdhip64,
-      rocmDeviceLibs, rocmReceipt, output ] = process.argv.slice(2);
-    if (process.argv.length !== 14 || !source || !descriptorFile || !targetLlvm || !nativeTools || !cuda || !cudartStatic ||
-        !cudaDeviceLibs || !rocm || !amdhip64 || !rocmDeviceLibs || !rocmReceipt || !output) {
-      throw new Error("Usage: build-native-windows-acpp-sdk.js /AdaptiveCpp /windows-descriptor.json /windows-llvm21-output /linux-llvm21-bin /CUDA /cudart_static.lib /CUDA-device-libs /ROCm /amdhip64.lib /Windows-ROCm-device-libs /Windows-ROCm-result.json /new-output");
-    }
+runPositionalCli(require.main === module, 12, "Usage: build-native-windows-acpp-sdk.js /AdaptiveCpp /windows-descriptor.json /windows-llvm21-output /linux-llvm21-bin /CUDA /cudart_static.lib /CUDA-device-libs /ROCm /amdhip64.lib /Windows-ROCm-device-libs /Windows-ROCm-result.json /new-output",
+  "Windows ACPP static host SDK build failed",
+  (source, descriptorFile, targetLlvm, nativeTools, cuda, cudartStatic, cudaDeviceLibs, rocm, amdhip64,
+    rocmDeviceLibs, rocmReceipt, output) => {
     buildWindowsAcppStaticHost({ source, descriptorFile, descriptor: readBuildJson(descriptorFile), targetLlvm, nativeTools,
       cuda, cudartStatic, cudaDeviceLibs, rocm, amdhip64, rocmDeviceLibs, rocmReceipt, output,
       jobs: nativeBuildJobs(process.env) });
-  } catch (error) { console.error(error instanceof Error ? error.message : "Windows ACPP static host SDK build failed"); process.exitCode = 1; }
-}
+  });
 
 module.exports = { windowsAcppStaticHostPlan, verifyAcppCache, auditAcppCompileCommands, buildWindowsAcppStaticHost, admitSource, archiveObjectInputs,
   verifyIntelCompilerIdentity, verifyWindowsRocmResources, nativeRuntimeInputs, cleanEnvironment, targets, artifacts, forbiddenOutputs, recipeFiles, buildInputKeys };

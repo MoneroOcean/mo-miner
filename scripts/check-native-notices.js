@@ -1,9 +1,8 @@
 "use strict";
 
 // This is a reviewed-notice drift check, not an SDK admission or legal-completeness claim.
-const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto"),
-  { isDeepStrictEqual } = require("node:util");
-const { hasExactBuildFields, fileHash, readBuildText } = require("./build-source-inputs");
+const fs = require("node:fs"), path = require("node:path"), { createHash } = require("node:crypto");
+const { checkBuild, hasExactBuildFields, fileHash, readBuildText } = require("./build-source-inputs");
 const { nativeNoticeFile } = require("./package-native-release");
 const { nativePathSource } = require("./native-bundle");
 const { gitSourceComponents } = require("./fetch-native-sdk-sources");
@@ -68,13 +67,11 @@ const bundledModules = [ "buffer", "base64-js", "ieee754", "events", "string_dec
 function readUtf8(file, label, limit) {
   if (typeof file !== "string" || !path.isAbsolute(file) || /[\0\r\n]/.test(file)) { throw new Error(label + " path must be absolute"); }
   const canonical = fs.realpathSync(file);
-  if (canonical !== file || !Number.isSafeInteger(limit) || limit < 1 || limit > maxMetadataBytes) {
-    throw new Error(label + " must use a canonical absolute path and a bounded size");
-  }
+  checkBuild(canonical === file && Number.isSafeInteger(limit) && limit >= 1 && limit <= maxMetadataBytes,
+    label + " must use a canonical absolute path and a bounded size");
   const text = readBuildText(file, limit), bytes = Buffer.from(text, "utf8"), sha256 = createHash("sha256").update(bytes).digest("hex");
-  if (bytes.length > limit || fileHash(file) !== sha256 || fs.realpathSync(file) !== canonical) {
-    throw new Error(label + " changed while reading or is not valid UTF-8");
-  }
+  checkBuild(bytes.length <= limit && fileHash(file) === sha256 && fs.realpathSync(file) === canonical,
+    label + " changed while reading or is not valid UTF-8");
   return text;
 }
 
@@ -84,9 +81,9 @@ function buildNodePin() {
   return { version: process.version, pathSourceSha256: createHash("sha256").update(source).digest("hex") };
 }
 
-/** Read only the three reviewed CUTLASS installer pins; script-file hashes are not version pins. */
-function cutlassPins() {
-  const text = readUtf8(path.join(repo, "scripts/install-cutlass.sh"), "CUTLASS installer", 1 << 20);
+/** Read only the three reviewed CUTLASS installer pins; script-file hashes are not version pins. @param {string} root */
+function cutlassPins(root) {
+  const text = readUtf8(path.join(root, "scripts/install-cutlass.sh"), "CUTLASS installer", 1 << 20);
   /** @param {string} name */
   const literal = name => {
     const rows = [ ...text.matchAll(new RegExp("^" + name + "=([^\\r\\n]+)$", "gm")) ];
@@ -96,19 +93,17 @@ function cutlassPins() {
   const version = literal("MOM_CUTLASS_VERSION"), archiveSha256 = literal("MOM_CUTLASS_SHA256"),
     licenseSha256 = literal("MOM_CUTLASS_LICENSE_SHA256");
   const urlTemplate = /^MOM_CUTLASS_URL="https:\/\/github\.com\/NVIDIA\/cutlass\/archive\/refs\/tags\/\$\{MOM_CUTLASS_VERSION\}\.tar\.gz"$/gm;
-  if (!/^v\d+\.\d+\.\d+$/.test(version) || !/^[0-9a-f]{64}$/.test(archiveSha256) ||
-      !/^[0-9a-f]{64}$/.test(licenseSha256) || [ ...text.matchAll(urlTemplate) ].length !== 1) {
-    throw new Error("CUTLASS installer pins or URL template are unsupported");
-  }
+  checkBuild(/^v\d+\.\d+\.\d+$/.test(version) && /^[0-9a-f]{64}$/.test(archiveSha256) &&
+    /^[0-9a-f]{64}$/.test(licenseSha256) && [ ...text.matchAll(urlTemplate) ].length === 1,
+  "CUTLASS installer pins or URL template are unsupported");
   return { version, archiveSha256, licenseSha256 };
 }
 
 /** @param {unknown} value @returns {unknown} */
 function stableJson(value) {
   if (typeof value === "string") {
-    if (path.isAbsolute(value) || /^[A-Za-z]:[\\/]/.test(value) || /^\\\\/.test(value)) {
-      throw new Error("Native notice pins must not contain absolute host paths");
-    }
+    checkBuild(!path.isAbsolute(value) && !/^[A-Za-z]:[\\/]/.test(value) && !/^\\\\/.test(value),
+      "Native notice pins must not contain absolute host paths");
     return value;
   }
   if (value === null || typeof value === "boolean" || typeof value === "number") { return value; }
@@ -121,28 +116,23 @@ function stableJson(value) {
 }
 
 /** Preserve exact installed Windows SDK terms as review evidence without adding them to the app notice body.
- * @param {string} manifestPath @param {unknown} value */
-function verifyWindowsSdkRedistributionEvidence(manifestPath, value) {
-  if (!isDeepStrictEqual(value, windowsSdkRedistributionEvidence)) {
-    throw new Error("Windows SDK redistribution evidence differs from the reviewed source metadata");
-  }
+ * @param {string} manifestPath */
+function verifyWindowsSdkRedistributionEvidence(manifestPath) {
   const runtimeDirectory = path.dirname(manifestPath);
   if (path.basename(runtimeDirectory) !== "runtime") { throw new Error("Windows SDK redistribution evidence requires a runtime review manifest path"); }
   const readEvidenceAsset = (/** @type {{asset:string,bytes:number,sha256:string}} */ pin, /** @type {string} */ label) => {
     const projectRoot = path.dirname(runtimeDirectory), file = path.resolve(projectRoot, pin.asset), relative = path.relative(projectRoot, file);
-    if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(".." + path.sep)) {
-      throw new Error(label + " path escapes the repository evidence root");
-    }
+    checkBuild(!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep),
+      label + " path escapes the repository evidence root");
     let text;
     try { text = readUtf8(file, label, 1 << 20); } catch (error) {
       throw new Error(label + " is missing or unreadable", { cause: error });
     }
     const bytes = Buffer.from(text, "utf8");
-    if (bytes.length !== pin.bytes || createHash("sha256").update(bytes).digest("hex") !== pin.sha256) {
-      throw new Error(label + " differs from its reviewed byte pin");
-    }
+    checkBuild(bytes.length === pin.bytes && createHash("sha256").update(bytes).digest("hex") === pin.sha256,
+      label + " differs from its reviewed byte pin");
   };
-  const evidence = /** @type {typeof windowsSdkRedistributionEvidence} */ (value).windowsHostSdk;
+  const evidence = windowsSdkRedistributionEvidence.windowsHostSdk;
   readEvidenceAsset(evidence.sdkLicense, "Windows SDK license evidence");
   readEvidenceAsset(evidence.sdkThirdPartyNotices, "Windows SDK third-party notice evidence");
 
@@ -150,11 +140,10 @@ function verifyWindowsSdkRedistributionEvidence(manifestPath, value) {
   const sourcePrefix = path.posix.join("Program Files/Windows Kits/10/Lib", evidence.sdkVersion, "ucrt/x64"),
     selection = catalog.selections?.filter((/** @type {{package?:string,kind?:string,sourcePrefix?:string,destinationPrefix?:string}} */ row) =>
       row.package === evidence.ucrtLibrary.package && row.kind === "tree" && row.sourcePrefix === sourcePrefix && row.destinationPrefix === "sdk/lib/ucrt");
-  if (!Array.isArray(selection) || selection.length !== 1 ||
-      evidence.ucrtLibrary.sourceMember !== path.posix.join(sourcePrefix, "libucrt.lib") ||
-      evidence.ucrtLibrary.outputMember !== "sdk/lib/ucrt/libucrt.lib") {
-    throw new Error("Windows SDK UCRT member does not match its catalog selection");
-  }
+  checkBuild(Array.isArray(selection) && selection.length === 1 &&
+    evidence.ucrtLibrary.sourceMember === path.posix.join(sourcePrefix, "libucrt.lib") &&
+    evidence.ucrtLibrary.outputMember === "sdk/lib/ucrt/libucrt.lib",
+  "Windows SDK UCRT member does not match its catalog selection");
 }
 
 /** Verify exact archive-member bodies retained under their reviewed notice headings.
@@ -178,36 +167,35 @@ function verifyNoticeLicenseMembers(noticeText, members) {
 /** @param {NativeNoticeDependencyPins["runtime"]} runtime @returns {LlvmLicenseMember[]} */
 function noticeLicenseMembers(runtime) {
   const license = runtime.linuxCudart.license;
-  if (typeof license.noticeComponent !== "string" || !/^[A-Za-z0-9][A-Za-z0-9 ._+()/-]*$/.test(license.noticeComponent) ||
-      typeof license.member !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._+/-]*$/.test(license.member) ||
-      typeof license.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(license.sha256)) {
-    throw new Error("Unknown Linux CUDA runtime license catalog");
-  }
+  checkBuild(typeof license.noticeComponent === "string" && /^[A-Za-z0-9][A-Za-z0-9 ._+()/-]*$/.test(license.noticeComponent) &&
+    typeof license.member === "string" && /^[A-Za-z0-9][A-Za-z0-9._+/-]*$/.test(license.member) &&
+    typeof license.sha256 === "string" && /^[a-f0-9]{64}$/.test(license.sha256),
+  "Unknown Linux CUDA runtime license catalog");
   return [ ...llvmLicenseMembers,
     { component: license.noticeComponent, member: license.member, sha256: license.sha256 }];
 }
 
-/** @returns {NativeNoticeDependencyPins} */
-function dependencyPins() {
+/** Canonical (key-sorted) pins of everything the notices cover. `root` holds the catalogs, the lock and the
+ * CUTLASS installer; Git cohorts and archive pins come from their own modules.
+ * @param {string} [root] @returns {NativeNoticeDependencyPins} */
+function dependencyPins(root = repo) {
   const git = Object.fromEntries(gitTargets.map(target => [ target, gitSourceComponents(target) ]));
-  const lock = JSON.parse(readUtf8(path.join(repo, "package-lock.json"), "Package lock", maxMetadataBytes));
-  if (lock.lockfileVersion !== 3 || !lock.packages || typeof lock.packages !== "object") {
-    throw new Error("Native runtime package pins require package-lock v3");
-  }
+  const lock = JSON.parse(readUtf8(path.join(root, "package-lock.json"), "Package lock", maxMetadataBytes));
+  checkBuild(lock.lockfileVersion === 3 && lock.packages && typeof lock.packages === "object",
+    "Native runtime package pins require package-lock v3");
   const packages = Object.fromEntries(bundledModules.map(name => {
     const entry = lock.packages["node_modules/" + name];
-    if (!entry || typeof entry.version !== "string" || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(entry.version) ||
-        typeof entry.integrity !== "string" || !/^sha512-[A-Za-z0-9+/]+={0,2}$/.test(entry.integrity) ||
-        typeof entry.license !== "string" || !entry.license) {
-      throw new Error("Missing reviewed runtime bundle package pin: " + name);
-    }
+    checkBuild(entry && typeof entry.version === "string" && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(entry.version) &&
+      typeof entry.integrity === "string" && /^sha512-[A-Za-z0-9+/]+={0,2}$/.test(entry.integrity) &&
+      typeof entry.license === "string" && entry.license,
+    "Missing reviewed runtime bundle package pin: " + name);
     return [ name, { version: entry.version, integrity: entry.integrity, license: entry.license }];
   }));
   const runtime = Object.fromEntries(Object.entries(runtimeCatalogs).map(([ name, file ]) => [ name,
-    JSON.parse(readUtf8(path.join(repo, "runtime", file), "Runtime catalog " + name, 2 << 20)) ]));
+    JSON.parse(readUtf8(path.join(root, "runtime", file), "Runtime catalog " + name, 2 << 20)) ]));
   if (Object.values(runtime).some(catalog => !catalog || typeof catalog !== "object" || Array.isArray(catalog) ||
       !Number.isSafeInteger(catalog.version))) { throw new Error("Unknown native runtime catalog schema"); }
-  const packingTool = JSON.parse(readUtf8(path.join(repo, "scripts/native-packing-tool.json"), "Native packing tool catalog", 1 << 20));
+  const packingTool = JSON.parse(readUtf8(path.join(root, "scripts/native-packing-tool.json"), "Native packing tool catalog", 1 << 20));
   if (!packingTool || typeof packingTool !== "object" || Array.isArray(packingTool) ||
       typeof packingTool.version !== "string" || !/^\d+\.\d+\.\d+$/.test(packingTool.version) ||
       !Array.isArray(packingTool.source?.notices) || !packingTool.source.notices.some((/** @type {{member?: unknown}} */ row) =>
@@ -219,48 +207,65 @@ function dependencyPins() {
     git,
     archives: { io: ioPins, openssl: opensslPin, zstd: zstdPin, hermes: hermesPins,
       llvm: { archiveName, archiveSha256, licenseMembers: llvmLicenseMembers }},
-    cutlass: cutlassPins(),
+    cutlass: cutlassPins(root),
     nvrtc: { linux12_6: nvrtcCohortInfo("linux", "linux-12.6"), linux13_3: nvrtcCohortInfo("linux", "linux") },
     runtime, packingTool,
     bundledModules: packages,
   }));
 }
 
-/** Match tracked notice bytes and the explicitly reviewed semantic pin snapshot.
- * @param {string} [manifestPath] @param {string} [noticePath] */
-function checkNativeNoticeReview(manifestPath = manifestDefault, noticePath = noticeDefault) {
-  const manifest = JSON.parse(readUtf8(manifestPath, "Native notice review", 2 << 20));
-  if (typeof noticePath !== "string" || !path.isAbsolute(noticePath) || /[\0\r\n]/.test(noticePath)) {
-    throw new Error("Third-party notices path must be absolute");
-  }
-  const notice = nativeNoticeFile(noticePath);
-  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest) ||
-      !hasExactBuildFields(manifest, [ "dependencies", "notice", "redistributionEvidence", "version" ]) || manifest.version !== 1 ||
-      !manifest.notice || typeof manifest.notice !== "object" || Array.isArray(manifest.notice) ||
-      !hasExactBuildFields(manifest.notice, [ "bytes", "sha256" ]) ||
-      !Number.isSafeInteger(manifest.notice.bytes) || manifest.notice.bytes < 1 ||
-      typeof manifest.notice.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(manifest.notice.sha256)) {
-    throw new Error("Native notice review manifest has an unsupported schema");
-  }
-  if (notice.bytes !== manifest.notice.bytes || notice.sha256 !== manifest.notice.sha256) {
-    throw new Error("Tracked third-party notices differ from the reviewed byte pin");
-  }
-  verifyWindowsSdkRedistributionEvidence(manifestPath, manifest.redistributionEvidence);
-  const noticeText = readUtf8(noticePath, "Third-party notices", 8 << 20);
-  const dependencies = dependencyPins();
-  if (!isDeepStrictEqual(manifest.dependencies, dependencies)) {
-    throw new Error("Native dependency pins differ from the reviewed notice snapshot");
-  }
-  verifyNoticeLicenseMembers(noticeText, noticeLicenseMembers(dependencies.runtime));
-  return { version: 1, notice, redistributionEvidence: manifest.redistributionEvidence, dependencies };
+/** The build Node.js version the review pins (CI's Node): local SDK steps refuse any other runtime. */
+function reviewedBuildNode() {
+  const version = JSON.parse(readUtf8(manifestDefault, "Native notice review", 1 << 20))?.buildNode;
+  if (typeof version !== "string" || !/^v\d+\.\d+\.\d+$/.test(version)) { throw new Error("Native notice review has no build Node pin"); }
+  return version;
 }
 
-module.exports = { dependencyPins, checkNativeNoticeReview };
+/** SHA-256 of the canonical pin JSON: the review record keeps only this, the pin files themselves show what changed.
+ * @param {NativeNoticeDependencyPins} pins */
+const dependencyPinsSha256 = pins => createHash("sha256").update(JSON.stringify(pins)).digest("hex");
+const pinsDiffer = "Native dependency pins differ from the reviewed notice snapshot";
+
+/** Match tracked notice bytes, the pinned build Node and the hash of the reviewed dependency pins.
+ * @param {string} [manifestPath] @param {string} [noticePath] @param {string} [root] where dependencyPins() reads
+ * @returns {{version:number,notice:ReturnType<typeof nativeNoticeFile>,redistributionEvidence:unknown,dependencies:NativeNoticeDependencyPins}} */
+function checkNativeNoticeReview(manifestPath = manifestDefault, noticePath = noticeDefault, root = repo) {
+  const manifest = JSON.parse(readUtf8(manifestPath, "Native notice review", 1 << 20));
+  checkBuild(typeof noticePath === "string" && path.isAbsolute(noticePath) && !/[\0\r\n]/.test(noticePath),
+    "Third-party notices path must be absolute");
+  const notice = nativeNoticeFile(noticePath), sha256 = /^[0-9a-f]{64}$/;
+  checkBuild(manifest && typeof manifest === "object" && !Array.isArray(manifest) &&
+    hasExactBuildFields(manifest, [ "buildNode", "dependenciesSha256", "notice", "version" ]) && manifest.version === 2 &&
+    manifest.notice && typeof manifest.notice === "object" && !Array.isArray(manifest.notice) &&
+    hasExactBuildFields(manifest.notice, [ "bytes", "sha256" ]) &&
+    Number.isSafeInteger(manifest.notice.bytes) && manifest.notice.bytes >= 1 &&
+    typeof manifest.notice.sha256 === "string" && sha256.test(manifest.notice.sha256) &&
+    typeof manifest.dependenciesSha256 === "string" && sha256.test(manifest.dependenciesSha256) &&
+    typeof manifest.buildNode === "string" && /^v\d+\.\d+\.\d+$/.test(manifest.buildNode),
+  "Native notice review manifest has an unsupported schema");
+  checkBuild(notice.bytes === manifest.notice.bytes && notice.sha256 === manifest.notice.sha256,
+    "Tracked third-party notices differ from the reviewed byte pin");
+  verifyWindowsSdkRedistributionEvidence(manifestPath);
+  const noticeText = readUtf8(noticePath, "Third-party notices", 8 << 20);
+  const dependencies = dependencyPins(root);
+  // The Node builtin source is part of the pins, so another Node fails the hash below; say so plainly first.
+  checkBuild(dependencies.buildNode.version === manifest.buildNode,
+    `${pinsDiffer}: the review pins build Node.js ${manifest.buildNode}; current runtime is ${dependencies.buildNode.version}`);
+  const current = dependencyPinsSha256(dependencies);
+  checkBuild(current === manifest.dependenciesSha256, `${pinsDiffer}: reviewed ${manifest.dependenciesSha256}, current ${current}`);
+  verifyNoticeLicenseMembers(noticeText, noticeLicenseMembers(dependencies.runtime));
+  return { version: 1, notice, redistributionEvidence: windowsSdkRedistributionEvidence, dependencies };
+}
+
+module.exports = { dependencyPins, dependencyPinsSha256, reviewedBuildNode, checkNativeNoticeReview };
 if (require.main === module) {
   try {
     checkNativeNoticeReview();
     console.log("Native notice review snapshot and notice bytes match.");
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "Native notice review failed"); process.exitCode = 1;
+    const message = error instanceof Error ? error.message : "Native notice review failed";
+    // The canonical pins on stdout are what a reviewer compares with the license texts before recording the new hash.
+    if (message.startsWith(pinsDiffer)) { console.log(JSON.stringify(dependencyPins(), null, 2)); }
+    console.error(message); process.exitCode = 1;
   }
 }

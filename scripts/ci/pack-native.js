@@ -3,10 +3,12 @@
 // SDK-free native packing job: admit this CI job's raw executable and compact build metadata,
 // then pack through the existing release API. No compiler, SDK or miner runs here.
 const fs = require("node:fs"), path = require("node:path");
-const ci = require("../native-ci-tar"), { fileHash, readBuildJson } = require("../build-source-inputs");
-const { applicationBuildFiles, releaseArtifactNames, sha256Pin, runnerPath, admitReleaseFile, runNativeCiCli } = require("../native-ci-job");
+const ci = require("../native-ci-job"), { checkBuild, fileHash, readBuildJson } = require("../build-source-inputs");
+/** @type {import("../build-source-inputs").BuildAssertion} */ const ensure = checkBuild;
+const { applicationBuildFiles, applicationReceipts, matchesApplicationBuild, releaseArtifactNames, sha256Pin,
+  runnerPath, admitReleaseFile, ciCommand, runNativeCiCli } = ci;
 const { packNativeEntrypoint } = require("../build-release");
-const { prepareNativePackingTool } = require("../prepare-native-packing-tool");
+const { prepareNativePackingTool } = require("../build-local-native-command");
 
 /** @typedef {{stateRoot: string, ci: Pick<typeof ci, "admitStateMembers" | "extractState" | "packState">,
  *   packNativeEntrypoint: typeof packNativeEntrypoint,
@@ -19,9 +21,8 @@ function packingPlan(env) {
   const artifacts = releaseArtifactNames(env),
     rawSha256 = sha256Pin(env, "NATIVE_RAW_SHA256"), metadataSha256 = sha256Pin(env, "NATIVE_METADATA_SHA256"),
     handoffSha256 = sha256Pin(env, "NATIVE_HANDOFF_SHA256");
-  if (!artifacts || rawSha256 === null || metadataSha256 === null || handoffSha256 === null) {
-    throw new Error("Native packing needs the exact raw executable, build metadata and independent SHA-256 pins");
-  }
+  ensure(artifacts && rawSha256 !== null && metadataSha256 !== null && handoffSha256 !== null,
+    "Native packing needs the exact raw executable, build metadata and independent SHA-256 pins");
   return { ...artifacts, rawSha256, metadataSha256, handoffSha256 };
 }
 
@@ -39,15 +40,9 @@ function packNative(env, io) {
   io.ci.extractState(archive, io.stateRoot, [ plan.applicationBuild ], [ plan.applicationBuild ], 60000);
   const handoffFile = path.join(metadata, "handoff.json");
   admitReleaseFile(handoffFile, plan.handoffSha256, 8 << 20);
-  const handoff = readBuildJson(handoffFile), target = plan.target === "win32" ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-gnu";
-  if (handoff.version !== 1 || handoff.format !== `mom-${plan.platform}-application-build-handoff-v1` ||
-      handoff.target !== target || handoff.buildOnly !== true || handoff.executed !== false || handoff.publicationQualified !== false ||
-      handoff.artifact?.file !== plan.binary || handoff.artifact.sha256 !== plan.rawSha256 || handoff.artifact.bytes !== rawInfo.bytes) {
-    throw new Error("Native packing metadata does not bind this raw candidate and attempt");
-  }
-  /** @type {Array<[string, string]>} */
-  const receipts = [[ "config", "application-config.json" ], [ "entrypointReceipt", "entrypoint.json" ], [ "producerReceipt", "result.json" ]];
-  for (const [ key, name ] of receipts) {
+  const handoff = readBuildJson(handoffFile);
+  ensure(matchesApplicationBuild(handoff, plan, rawInfo.bytes), "Native packing metadata does not bind this raw candidate and attempt");
+  for (const [ key, name ] of Object.entries(applicationReceipts)) {
     if (handoff[key]?.file !== name) { throw new Error("Native packing metadata has an unexpected receipt name"); }
     admitReleaseFile(path.join(metadata, name), handoff[key].sha256 ?? "", 128 << 20);
   }
@@ -64,21 +59,17 @@ function packNative(env, io) {
   admitReleaseFile(handoffFile, plan.handoffSha256, 8 << 20);
   const buildArchive = path.join(temp, plan.packedBuild + ".tar");
   io.ci.packState(buildArchive, io.stateRoot, [ plan.packedBuild ], 60000);
-  fs.appendFileSync(outputFile, `executable_artifact_name=native-${plan.platform}-packed-executable-${plan.suffix}\n` +
-    `executable_sha256=${packed.artifact.sha256}\nbuild_bundle_sha256=${fileHash(buildArchive)}\n`);
+  fs.appendFileSync(outputFile, `executable_sha256=${packed.artifact.sha256}\nbuild_bundle_sha256=${fileHash(buildArchive)}\n`);
 }
 
 /** Run one workflow step: `validate` before downloads, `pack` after them. @param {string | undefined} command */
 function main(command) {
-  if (command === "validate") {
-    packingPlan(process.env);
-  } else if (command === "pack") {
-    packNative(process.env, { stateRoot: "/tmp", ci, packNativeEntrypoint, prepareNativePackingTool });
-  } else {
-    throw new Error("Usage: node scripts/ci/pack-native.js validate|pack");
-  }
+  ciCommand([ command || "" ], "node scripts/ci/pack-native.js", {
+    validate: () => { packingPlan(process.env); },
+    pack: () => packNative(process.env, { stateRoot: "/tmp", ci, packNativeEntrypoint, prepareNativePackingTool }),
+  });
 }
 
 module.exports = { packingPlan, packNative };
 
-if (require.main === module) { runNativeCiCli(() => main(process.argv[2])); }
+runNativeCiCli(require.main === module, ([ command ]) => main(command));
